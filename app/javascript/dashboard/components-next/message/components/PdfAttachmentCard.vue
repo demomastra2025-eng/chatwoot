@@ -279,7 +279,7 @@ onBeforeUnmount(() => {
       <span
         v-if="pageCount"
         data-testid="pdf-page-count"
-        class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium leading-none text-white tabular-nums backdrop-blur-[2px]"
+        class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-n-black/60 px-1.5 py-0.5 text-[11px] font-medium leading-none text-white tabular-nums backdrop-blur-[2px]"
       >
         {{ t('CONVERSATION.PDF_VIEWER.PAGE_COUNT', { count: pageCount }) }}
       </span>

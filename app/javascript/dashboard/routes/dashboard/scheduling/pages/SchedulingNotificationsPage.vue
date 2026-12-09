@@ -40,6 +40,13 @@ import {
   touchParams,
 } from '../calendarNotificationRules';
 
+const props = defineProps({
+  embedded: {
+    type: Boolean,
+    default: false,
+  },
+});
+
 const { t } = useI18n();
 const store = useStore();
 const { currentAccount } = useAccount();
@@ -788,12 +795,19 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col bg-n-surface-1">
-    <SchedulingPageHeader :title="L('TITLE')" :description="L('SUBTITLE')" />
-    <div class="flex-1 overflow-y-auto p-3 sm:p-6">
-      <div class="mx-auto max-w-5xl space-y-5">
+  <div
+    class="flex flex-col bg-n-surface-1"
+    :class="props.embedded ? 'min-w-0' : 'h-full min-h-0'"
+  >
+    <SchedulingPageHeader
+      v-if="!props.embedded"
+      :title="L('TITLE')"
+      :description="L('SUBTITLE')"
+    />
+    <div :class="props.embedded ? 'py-2' : 'flex-1 overflow-y-auto px-6 py-6'">
+      <div class="w-full min-w-0 space-y-5">
         <section
-          class="flex flex-wrap items-end gap-3 rounded-2xl border border-n-weak bg-n-solid-2 p-4"
+          class="flex flex-wrap items-end gap-3 rounded-xl border border-n-weak bg-n-solid-2 p-4 tabular-nums"
         >
           <label
             for="notifications-channel"
@@ -849,7 +863,7 @@ onMounted(async () => {
           <button
             type="button"
             data-testid="open-template-pack-btn"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-n-brand px-3.5 py-2 text-sm font-medium text-white"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-n-brand px-3.5 py-2 text-sm font-medium text-n-brand-contrast"
             :disabled="!selectedInboxId"
             @click="templatePackDialogRef?.open()"
           >
@@ -882,12 +896,16 @@ onMounted(async () => {
           <h2 class="mb-3 text-base font-semibold text-n-slate-12">
             {{ L('PRESETS') }}
           </h2>
-          <div class="space-y-3">
+          <div
+            data-test="scheduling-notifications-presets-grid"
+            class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start"
+          >
             <article
               v-for="preset in APPOINTMENT_REMINDER_PRESETS"
               :key="preset.key"
               :data-testid="`reminder-preset-card-${preset.key}`"
-              class="rounded-2xl border border-n-weak bg-n-solid-2 transition-colors"
+              class="rounded-xl border border-n-weak bg-n-solid-2 transition-colors min-w-0"
+              :class="{ 'lg:col-span-2': expandedPresetKey === preset.key }"
             >
               <div
                 class="flex cursor-pointer flex-wrap items-center justify-between gap-4 px-5 py-4"
@@ -1120,9 +1138,7 @@ onMounted(async () => {
                         class="flex cursor-pointer items-center justify-between gap-2"
                       >
                         <span class="text-xs font-medium text-n-slate-12">
-                          {{
-                            t('SCHEDULING.REMINDERS.FIELDS.BATCH_SAME_DAY')
-                          }}
+                          {{ t('SCHEDULING.REMINDERS.FIELDS.BATCH_SAME_DAY') }}
                         </span>
                         <input
                           v-model="
@@ -1223,7 +1239,7 @@ onMounted(async () => {
                         role="button"
                         tabindex="0"
                         data-testid="save-inline-preset-btn"
-                        class="cursor-pointer rounded-lg bg-n-brand px-3 py-1.5 text-xs font-medium text-white"
+                        class="cursor-pointer rounded-lg bg-n-brand px-3 py-1.5 text-xs font-medium text-n-brand-contrast"
                         @click="saveInlinePreset(preset)"
                       >
                         {{ t('SCHEDULING.REMINDERS.ACTIONS.SAVE_PRESET') }}
@@ -1233,7 +1249,7 @@ onMounted(async () => {
 
                   <div class="lg:col-span-5">
                     <div
-                      class="rounded-2xl border border-n-weak bg-[#efeae2] dark:bg-n-solid-3 p-4"
+                      class="rounded-xl border border-n-weak bg-n-alpha-black2 dark:bg-n-solid-3 p-4"
                     >
                       <p
                         class="mb-2.5 text-xs font-medium uppercase tracking-wide text-n-slate-11"
@@ -1243,7 +1259,7 @@ onMounted(async () => {
 
                       <div
                         v-if="getSelectedTemplateForPreset(preset.key)"
-                        class="rounded-2xl rounded-tl-sm bg-white dark:bg-n-solid-2 p-3.5 shadow-sm"
+                        class="rounded-xl rounded-tl-sm border border-n-weak bg-n-solid-1 dark:bg-n-solid-2 p-3.5 shadow-sm"
                       >
                         <p
                           data-testid="preset-whatsapp-preview-text"
@@ -1279,7 +1295,7 @@ onMounted(async () => {
                         v-else
                         role="button"
                         tabindex="0"
-                        class="w-full cursor-pointer rounded-xl border border-dashed border-n-weak bg-white/60 dark:bg-n-solid-2/60 p-6 text-center text-xs text-n-slate-11 transition-colors hover:border-n-brand/60 hover:text-n-brand"
+                        class="w-full cursor-pointer rounded-xl border border-dashed border-n-weak bg-n-solid-1/60 dark:bg-n-solid-2/60 p-6 text-center text-xs text-n-slate-11 transition-colors hover:border-n-brand/60 hover:text-n-brand"
                         @click="templatePackDialogRef?.open()"
                       >
                         {{ t('SCHEDULING.REMINDERS.PREVIEW.EMPTY') }}

@@ -25,6 +25,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  closeOnBackdrop: {
+    type: Boolean,
+    default: false,
+  },
   closeOnOutside: {
     type: Boolean,
     default: true,
@@ -85,7 +89,7 @@ const widthClass = computed(() => {
 const isCentered = computed(() => props.placement === 'center');
 
 const overlayClass = computed(() => [
-  'fixed inset-0 z-[110] bg-black/35 p-2 backdrop-blur-[4px] sm:p-3',
+  'fixed inset-0 z-[110] bg-n-black/35 p-2 backdrop-blur-[4px] sm:p-3',
   isCentered.value ? 'flex items-center justify-center' : 'flex justify-end',
 ]);
 
@@ -225,14 +229,13 @@ onBeforeUnmount(() => {
   previouslyFocusedElement = null;
 });
 
-// Release-1 behaviour: the full-size panel wrapper is the click-outside
-// boundary, so a click on the dimmed backdrop next to the panel keeps the
-// drawer (and unsaved edits) open; only a click past the wrapper (overlay
-// edge, page outside the overlay) closes it. The wrapper also prevents the
-// backdrop mousedown from moving focus out of the dialog, so Tab and Escape
-// keep working after such a click.
+// Backdrop mode uses only physical overlay clicks, so teleported controls stay open.
+const handleBackdropClick = () => {
+  if (props.closeOnBackdrop && props.closeOnOutside) close();
+};
+
 const handleOutsideTrigger = () => {
-  if (!props.closeOnOutside) {
+  if (!props.closeOnOutside || props.closeOnBackdrop) {
     return;
   }
 
@@ -250,7 +253,11 @@ const handleOutsideTrigger = () => {
       leave-from-class="opacity-100"
       leave-to-class="opacity-0"
     >
-      <div v-if="modelValue" :class="overlayClass">
+      <div
+        v-if="modelValue"
+        :class="overlayClass"
+        @click.self="handleBackdropClick"
+      >
         <Transition
           :enter-active-class="panelTransitionClasses.enterActive"
           :enter-from-class="panelTransitionClasses.enterFrom"
@@ -266,12 +273,13 @@ const handleOutsideTrigger = () => {
               { ignore: clickOutsideIgnore },
             ]"
             :class="clickOutsideClass"
+            @click.self="handleBackdropClick"
             @mousedown.self.prevent
           >
             <aside
               ref="panelRef"
               data-modal-safe-interaction
-              class="flex h-full w-full flex-col overflow-hidden border border-n-weak bg-n-solid-2 shadow-2xl sm:rounded-[1.75rem]"
+              class="flex h-full w-full flex-col overflow-hidden border border-n-weak bg-n-solid-2 shadow-[0_12px_32px_rgba(15,23,42,0.12)] !outline-none focus:!outline-none focus-visible:!outline-none sm:rounded-[1.75rem]"
               :class="[widthClass, panelClass]"
               role="dialog"
               aria-modal="true"
@@ -294,6 +302,7 @@ const handleOutsideTrigger = () => {
                   </p>
                 </div>
                 <Button
+                  type="button"
                   size="sm"
                   variant="ghost"
                   color="slate"
@@ -314,6 +323,7 @@ const handleOutsideTrigger = () => {
               >
                 <slot name="footer">
                   <Button
+                    type="button"
                     size="sm"
                     variant="faded"
                     color="slate"
@@ -321,6 +331,7 @@ const handleOutsideTrigger = () => {
                     @click="close"
                   />
                   <Button
+                    type="button"
                     size="sm"
                     :is-loading="isLoading"
                     :disabled="disableConfirm || isLoading"

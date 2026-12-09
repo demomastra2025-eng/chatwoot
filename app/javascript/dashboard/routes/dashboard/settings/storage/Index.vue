@@ -4,6 +4,13 @@ import { useI18n } from 'vue-i18n';
 import { useAlert } from 'dashboard/composables';
 import StorageAPI from 'dashboard/api/storage';
 import Button from 'dashboard/components-next/button/Button.vue';
+import {
+  DsCard,
+  DsMeter,
+  DsStatGroup,
+  DsStatusDot,
+  DsTable,
+} from 'dashboard/components-next/ds';
 import { useAccount } from 'dashboard/composables/useAccount';
 import ChannelIcon from 'next/icon/ChannelIcon.vue';
 import BaseSettingsHeader from '../components/BaseSettingsHeader.vue';
@@ -427,20 +434,11 @@ onBeforeUnmount(() => {
   window.clearInterval(storagePollTimer);
 });
 
-const progressBarClass = computed(() => {
-  if (isUnlimited.value) return 'bg-n-slate-9';
-  if (usagePercent.value >= 95) return 'bg-n-ruby-9';
-  if (usagePercent.value >= 80) return 'bg-n-amber-9';
-  return 'bg-n-teal-9';
-});
-
-const badgeClass = computed(() => {
-  if (isUnlimited.value) return 'bg-n-alpha-2 text-n-slate-12 border-n-weak';
-  if (usagePercent.value >= 95)
-    return 'bg-n-ruby-3 text-n-ruby-11 border-n-ruby-5';
-  if (usagePercent.value >= 80)
-    return 'bg-n-amber-3 text-n-amber-11 border-n-amber-5';
-  return 'bg-n-teal-3 text-n-teal-11 border-n-teal-5';
+const quotaStatus = computed(() => {
+  if (isUnlimited.value) return 'neutral';
+  if (usagePercent.value >= 95) return 'bad';
+  if (usagePercent.value >= 80) return 'warn';
+  return 'good';
 });
 
 const statusText = computed(() => {
@@ -457,6 +455,45 @@ const inboxesList = computed(
 const trashTotalCount = computed(() => trashData.value?.total_count || 0);
 const trashTotalBytes = computed(() => trashData.value?.total_bytes || 0);
 
+const kpiItems = computed(() => {
+  const data = storageData.value || {};
+  let deltaTone = 'up';
+  if (usagePercent.value >= 95) {
+    deltaTone = 'down';
+  } else if (usagePercent.value >= 80) {
+    deltaTone = 'neutral';
+  }
+
+  return [
+    {
+      key: 'used',
+      label: t('STORAGE.OVERVIEW.USED'),
+      value: formatBytes(data.consumed_bytes),
+      delta: isUnlimited.value
+        ? { label: '∞', tone: 'neutral' }
+        : { label: `${usagePercent.value}%`, tone: deltaTone },
+    },
+    {
+      key: 'limit',
+      label: t('STORAGE.OVERVIEW.LIMIT'),
+      value: isUnlimited.value
+        ? t('STORAGE.OVERVIEW.UNLIMITED')
+        : formatBytes(data.total_limit_bytes),
+    },
+    {
+      key: 'available',
+      label: t('STORAGE.OVERVIEW.AVAILABLE'),
+      value: isUnlimited.value ? '∞' : formatBytes(data.available_bytes),
+    },
+    {
+      key: 'trash',
+      label: t('STORAGE.OVERVIEW.IN_TRASH'),
+      value: formatBytes(trashTotalBytes.value),
+      note: `${trashTotalCount.value} ${t('STORAGE.INBOXES.FILES_COUNT')}`,
+    },
+  ];
+});
+
 const typeCards = computed(() => {
   const bd = breakdown.value;
 
@@ -464,49 +501,42 @@ const typeCards = computed(() => {
     {
       key: 'recordings',
       title: t('STORAGE.TYPES.RECORDINGS'),
-      color: '#14b8a6',
       dotClass: 'bg-n-teal-9',
       bytes: bd.recordings || 0,
     },
     {
       key: 'audio',
       title: t('STORAGE.TYPES.AUDIO'),
-      color: '#3b82f6',
       dotClass: 'bg-n-blue-9',
       bytes: bd.audio || 0,
     },
     {
       key: 'images',
       title: t('STORAGE.TYPES.IMAGES'),
-      color: '#8b5cf6',
       dotClass: 'bg-n-iris-9',
       bytes: bd.images || 0,
     },
     {
       key: 'videos',
       title: t('STORAGE.TYPES.VIDEOS'),
-      color: '#f59e0b',
       dotClass: 'bg-n-amber-9',
       bytes: bd.videos || 0,
     },
     {
       key: 'documents',
       title: t('STORAGE.TYPES.DOCUMENTS'),
-      color: '#ec4899',
       dotClass: 'bg-n-ruby-9',
       bytes: bd.documents || 0,
     },
     {
       key: 'captain',
       title: t('STORAGE.TYPES.CAPTAIN'),
-      color: '#06b6d4',
       dotClass: 'bg-n-teal-11',
       bytes: bd.captain || 0,
     },
     {
       key: 'other',
       title: t('STORAGE.TYPES.OTHER'),
-      color: '#94a3b8',
       dotClass: 'bg-n-slate-8',
       bytes: bd.other || 0,
     },
@@ -522,45 +552,83 @@ const typeCards = computed(() => {
     ...item,
     formatted: formatBytes(item.bytes),
     percent: Math.min(100, Math.round((item.bytes / total) * 100)),
-    share: item.bytes / total,
   }));
 });
 
-const donutCircumference = 2 * Math.PI * 42;
-const donutSegments = computed(() => {
-  let cumulative = 0;
-  return typeCards.value
-    .filter(item => item.bytes > 0)
-    .map(item => {
-      const length = item.share * donutCircumference;
-      const segment = {
-        key: item.key,
-        color: item.color,
-        dasharray: `${length} ${donutCircumference - length}`,
-        dashoffset: -cumulative,
-      };
-      cumulative += length;
-      return segment;
-    });
+const inboxesRows = computed(() => {
+  const total =
+    Math.max(
+      storageData.value?.consumed_bytes || 0,
+      inboxesList.value.reduce((sum, item) => sum + (item.bytes || 0), 0)
+    ) || 1;
+
+  return inboxesList.value.map(inbox => ({
+    ...inbox,
+    formattedBytes: formatBytes(inbox.bytes),
+    sharePercent: Math.min(100, Math.round(((inbox.bytes || 0) / total) * 100)),
+  }));
 });
+
+const typeColumns = computed(() => [
+  { key: 'title', label: t('STORAGE.HEAVY_FILES.COLUMNS.TYPE') },
+  {
+    key: 'formatted',
+    label: t('STORAGE.HEAVY_FILES.COLUMNS.SIZE'),
+    numeric: true,
+    align: 'end',
+  },
+  {
+    key: 'percent',
+    label: t('STORAGE.TYPES.SHARE'),
+    numeric: true,
+    align: 'end',
+  },
+]);
+
+const inboxColumns = computed(() => [
+  { key: 'name', label: t('STORAGE.HEAVY_FILES.COLUMNS.INBOX') },
+  {
+    key: 'files_count',
+    label: t('STORAGE.OVERVIEW.FILES'),
+    numeric: true,
+    align: 'end',
+  },
+  {
+    key: 'formattedBytes',
+    label: t('STORAGE.HEAVY_FILES.COLUMNS.SIZE'),
+    numeric: true,
+    align: 'end',
+  },
+  {
+    key: 'sharePercent',
+    label: t('STORAGE.TYPES.SHARE'),
+    numeric: true,
+    align: 'end',
+  },
+]);
 
 const getFileTypeIcon = type => {
   switch (type) {
     case 'recording':
     case 'recordings':
     case 'original_recording':
-      return '📞';
+      return 'i-lucide-phone';
     case 'audio':
-      return '🎙️';
+      return 'i-lucide-mic';
     case 'image':
-      return '🖼️';
+    case 'images':
+      return 'i-lucide-image';
     case 'video':
-      return '🎥';
+    case 'videos':
+      return 'i-lucide-film';
     case 'file':
     case 'document':
-      return '📄';
+    case 'documents':
+      return 'i-lucide-file-text';
+    case 'captain':
+      return 'i-lucide-book-open';
     default:
-      return '📎';
+      return 'i-lucide-paperclip';
   }
 };
 
@@ -617,7 +685,7 @@ const getFileTypeName = type => {
     <template #body>
       <div
         v-if="!isLoading && storageData?.calculating"
-        class="rounded-xl bg-n-solid-2 px-5 py-4 text-body-main text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-container"
+        class="rounded-ds-card border border-solid border-n-weak bg-n-solid-2 px-5 py-4 text-body-main text-n-slate-12"
         role="status"
       >
         {{
@@ -642,22 +710,29 @@ const getFileTypeName = type => {
             )
           }}
         </p>
+
         <!-- Storage Threshold Alert Banner (80% / 95%) -->
         <div
           v-if="shouldShowStorageAlert"
-          class="flex flex-col items-start justify-between gap-4 rounded-xl p-4 outline outline-1 -outline-offset-1 transition-all sm:flex-row sm:items-center"
+          class="flex flex-col items-start justify-between gap-4 rounded-ds-card border border-solid p-4 sm:flex-row sm:items-center"
           :class="
             usagePercent >= 95
-              ? 'bg-n-ruby-3 outline-n-ruby-5 text-n-ruby-11'
-              : 'bg-n-amber-3 outline-n-amber-5 text-n-amber-11'
+              ? 'border-n-ruby-6 bg-n-ruby-2 text-n-ruby-11'
+              : 'border-n-amber-6 bg-n-amber-2 text-n-amber-11'
           "
         >
           <div class="flex items-start gap-3">
-            <span class="text-2xl flex-shrink-0 mt-0.5">
-              {{ usagePercent >= 95 ? '🚨' : '⚠️' }}
-            </span>
+            <span
+              class="mt-0.5 size-5 shrink-0"
+              :class="
+                usagePercent >= 95
+                  ? 'i-lucide-alert-octagon'
+                  : 'i-lucide-alert-triangle'
+              "
+              aria-hidden="true"
+            />
             <div>
-              <h4 class="text-heading-3">
+              <h4 class="m-0 text-sm font-semibold">
                 {{
                   usagePercent >= 95
                     ? $t('STORAGE.ALERTS.CRITICAL_TITLE', {
@@ -668,12 +743,7 @@ const getFileTypeName = type => {
                       })
                 }}
               </h4>
-              <p
-                class="mt-1 mb-0 text-body-main"
-                :class="
-                  usagePercent >= 95 ? 'text-n-ruby-11' : 'text-n-amber-11'
-                "
-              >
+              <p class="mt-1 mb-0 text-xs opacity-90">
                 {{
                   usagePercent >= 95
                     ? $t('STORAGE.ALERTS.CRITICAL_MESSAGE', {
@@ -688,7 +758,7 @@ const getFileTypeName = type => {
               </p>
             </div>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <Button
               type="button"
               class="shrink-0 whitespace-nowrap"
@@ -710,95 +780,79 @@ const getFileTypeName = type => {
           </div>
         </div>
 
-        <!-- Storage Quota Bar Card -->
-        <div
-          class="rounded-xl bg-n-solid-2 px-5 py-4 outline outline-1 -outline-offset-1 outline-n-container"
+        <!-- Deloitte-Reports KPI Row -->
+        <DsStatGroup
+          variant="cards"
+          :items="kpiItems"
+          data-test="storage-kpi-cards"
+        />
+
+        <!-- Quota Utilization Bar Card -->
+        <DsCard
+          :title="$t('STORAGE.OVERVIEW.TITLE')"
+          :subtitle="`${$t('STORAGE.OVERVIEW.LAST_UPDATED')}: ${formatDate(storageData.last_updated_at)}`"
         >
-          <div
-            class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4"
-          >
-            <div>
-              <h3 class="text-heading-2 text-n-slate-12">
-                {{ $t('STORAGE.OVERVIEW.TITLE') }}
-              </h3>
-              <p class="mt-0.5 mb-0 text-xs text-n-slate-11">
+          <template #actions>
+            <DsStatusDot :status="quotaStatus" :label="statusText" />
+          </template>
+          <div class="space-y-2.5 pt-1">
+            <DsMeter
+              :value="isUnlimited ? 100 : usagePercent"
+              :max="100"
+              :tone="isUnlimited ? 'slate' : 'auto'"
+              :formatted-value="isUnlimited ? '∞' : `${usagePercent}%`"
+              :label="$t('STORAGE.OVERVIEW.TITLE')"
+            />
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 text-xs text-n-slate-11 tabular-nums"
+            >
+              <span>
+                {{ formatBytes(storageData.consumed_bytes) }}
+              </span>
+              <span>
                 {{
-                  `${$t('STORAGE.OVERVIEW.LAST_UPDATED')}: ${formatDate(storageData.last_updated_at)}`
+                  isUnlimited
+                    ? $t('STORAGE.OVERVIEW.UNLIMITED')
+                    : `${formatBytes(storageData.total_limit_bytes)} · ${$t('STORAGE.OVERVIEW.AVAILABLE')}: ${formatBytes(storageData.available_bytes)}`
                 }}
-              </p>
-            </div>
-            <div class="flex items-center gap-2">
-              <span
-                class="px-2.5 py-1 text-xs font-semibold rounded-full border"
-                :class="badgeClass"
-              >
-                {{ statusText }}
               </span>
             </div>
           </div>
-
-          <div class="flex items-baseline justify-between text-sm mb-2">
-            <span class="font-bold text-n-slate-12 text-lg">
-              {{ formatBytes(storageData.consumed_bytes) }}
-            </span>
-            <span class="text-n-slate-11 font-medium text-xs">
-              {{
-                isUnlimited
-                  ? $t('STORAGE.OVERVIEW.UNLIMITED')
-                  : `${formatBytes(storageData.total_limit_bytes)} (${$t('STORAGE.OVERVIEW.AVAILABLE')}: ${formatBytes(storageData.available_bytes)})`
-              }}
-            </span>
-          </div>
-
-          <!-- Progress Bar -->
-          <div
-            class="h-3 w-full overflow-hidden rounded-full bg-n-alpha-2 p-0.5"
-          >
-            <div
-              class="h-2 rounded-full transition-all duration-500"
-              :class="progressBarClass"
-              :style="{
-                width: `${isUnlimited ? 100 : Math.min(100, Math.max(usagePercent, 2))}%`,
-              }"
-            />
-          </div>
-
-          <div
-            class="flex items-center justify-between text-[11px] text-n-slate-9 mt-2 font-mono"
-          >
-            <span>{{ '0%' }}</span>
-            <span>{{ isUnlimited ? '∞' : `${usagePercent}%` }}</span>
-          </div>
-        </div>
+        </DsCard>
 
         <!-- Navigation Tabs -->
         <div class="flex items-center gap-2 border-b border-n-weak">
           <button
-            class="-mb-px flex items-center gap-1.5 rounded-none border-b-2 border-solid px-4 py-2.5 text-sm font-semibold transition"
+            type="button"
+            class="-mb-px flex items-center gap-1.5 rounded-none border-b-2 border-solid px-4 py-2.5 text-sm font-medium transition-colors"
             :class="
               activeTab === 'overview'
-                ? 'border-n-brand text-n-blue-11'
+                ? 'border-n-brand text-n-slate-12'
                 : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
             "
             @click="activeTab = 'overview'"
           >
-            <span class="i-lucide-pie-chart size-4" />
+            <span class="i-lucide-bar-chart-3 size-4" aria-hidden="true" />
             <span>{{ $t('STORAGE.TABS.OVERVIEW') }}</span>
           </button>
           <button
-            class="-mb-px flex items-center gap-2 rounded-none border-b-2 border-solid px-4 py-2.5 text-sm font-semibold transition"
+            type="button"
+            class="-mb-px flex items-center gap-2 rounded-none border-b-2 border-solid px-4 py-2.5 text-sm font-medium transition-colors"
             :class="
               activeTab === 'cleaner'
-                ? 'border-n-brand text-n-blue-11'
+                ? 'border-n-brand text-n-slate-12'
                 : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
             "
             @click="onCleanerTabClick"
           >
-            <span class="i-lucide-sliders-horizontal size-4" />
+            <span
+              class="i-lucide-sliders-horizontal size-4"
+              aria-hidden="true"
+            />
             <span>{{ $t('STORAGE.TABS.CLEANER') }}</span>
             <span
               v-if="trashTotalCount > 0"
-              class="px-2 py-0.5 text-[10px] rounded-full bg-n-amber-3 text-n-amber-11 font-bold"
+              class="rounded-full bg-n-amber-3 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-n-amber-11"
             >
               {{ trashTotalCount }}
             </span>
@@ -807,402 +861,393 @@ const getFileTypeName = type => {
 
         <!-- TAB 1: OVERVIEW -->
         <div v-if="activeTab === 'overview'" class="space-y-6">
-          <!-- Donut Chart + Clean Category Legend -->
-          <div
-            class="rounded-xl bg-n-solid-2 px-5 py-4 outline outline-1 -outline-offset-1 outline-n-container"
-            data-test="storage-types-donut-card"
+          <!-- Data Type Breakdown Table -->
+          <DsCard
+            :title="$t('STORAGE.TYPES.TITLE')"
+            :padded="false"
+            data-test="storage-types-card"
           >
-            <h4 class="mb-4 text-heading-2 text-n-slate-12">
-              {{ $t('STORAGE.TYPES.TITLE') }}
-            </h4>
-            <div
-              class="flex flex-col items-center gap-6 md:flex-row md:items-center"
+            <DsTable
+              :columns="typeColumns"
+              :rows="typeCards"
+              row-key="key"
+              :show-empty-state="false"
             >
-              <div class="relative flex size-36 shrink-0 items-center justify-center">
-                <svg
-                  viewBox="0 0 100 100"
-                  class="size-36 -rotate-90"
-                  data-test="storage-donut-chart"
-                >
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="transparent"
-                    stroke="currentColor"
-                    stroke-width="12"
-                    class="text-n-alpha-2"
-                  />
-                  <circle
-                    v-for="segment in donutSegments"
-                    :key="segment.key"
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="transparent"
-                    :stroke="segment.color"
-                    stroke-width="12"
-                    :stroke-dasharray="segment.dasharray"
-                    :stroke-dashoffset="segment.dashoffset"
-                  />
-                </svg>
-                <div class="absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span class="text-xs font-semibold text-n-slate-12">
-                    {{ formatBytes(storageData.consumed_bytes) }}
-                  </span>
-                </div>
-              </div>
-
-              <div class="grid w-full flex-1 grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <template #cell-title="{ row }">
                 <div
-                  v-for="card in typeCards"
-                  :key="card.key"
-                  class="flex items-center justify-between gap-3 rounded-lg bg-n-alpha-1 px-3 py-2"
+                  class="flex items-center gap-2.5"
                   data-test="storage-type-row"
                 >
-                  <div class="flex min-w-0 items-center gap-2">
-                    <span
-                      class="size-2.5 shrink-0 rounded-full"
-                      :class="card.dotClass"
-                    />
-                    <span class="truncate text-xs font-medium text-n-slate-12">
-                      {{ card.title }}
-                    </span>
-                  </div>
-                  <div class="flex shrink-0 items-center gap-2 text-xs">
-                    <span class="font-semibold text-n-slate-12">
-                      {{ card.formatted }}
-                    </span>
-                    <span class="w-9 text-right font-mono text-[11px] text-n-slate-10">
-                      {{ `${card.percent}%` }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Inboxes Storage Consumption Grid -->
-          <div v-if="inboxesList.length > 0">
-            <h4 class="mb-3 text-heading-2 text-n-slate-12">
-              {{ $t('STORAGE.INBOXES.TITLE') }}
-            </h4>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div
-                v-for="inbox in inboxesList"
-                :key="inbox.id"
-                class="flex items-center justify-between gap-3 rounded-xl bg-n-solid-2 px-4 py-3 outline outline-1 -outline-offset-1 outline-n-container"
-                data-test="storage-inbox-card"
-              >
-                <div class="flex min-w-0 items-center gap-3">
-                  <div
-                    class="grid size-9 shrink-0 place-items-center rounded-full bg-n-alpha-3"
-                  >
-                    <ChannelIcon
-                      class="size-5 text-n-slate-10"
-                      :inbox="inbox"
-                    />
-                  </div>
-                  <div class="min-w-0">
-                    <p class="mb-0 truncate text-heading-3 text-n-slate-12">
-                      {{ inbox.name }}
-                    </p>
-                    <p class="mt-0.5 mb-0 text-xs text-n-slate-11">
-                      {{
-                        `${inbox.files_count} ${$t('STORAGE.INBOXES.FILES_COUNT')}`
-                      }}
-                    </p>
-                  </div>
-                </div>
-                <div class="text-right flex-shrink-0">
-                  <span class="text-sm font-bold text-n-slate-12">
-                    {{ formatBytes(inbox.bytes) }}
+                  <span
+                    class="size-2 shrink-0 rounded-full"
+                    :class="row.dotClass"
+                    aria-hidden="true"
+                  />
+                  <span
+                    class="size-4 shrink-0 text-n-slate-10"
+                    :class="getFileTypeIcon(row.key)"
+                    aria-hidden="true"
+                  />
+                  <span class="text-sm font-medium text-n-slate-12">
+                    {{ row.title }}
                   </span>
                 </div>
-              </div>
-            </div>
-          </div>
+              </template>
+              <template #cell-formatted="{ row }">
+                <span class="font-medium text-n-slate-12 tabular-nums">
+                  {{ row.formatted }}
+                </span>
+              </template>
+              <template #cell-percent="{ row }">
+                <div class="ms-auto w-36 max-w-full">
+                  <DsMeter
+                    :value="row.percent"
+                    :max="100"
+                    tone="slate"
+                    align="end"
+                    :formatted-value="`${row.percent}%`"
+                  />
+                </div>
+              </template>
+            </DsTable>
+          </DsCard>
+
+          <!-- Inboxes Storage Consumption Table -->
+          <DsCard
+            v-if="inboxesList.length > 0"
+            :title="$t('STORAGE.INBOXES.TITLE')"
+            :padded="false"
+            data-test="storage-inboxes-card"
+          >
+            <DsTable
+              :columns="inboxColumns"
+              :rows="inboxesRows"
+              row-key="id"
+              :show-empty-state="false"
+            >
+              <template #cell-name="{ row }">
+                <div
+                  class="flex min-w-0 items-center gap-2.5"
+                  data-test="storage-inbox-card"
+                >
+                  <div
+                    class="grid size-7 shrink-0 place-items-center rounded-lg bg-n-alpha-2"
+                  >
+                    <ChannelIcon class="size-4 text-n-slate-10" :inbox="row" />
+                  </div>
+                  <span class="truncate text-sm font-medium text-n-slate-12">
+                    {{ row.name }}
+                  </span>
+                </div>
+              </template>
+              <template #cell-files_count="{ row }">
+                <span class="text-xs text-n-slate-11 tabular-nums">
+                  {{
+                    `${row.files_count} ${$t('STORAGE.INBOXES.FILES_COUNT')}`
+                  }}
+                </span>
+              </template>
+              <template #cell-formattedBytes="{ row }">
+                <span class="font-medium text-n-slate-12 tabular-nums">
+                  {{ row.formattedBytes }}
+                </span>
+              </template>
+              <template #cell-sharePercent="{ row }">
+                <div class="ms-auto w-36 max-w-full">
+                  <DsMeter
+                    :value="row.sharePercent"
+                    :max="100"
+                    tone="slate"
+                    align="end"
+                    :formatted-value="`${row.sharePercent}%`"
+                  />
+                </div>
+              </template>
+            </DsTable>
+          </DsCard>
         </div>
 
         <!-- TAB 2: CLEANER & TRASH -->
         <div v-else-if="activeTab === 'cleaner'" class="space-y-6">
           <!-- Smart Cleaner Form Card -->
-          <div
-            class="flex flex-col divide-y divide-n-weak overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-container"
-          >
-            <div class="px-5 py-4">
-              <h3
-                class="flex items-center gap-2 text-heading-2 text-n-slate-12"
-              >
-                <span>{{ '🧹' }}</span>
-                <span>{{ $t('STORAGE.CLEANER.TITLE') }}</span>
-              </h3>
-              <p class="mt-1 mb-0 text-body-para text-n-slate-11">
-                {{ $t('STORAGE.CLEANER.SUBTITLE') }}
-              </p>
-            </div>
-
-            <div class="grid gap-5 px-5 py-4">
-              <!-- Cleaner Filters Form -->
-              <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div class="flex flex-col gap-1">
-                  <label class="text-heading-3 text-n-slate-12">
-                    {{ $t('STORAGE.CLEANER.FILE_TYPE') }}
-                  </label>
-                  <select
-                    v-model="cleanerFileType"
-                    class="w-full !mb-0 rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
-                  >
-                    <option value="all">
-                      {{ $t('STORAGE.CLEANER.ALL_TYPES') }}
-                    </option>
-                    <option value="recordings">
-                      {{ $t('STORAGE.TYPES.RECORDINGS') }}
-                    </option>
-                    <option value="audio">
-                      {{ $t('STORAGE.TYPES.AUDIO') }}
-                    </option>
-                    <option value="image">
-                      {{ $t('STORAGE.TYPES.IMAGES') }}
-                    </option>
-                    <option value="video">
-                      {{ $t('STORAGE.TYPES.VIDEOS') }}
-                    </option>
-                    <option value="file">
-                      {{ $t('STORAGE.TYPES.DOCUMENTS') }}
-                    </option>
-                  </select>
-                </div>
-
-                <div class="flex flex-col gap-1">
-                  <label class="text-heading-3 text-n-slate-12">
-                    {{ $t('STORAGE.CLEANER.OLDER_THAN') }}
-                  </label>
-                  <select
-                    v-model="cleanerMonths"
-                    class="w-full !mb-0 rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
-                  >
-                    <option :value="1">
-                      {{ $t('STORAGE.CLEANER.OLDER_1_MONTH') }}
-                    </option>
-                    <option :value="3">
-                      {{ $t('STORAGE.CLEANER.OLDER_3_MONTHS') }}
-                    </option>
-                    <option :value="6">
-                      {{ $t('STORAGE.CLEANER.OLDER_6_MONTHS') }}
-                    </option>
-                    <option :value="12">
-                      {{ $t('STORAGE.CLEANER.OLDER_1_YEAR') }}
-                    </option>
-                  </select>
-                </div>
-
-                <div class="flex flex-col gap-1">
-                  <label class="text-heading-3 text-n-slate-12">
-                    {{ $t('STORAGE.HEAVY_FILES.COLUMNS.INBOX') }}
-                  </label>
-                  <select
-                    v-model="cleanerInboxId"
-                    class="w-full !mb-0 truncate rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
-                  >
-                    <option value="">
-                      {{ $t('STORAGE.HEAVY_FILES.ALL_INBOXES') }}
-                    </option>
-                    <option
-                      v-for="inbox in inboxesList"
-                      :key="inbox.id"
-                      :value="inbox.id"
-                    >
-                      {{ inbox.name }}
-                    </option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Preview action button -->
-              <div class="flex items-center gap-3">
-                <Button
-                  type="button"
-                  color="blue"
-                  size="sm"
-                  :disabled="isPreviewing"
-                  :is-loading="isPreviewing"
-                  @click="runPreview"
+          <DsCard :padded="false">
+            <template #header>
+              <div class="space-y-1">
+                <h3
+                  class="m-0 flex items-center gap-2 text-sm font-semibold text-n-slate-12"
                 >
-                  <span>{{
-                    isPreviewing
-                      ? $t('STORAGE.CLEANER.PREVIEWING')
-                      : $t('STORAGE.CLEANER.PREVIEW_BUTTON')
-                  }}</span>
-                </Button>
+                  <span
+                    class="i-lucide-sparkles size-4 text-n-slate-10"
+                    aria-hidden="true"
+                  />
+                  <span>{{ $t('STORAGE.CLEANER.TITLE') }}</span>
+                </h3>
+                <p class="m-0 text-xs leading-relaxed text-n-slate-11">
+                  {{ $t('STORAGE.CLEANER.SUBTITLE') }}
+                </p>
               </div>
-            </div>
+            </template>
 
-            <!-- Preview Results: tinted sub-area of the Cleaner card -->
-            <div v-if="previewData" class="grid gap-4 bg-n-blue-2 px-5 py-4">
-              <div class="flex items-center justify-between">
-                <h4 class="text-heading-3 text-n-blue-12">
-                  {{ $t('STORAGE.CLEANER.PREVIEW_TITLE') }}
-                </h4>
-                <span class="text-xs font-mono font-bold text-n-blue-11">
-                  {{
-                    previewData.total_human ||
-                    formatBytes(previewData.total_bytes)
-                  }}
-                </span>
-              </div>
-
-              <div
-                v-if="previewData.total_count === 0"
-                class="text-xs text-n-slate-11"
-              >
-                {{ $t('STORAGE.CLEANER.NO_MATCHING_FILES') }}
-              </div>
-              <div v-else class="space-y-3">
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div class="min-w-0">
-                    <span class="text-n-slate-11 block">{{
-                      $t('STORAGE.CLEANER.FOUND_FILES')
-                    }}</span>
-                    <strong class="text-n-slate-12 text-sm">{{
-                      previewData.total_count
-                    }}</strong>
+            <div class="divide-y divide-n-weak border-t border-n-weak">
+              <div class="grid gap-5 px-5 py-4">
+                <!-- Cleaner Filters Form -->
+                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div class="flex flex-col gap-1.5">
+                    <label class="text-xs font-medium text-n-slate-11">
+                      {{ $t('STORAGE.CLEANER.FILE_TYPE') }}
+                    </label>
+                    <select
+                      v-model="cleanerFileType"
+                      class="w-full !mb-0 rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
+                    >
+                      <option value="all">
+                        {{ $t('STORAGE.CLEANER.ALL_TYPES') }}
+                      </option>
+                      <option value="recordings">
+                        {{ $t('STORAGE.TYPES.RECORDINGS') }}
+                      </option>
+                      <option value="audio">
+                        {{ $t('STORAGE.TYPES.AUDIO') }}
+                      </option>
+                      <option value="image">
+                        {{ $t('STORAGE.TYPES.IMAGES') }}
+                      </option>
+                      <option value="video">
+                        {{ $t('STORAGE.TYPES.VIDEOS') }}
+                      </option>
+                      <option value="file">
+                        {{ $t('STORAGE.TYPES.DOCUMENTS') }}
+                      </option>
+                    </select>
                   </div>
-                  <div class="min-w-0">
-                    <span class="text-n-slate-11 block">{{
-                      $t('STORAGE.CLEANER.TO_TRASH_SIZE')
+
+                  <div class="flex flex-col gap-1.5">
+                    <label class="text-xs font-medium text-n-slate-11">
+                      {{ $t('STORAGE.CLEANER.OLDER_THAN') }}
+                    </label>
+                    <select
+                      v-model="cleanerMonths"
+                      class="w-full !mb-0 rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
+                    >
+                      <option :value="1">
+                        {{ $t('STORAGE.CLEANER.OLDER_1_MONTH') }}
+                      </option>
+                      <option :value="3">
+                        {{ $t('STORAGE.CLEANER.OLDER_3_MONTHS') }}
+                      </option>
+                      <option :value="6">
+                        {{ $t('STORAGE.CLEANER.OLDER_6_MONTHS') }}
+                      </option>
+                      <option :value="12">
+                        {{ $t('STORAGE.CLEANER.OLDER_1_YEAR') }}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div class="flex flex-col gap-1.5">
+                    <label class="text-xs font-medium text-n-slate-11">
+                      {{ $t('STORAGE.HEAVY_FILES.COLUMNS.INBOX') }}
+                    </label>
+                    <select
+                      v-model="cleanerInboxId"
+                      class="w-full !mb-0 truncate rounded-lg bg-n-alpha-black2 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
+                    >
+                      <option value="">
+                        {{ $t('STORAGE.HEAVY_FILES.ALL_INBOXES') }}
+                      </option>
+                      <option
+                        v-for="inbox in inboxesList"
+                        :key="inbox.id"
+                        :value="inbox.id"
+                      >
+                        {{ inbox.name }}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- Preview action button -->
+                <div class="flex items-center gap-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    :disabled="isPreviewing"
+                    :is-loading="isPreviewing"
+                    @click="runPreview"
+                  >
+                    <span>{{
+                      isPreviewing
+                        ? $t('STORAGE.CLEANER.PREVIEWING')
+                        : $t('STORAGE.CLEANER.PREVIEW_BUTTON')
                     }}</span>
-                    <strong class="text-n-slate-12 text-sm">{{
+                  </Button>
+                </div>
+              </div>
+
+              <!-- Preview Result Panel -->
+              <div v-if="previewData" class="grid gap-4 bg-n-blue-2 px-5 py-4">
+                <div class="flex items-center justify-between">
+                  <h4 class="m-0 text-sm font-semibold text-n-blue-12">
+                    {{ $t('STORAGE.CLEANER.PREVIEW_TITLE') }}
+                  </h4>
+                  <span
+                    class="font-mono text-xs font-semibold tabular-nums text-n-blue-11"
+                  >
+                    {{
                       previewData.total_human ||
                       formatBytes(previewData.total_bytes)
-                    }}</strong>
-                  </div>
-                  <div class="min-w-0">
-                    <span class="text-n-slate-11 block">{{
-                      $t('STORAGE.TYPES.RECORDINGS')
-                    }}</span>
-                    <strong class="text-n-slate-12 text-sm">{{
-                      `${previewData.recordings_count} (${formatBytes(previewData.recordings_bytes)})`
-                    }}</strong>
-                  </div>
-                  <div class="min-w-0">
-                    <span class="text-n-slate-11 block">{{
-                      $t('STORAGE.TYPES.DOCUMENTS')
-                    }}</span>
-                    <strong class="text-n-slate-12 text-sm">{{
-                      `${previewData.attachments_count} (${formatBytes(previewData.attachments_bytes)})`
-                    }}</strong>
-                  </div>
+                    }}
+                  </span>
                 </div>
 
-                <!-- Retention notice -->
-                <p class="mb-0 text-xs text-n-blue-11">
-                  {{ 'ℹ️ ' + $t('STORAGE.CLEANER.RETENTION_NOTICE') }}
-                </p>
-
-                <!-- Move to trash confirm button -->
-                <Button
-                  type="button"
-                  color="ruby"
-                  size="sm"
-                  :disabled="isMovingToTrash"
-                  :is-loading="isMovingToTrash"
-                  @click="executeMoveToTrash"
+                <div
+                  v-if="previewData.total_count === 0"
+                  class="text-xs text-n-slate-11"
                 >
-                  <span>{{
-                    isMovingToTrash
-                      ? $t('STORAGE.CLEANER.MOVING')
-                      : $t('STORAGE.CLEANER.MOVE_BUTTON')
-                  }}</span>
-                </Button>
+                  {{ $t('STORAGE.CLEANER.NO_MATCHING_FILES') }}
+                </div>
+                <div v-else class="space-y-3">
+                  <div
+                    class="grid grid-cols-2 gap-3 text-xs tabular-nums sm:grid-cols-4"
+                  >
+                    <div class="min-w-0">
+                      <span class="block text-n-slate-11">{{
+                        $t('STORAGE.CLEANER.FOUND_FILES')
+                      }}</span>
+                      <strong class="text-sm text-n-slate-12">{{
+                        previewData.total_count
+                      }}</strong>
+                    </div>
+                    <div class="min-w-0">
+                      <span class="block text-n-slate-11">{{
+                        $t('STORAGE.CLEANER.TO_TRASH_SIZE')
+                      }}</span>
+                      <strong class="text-sm text-n-slate-12">{{
+                        previewData.total_human ||
+                        formatBytes(previewData.total_bytes)
+                      }}</strong>
+                    </div>
+                    <div class="min-w-0">
+                      <span class="block text-n-slate-11">{{
+                        $t('STORAGE.TYPES.RECORDINGS')
+                      }}</span>
+                      <strong class="text-sm text-n-slate-12">{{
+                        `${previewData.recordings_count} (${formatBytes(previewData.recordings_bytes)})`
+                      }}</strong>
+                    </div>
+                    <div class="min-w-0">
+                      <span class="block text-n-slate-11">{{
+                        $t('STORAGE.TYPES.DOCUMENTS')
+                      }}</span>
+                      <strong class="text-sm text-n-slate-12">{{
+                        `${previewData.attachments_count} (${formatBytes(previewData.attachments_bytes)})`
+                      }}</strong>
+                    </div>
+                  </div>
+
+                  <!-- Retention notice -->
+                  <p class="mb-0 flex items-start gap-2 text-xs text-n-blue-11">
+                    <span
+                      class="i-lucide-info mt-0.5 size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{{ $t('STORAGE.CLEANER.RETENTION_NOTICE') }}</span>
+                  </p>
+
+                  <!-- Move to trash confirm button -->
+                  <Button
+                    type="button"
+                    color="ruby"
+                    size="sm"
+                    :disabled="isMovingToTrash"
+                    :is-loading="isMovingToTrash"
+                    @click="executeMoveToTrash"
+                  >
+                    <span>{{
+                      isMovingToTrash
+                        ? $t('STORAGE.CLEANER.MOVING')
+                        : $t('STORAGE.CLEANER.MOVE_BUTTON')
+                    }}</span>
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
+          </DsCard>
 
           <!-- Heavy Files Table -->
-          <div
-            class="overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-container"
+          <DsCard
+            :title="$t('STORAGE.HEAVY_FILES.TITLE')"
+            :subtitle="$t('STORAGE.HEAVY_FILES.SUBTITLE')"
+            :padded="false"
           >
             <div
-              class="flex flex-col justify-between gap-4 border-b border-n-weak px-5 py-4 md:flex-row md:items-center"
+              class="flex flex-wrap items-center gap-2 border-y border-n-weak px-5 py-3"
             >
-              <div>
-                <h4 class="text-heading-2 text-n-slate-12">
-                  {{ $t('STORAGE.HEAVY_FILES.TITLE') }}
-                </h4>
-                <p class="mt-0.5 mb-0 text-body-para text-n-slate-11">
-                  {{ $t('STORAGE.HEAVY_FILES.SUBTITLE') }}
-                </p>
-              </div>
+              <select
+                v-model="selectedFileType"
+                class="h-8 w-auto !mb-0 rounded-lg bg-n-alpha-black2 py-1 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
+                @change="onFilterChange"
+              >
+                <option value="all">
+                  {{ $t('STORAGE.HEAVY_FILES.ALL_TYPES') }}
+                </option>
+                <option value="recordings">
+                  {{ $t('STORAGE.TYPES.RECORDINGS') }}
+                </option>
+                <option value="audio">
+                  {{ $t('STORAGE.TYPES.AUDIO') }}
+                </option>
+                <option value="images">
+                  {{ $t('STORAGE.TYPES.IMAGES') }}
+                </option>
+                <option value="documents">
+                  {{ $t('STORAGE.TYPES.DOCUMENTS') }}
+                </option>
+                <option value="videos">
+                  {{ $t('STORAGE.TYPES.VIDEOS') }}
+                </option>
+              </select>
 
-              <!-- Filters -->
-              <div class="flex flex-wrap items-center gap-2">
-                <select
-                  v-model="selectedFileType"
-                  class="h-8 w-auto !mb-0 rounded-lg bg-n-alpha-black2 py-1 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
-                  @change="onFilterChange"
+              <select
+                v-if="inboxesList.length > 0"
+                v-model="selectedInboxId"
+                class="h-8 w-auto max-w-[160px] !mb-0 truncate rounded-lg bg-n-alpha-black2 py-1 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
+                @change="onFilterChange"
+              >
+                <option value="">
+                  {{ $t('STORAGE.HEAVY_FILES.ALL_INBOXES') }}
+                </option>
+                <option
+                  v-for="inbox in inboxesList"
+                  :key="inbox.id"
+                  :value="inbox.id"
                 >
-                  <option value="all">
-                    {{ $t('STORAGE.HEAVY_FILES.ALL_TYPES') }}
-                  </option>
-                  <option value="recordings">
-                    {{ $t('STORAGE.TYPES.RECORDINGS') }}
-                  </option>
-                  <option value="audio">
-                    {{ $t('STORAGE.TYPES.AUDIO') }}
-                  </option>
-                  <option value="images">
-                    {{ $t('STORAGE.TYPES.IMAGES') }}
-                  </option>
-                  <option value="documents">
-                    {{ $t('STORAGE.TYPES.DOCUMENTS') }}
-                  </option>
-                  <option value="videos">
-                    {{ $t('STORAGE.TYPES.VIDEOS') }}
-                  </option>
-                </select>
-
-                <select
-                  v-if="inboxesList.length > 0"
-                  v-model="selectedInboxId"
-                  class="h-8 w-auto max-w-[160px] !mb-0 truncate rounded-lg bg-n-alpha-black2 py-1 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak"
-                  @change="onFilterChange"
-                >
-                  <option value="">
-                    {{ $t('STORAGE.HEAVY_FILES.ALL_INBOXES') }}
-                  </option>
-                  <option
-                    v-for="inbox in inboxesList"
-                    :key="inbox.id"
-                    :value="inbox.id"
-                  >
-                    {{ inbox.name }}
-                  </option>
-                </select>
-                <input
-                  v-model="selectedConversationId"
-                  type="number"
-                  min="1"
-                  class="reset-base h-8 w-28 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak placeholder:text-n-slate-10 hover:outline-n-slate-6 focus:outline-n-brand"
-                  :aria-label="$t('STORAGE.HEAVY_FILES.CONVERSATION_ID')"
-                  :placeholder="$t('STORAGE.HEAVY_FILES.CONVERSATION_ID')"
-                  @change="onFilterChange"
-                />
-                <input
-                  v-model="selectedDateFrom"
-                  type="date"
-                  class="reset-base h-8 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak hover:outline-n-slate-6 focus:outline-n-brand"
-                  :aria-label="$t('STORAGE.HEAVY_FILES.DATE_FROM')"
-                  @change="onFilterChange"
-                />
-                <input
-                  v-model="selectedDateTo"
-                  type="date"
-                  class="reset-base h-8 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak hover:outline-n-slate-6 focus:outline-n-brand"
-                  :aria-label="$t('STORAGE.HEAVY_FILES.DATE_TO')"
-                  @change="onFilterChange"
-                />
-              </div>
+                  {{ inbox.name }}
+                </option>
+              </select>
+              <input
+                v-model="selectedConversationId"
+                type="number"
+                min="1"
+                class="reset-base h-8 w-28 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak placeholder:text-n-slate-10 hover:outline-n-slate-6 focus:outline-n-brand"
+                :aria-label="$t('STORAGE.HEAVY_FILES.CONVERSATION_ID')"
+                :placeholder="$t('STORAGE.HEAVY_FILES.CONVERSATION_ID')"
+                @change="onFilterChange"
+              />
+              <input
+                v-model="selectedDateFrom"
+                type="date"
+                class="reset-base h-8 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak hover:outline-n-slate-6 focus:outline-n-brand"
+                :aria-label="$t('STORAGE.HEAVY_FILES.DATE_FROM')"
+                @change="onFilterChange"
+              />
+              <input
+                v-model="selectedDateTo"
+                type="date"
+                class="reset-base h-8 rounded-lg border-0 bg-n-alpha-black2 px-3 text-sm text-n-slate-12 outline outline-1 -outline-offset-1 outline-n-weak hover:outline-n-slate-6 focus:outline-n-brand"
+                :aria-label="$t('STORAGE.HEAVY_FILES.DATE_TO')"
+                @change="onFilterChange"
+              />
             </div>
 
             <p
@@ -1222,13 +1267,13 @@ const getFileTypeName = type => {
             <!-- Files list table -->
             <div
               v-if="isLoadingFiles"
-              class="p-8 text-center text-xs text-n-slate-9"
+              class="p-8 text-center text-xs text-n-slate-10"
             >
               {{ $t('STORAGE.LOADING') }}
             </div>
             <div
               v-else-if="heavyFiles.length === 0 && !recordingsPending"
-              class="p-8 text-center text-xs text-n-slate-9"
+              class="p-8 text-center text-xs text-n-slate-10"
             >
               {{
                 $t(
@@ -1241,25 +1286,25 @@ const getFileTypeName = type => {
             <div v-else-if="heavyFiles.length > 0" class="overflow-x-auto">
               <table class="w-full text-left text-xs">
                 <thead
-                  class="bg-n-slate-2 text-n-slate-11 uppercase font-semibold border-b border-n-weak"
+                  class="border-b border-n-weak bg-n-surface-1 text-xs font-medium text-n-slate-11"
                 >
                   <tr>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.NAME') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.TYPE') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.INBOX') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5 text-right">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.SIZE') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.DATE') }}
                     </th>
-                    <th class="px-5 py-3 text-right">
+                    <th class="px-5 py-2.5 text-right">
                       {{ $t('STORAGE.HEAVY_FILES.COLUMNS.ACTIONS') }}
                     </th>
                   </tr>
@@ -1268,43 +1313,46 @@ const getFileTypeName = type => {
                   <tr
                     v-for="file in heavyFiles"
                     :key="file.id"
-                    class="hover:bg-n-slate-2/80 transition"
+                    class="h-11 tabular-nums transition-colors hover:bg-n-alpha-1"
                   >
                     <td class="px-5 py-3">
                       <div
-                        class="flex items-center gap-2 max-w-[280px] sm:max-w-[360px]"
+                        class="flex max-w-[280px] items-center gap-2 sm:max-w-[360px]"
                       >
-                        <span class="text-base flex-shrink-0">{{
-                          getFileTypeIcon(file.file_type)
-                        }}</span>
                         <span
-                          class="font-medium text-n-slate-12 truncate"
+                          class="size-4 shrink-0 text-n-slate-10"
+                          :class="getFileTypeIcon(file.file_type)"
+                          data-test="storage-file-icon"
+                          aria-hidden="true"
+                        />
+                        <span
+                          class="truncate font-medium text-n-slate-12"
                           :title="file.name"
                         >
                           {{ file.name }}
                         </span>
                       </div>
                     </td>
-                    <td class="px-5 py-3 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3">
                       <span
-                        class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-n-alpha-2 text-n-slate-12"
+                        class="rounded-full bg-n-alpha-2 px-2 py-0.5 text-[11px] font-medium text-n-slate-12"
                       >
                         {{ getFileTypeName(file.file_type) }}
                       </span>
                     </td>
-                    <td class="px-5 py-3 text-n-slate-11 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3 text-n-slate-11">
                       {{ file.inbox_name }}
                     </td>
                     <td
-                      class="px-5 py-3 font-semibold text-n-slate-12 whitespace-nowrap"
+                      class="whitespace-nowrap px-5 py-3 text-right font-semibold text-n-slate-12"
                     >
                       {{ file.human_size }}
                     </td>
-                    <td class="px-5 py-3 text-n-slate-11 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3 text-n-slate-11">
                       {{ formatDate(file.created_at) }}
                     </td>
-                    <td class="px-5 py-3 text-right whitespace-nowrap">
-                      <div class="inline-flex items-center gap-2">
+                    <td class="whitespace-nowrap px-5 py-3 text-right">
+                      <div class="inline-flex items-center gap-3">
                         <router-link
                           v-if="file.conversation_id"
                           :to="{
@@ -1313,7 +1361,7 @@ const getFileTypeName = type => {
                               conversation_id: file.conversation_id,
                             },
                           }"
-                          class="text-n-blue-11 hover:text-n-blue-11 font-medium hover:underline"
+                          class="font-medium text-n-blue-11 hover:underline"
                         >
                           {{
                             $t('STORAGE.HEAVY_FILES.ACTIONS.OPEN_CONVERSATION')
@@ -1324,7 +1372,7 @@ const getFileTypeName = type => {
                           :href="file.download_url"
                           target="_blank"
                           rel="noopener noreferrer"
-                          class="text-n-slate-11 hover:text-n-slate-12 font-medium hover:underline"
+                          class="font-medium text-n-slate-11 hover:text-n-slate-12 hover:underline"
                         >
                           {{ $t('STORAGE.HEAVY_FILES.ACTIONS.DOWNLOAD') }}
                         </a>
@@ -1334,93 +1382,93 @@ const getFileTypeName = type => {
                 </tbody>
               </table>
             </div>
-          </div>
+          </DsCard>
 
           <!-- Trash List Card -->
-          <div
-            class="overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-container"
-          >
-            <div
-              class="flex flex-col justify-between gap-4 border-b border-n-weak px-5 py-4 md:flex-row md:items-center"
-            >
+          <DsCard :padded="false">
+            <template #header>
               <div>
                 <h4
-                  class="flex items-center gap-2 text-heading-2 text-n-slate-12"
+                  class="m-0 flex items-center gap-2 text-sm font-semibold text-n-slate-12"
                 >
-                  <span>{{ '🗑️' }}</span>
+                  <span
+                    class="i-lucide-trash-2 size-4 text-n-slate-10"
+                    aria-hidden="true"
+                  />
                   <span>{{ $t('STORAGE.TRASH.TITLE') }}</span>
                 </h4>
-                <p class="mt-0.5 mb-0 text-body-para text-n-slate-11">
+                <p class="mt-0.5 mb-0 text-xs text-n-slate-11 tabular-nums">
                   {{
                     `${$t('STORAGE.TRASH.TOTAL_IN_TRASH')} ${trashTotalCount} (${formatBytes(trashTotalBytes)})`
                   }}
                 </p>
               </div>
+            </template>
 
-              <!-- Trash Bulk Actions -->
+            <template #actions>
               <div v-if="trashTotalCount > 0" class="flex items-center gap-2">
                 <Button
                   type="button"
                   color="slate"
                   variant="outline"
                   size="xs"
+                  icon="i-lucide-rotate-ccw"
                   :disabled="isRestoring || isPurging"
                   @click="restoreAllTrash"
                 >
-                  <span>{{ '🔄' }}</span>
                   <span>{{ $t('STORAGE.TRASH.RESTORE_ALL') }}</span>
                 </Button>
                 <Button
                   type="button"
                   color="ruby"
                   size="xs"
+                  icon="i-lucide-trash-2"
                   :disabled="isRestoring || isPurging"
                   @click="emptyAllTrash"
                 >
-                  <span>{{ '🔥' }}</span>
                   <span>{{ $t('STORAGE.TRASH.EMPTY_TRASH') }}</span>
                 </Button>
               </div>
-            </div>
+            </template>
 
             <!-- Trash items list -->
             <div
               v-if="isLoadingTrash"
-              class="p-8 text-center text-xs text-n-slate-9"
+              class="border-t border-n-weak p-8 text-center text-xs text-n-slate-10"
             >
               {{ $t('STORAGE.LOADING') }}
             </div>
             <div
               v-else-if="trashData.items.length === 0"
-              class="p-8 text-center text-xs text-n-slate-9"
+              class="border-t border-n-weak p-8 text-center text-xs text-n-slate-10"
             >
               {{ $t('STORAGE.TRASH.EMPTY') }}
             </div>
-            <div v-else class="overflow-x-auto">
+            <div v-else class="overflow-x-auto border-t border-n-weak">
               <table class="w-full text-left text-xs">
                 <thead
-                  class="bg-n-slate-2 text-n-slate-11 uppercase font-semibold border-b border-n-weak"
+                  class="border-b border-n-weak bg-n-surface-1 text-xs font-medium text-n-slate-11"
                 >
                   <tr>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.TRASH.COLUMNS.NAME') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.TRASH.COLUMNS.TYPE') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.TRASH.COLUMNS.INBOX') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5 text-right">
                       {{ $t('STORAGE.TRASH.COLUMNS.SIZE') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.TRASH.COLUMNS.DELETED_AT') }}
                     </th>
-                    <th class="px-5 py-3">
+                    <th class="px-5 py-2.5">
                       {{ $t('STORAGE.TRASH.COLUMNS.EXPIRES_IN') }}
                     </th>
-                    <th class="px-5 py-3 text-right">
+                    <th class="px-5 py-2.5 text-right">
                       {{ $t('STORAGE.TRASH.COLUMNS.ACTIONS') }}
                     </th>
                   </tr>
@@ -1429,44 +1477,46 @@ const getFileTypeName = type => {
                   <tr
                     v-for="item in trashData.items"
                     :key="`${item.item_type}_${item.id}`"
-                    class="hover:bg-n-slate-2/80 transition"
+                    class="h-11 tabular-nums transition-colors hover:bg-n-alpha-1"
                   >
                     <td class="px-5 py-3">
                       <div
-                        class="flex items-center gap-2 max-w-[240px] sm:max-w-[320px]"
+                        class="flex max-w-[240px] items-center gap-2 sm:max-w-[320px]"
                       >
-                        <span class="text-base flex-shrink-0">{{
-                          getFileTypeIcon(item.file_type)
-                        }}</span>
                         <span
-                          class="font-medium text-n-slate-12 truncate"
+                          class="size-4 shrink-0 text-n-slate-10"
+                          :class="getFileTypeIcon(item.file_type)"
+                          aria-hidden="true"
+                        />
+                        <span
+                          class="truncate font-medium text-n-slate-12"
                           :title="item.file_name"
                         >
                           {{ item.file_name }}
                         </span>
                       </div>
                     </td>
-                    <td class="px-5 py-3 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3">
                       <span
-                        class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-n-alpha-2 text-n-slate-12"
+                        class="rounded-full bg-n-alpha-2 px-2 py-0.5 text-[11px] font-medium text-n-slate-12"
                       >
                         {{ getFileTypeName(item.file_type) }}
                       </span>
                     </td>
-                    <td class="px-5 py-3 text-n-slate-11 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3 text-n-slate-11">
                       {{ item.inbox_name || '—' }}
                     </td>
                     <td
-                      class="px-5 py-3 font-semibold text-n-slate-12 whitespace-nowrap"
+                      class="whitespace-nowrap px-5 py-3 text-right font-semibold text-n-slate-12"
                     >
                       {{ formatBytes(item.byte_size) }}
                     </td>
-                    <td class="px-5 py-3 text-n-slate-11 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3 text-n-slate-11">
                       {{ formatDate(item.deleted_at) }}
                     </td>
-                    <td class="px-5 py-3 whitespace-nowrap">
+                    <td class="whitespace-nowrap px-5 py-3">
                       <span
-                        class="px-2 py-0.5 text-[10px] font-bold rounded-full"
+                        class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                         :class="
                           item.days_remaining <= 3
                             ? 'bg-n-ruby-3 text-n-ruby-11'
@@ -1482,8 +1532,8 @@ const getFileTypeName = type => {
                         }}
                       </span>
                     </td>
-                    <td class="px-5 py-3 text-right whitespace-nowrap">
-                      <div class="inline-flex items-center gap-2">
+                    <td class="whitespace-nowrap px-5 py-3 text-right">
+                      <div class="inline-flex items-center gap-3">
                         <Button
                           type="button"
                           color="blue"
@@ -1510,7 +1560,7 @@ const getFileTypeName = type => {
                 </tbody>
               </table>
             </div>
-          </div>
+          </DsCard>
         </div>
       </div>
     </template>

@@ -361,7 +361,7 @@ onMounted(() => {
         <div
           v-if="status.connected"
           data-test="kaspi-connected-card"
-          class="flex flex-col gap-5 rounded-2xl border border-n-weak bg-n-solid-2 p-6 shadow-xs"
+          class="flex flex-col gap-5 rounded-xl border border-n-weak bg-n-solid-2 p-6 shadow-xs"
         >
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="flex items-center gap-3.5">
@@ -490,7 +490,7 @@ onMounted(() => {
           class="grid grid-cols-1 gap-6 lg:grid-cols-2"
         >
           <div
-            class="flex flex-col gap-4 rounded-2xl border border-n-weak bg-n-solid-2 p-6"
+            class="flex flex-col gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-6"
           >
             <h3 class="text-base font-semibold text-n-slate-12">
               {{ t('INTEGRATION_SETTINGS.KASPI_PAY.CHECKLIST.TITLE') }}
@@ -517,7 +517,7 @@ onMounted(() => {
           </div>
 
           <div
-            class="flex flex-col justify-between gap-4 rounded-2xl border border-n-weak bg-n-solid-2 p-6"
+            class="flex flex-col justify-between gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-6"
           >
             <div v-if="authStep === 'phone'" class="flex flex-col gap-4">
               <h3 class="text-base font-semibold text-n-slate-12">
@@ -639,7 +639,7 @@ onMounted(() => {
         <!-- Recent Payments Table -->
         <div
           v-if="recentPayments.length > 0"
-          class="flex flex-col gap-3 rounded-2xl border border-n-weak bg-n-solid-2 p-6"
+          class="flex flex-col gap-3 rounded-xl border border-n-weak bg-n-solid-2 p-6"
         >
           <h3 class="text-base font-semibold text-n-slate-12">
             {{ t('INTEGRATION_SETTINGS.KASPI_PAY.HISTORY.TITLE') }}

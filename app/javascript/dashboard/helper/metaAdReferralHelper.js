@@ -145,3 +145,32 @@ export const formatMetaAdReferralUrl = url => {
     .join('')
     .replace(/\/$/, '');
 };
+
+export const metaAdReferralBadgeLabel = t =>
+  t('CRM.DEALS.META_AD_REFERRAL.PROVIDER_META');
+
+export const getMetaAdReferralMedia = referral => {
+  const imageUrl = sanitizeMetaAdReferralUrl(
+    getMetaAdReferralValue(referral, 'imageUrl', 'image_url')
+  );
+  const thumbnailUrl = sanitizeMetaAdReferralUrl(
+    getMetaAdReferralValue(referral, 'thumbnailUrl', 'thumbnail_url')
+  );
+  const mediaUrl = sanitizeMetaAdReferralUrl(
+    getMetaAdReferralValue(referral, 'mediaUrl', 'media_url')
+  );
+  const videoUrl = sanitizeMetaAdReferralUrl(
+    getMetaAdReferralValue(referral, 'videoUrl', 'video_url')
+  );
+  const mediaType = String(
+    getMetaAdReferralValue(referral, 'mediaType', 'media_type') || ''
+  ).toLowerCase();
+  const isVideo = mediaType === 'video' || Boolean(videoUrl);
+  const previewUrl =
+    thumbnailUrl || imageUrl || (!isVideo ? mediaUrl : '') || '';
+
+  return {
+    previewUrl,
+    isVideo,
+  };
+};

@@ -17,11 +17,16 @@ const props = defineProps({
     type: Number,
     default: undefined,
   },
+  sessionToken: {
+    type: [Number, String],
+    default: null,
+  },
 });
 
 const emit = defineEmits(['onSend', 'cancel', 'update:show']);
 
 const { t } = useI18n();
+const originatingSessionToken = props.sessionToken;
 const store = useStore();
 
 const MAX_CTA_LENGTH = 20;
@@ -105,13 +110,24 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => props.inboxId,
+  () => {
+    resetForm();
+  }
+);
+
 const handleClose = () => {
   submitError.value = '';
   emit('cancel');
 };
 
 const validateForm = () => {
-  if (!String(form.flowId || '').trim()) {
+  const selectedFlowId = String(form.flowId || '').trim();
+  if (
+    !selectedFlowId ||
+    !publishedFlows.value.some(flow => String(flow.id) === selectedFlowId)
+  ) {
     return t('CONVERSATION.WHATSAPP_FLOWS.MODAL.ERRORS.FLOW_REQUIRED');
   }
   if (!form.body.trim()) {
@@ -158,16 +174,20 @@ const handleSubmit = () => {
     };
   }
 
-  emit('onSend', {
-    message: trimmedBody,
-    private: false,
-    contentAttributes: {
-      whatsapp_payload: {
-        type: 'flow',
-        flow: flowPayload,
+  emit(
+    'onSend',
+    {
+      message: trimmedBody,
+      private: false,
+      contentAttributes: {
+        whatsapp_payload: {
+          type: 'flow',
+          flow: flowPayload,
+        },
       },
     },
-  });
+    originatingSessionToken
+  );
 };
 </script>
 

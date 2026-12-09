@@ -1,4 +1,4 @@
-import { ref, computed, getCurrentScope, onScopeDispose } from 'vue';
+import { ref, computed, watch, getCurrentScope, onScopeDispose } from 'vue';
 import { useCaptain } from 'dashboard/composables/useCaptain';
 import { useI18n } from 'vue-i18n';
 import { useAlert, useTrack } from 'dashboard/composables';
@@ -14,6 +14,10 @@ import {
 import TasksAPI from 'dashboard/api/captain/tasks';
 import { emitter } from 'shared/helpers/mitt';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
+import {
+  isMatchingCopilotContext,
+  resolveComposerChatContext,
+} from 'dashboard/helper/draftHelper';
 
 // Actions that map to REWRITE events (with operation attribute)
 const REWRITE_ACTIONS = [
@@ -116,6 +120,372 @@ function sameConversation(left, right) {
   return Number(left) === Number(right);
 }
 
+function resolvePayloadContactId(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const raw = payload.contact_id ?? payload.contactId ?? null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  return String(raw);
+}
+
+function resolveContextContactId(context) {
+  if (!context || typeof context !== 'object') return null;
+  const raw = context.contactId ?? context.contact_id ?? null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  return String(raw);
+}
+
+function comparePayloadContact(payload, context) {
+  const payloadContactId = resolvePayloadContactId(payload);
+  const contextContactId = resolveContextContactId(context);
+  if (contextContactId === null) return 'unknown';
+  if (payloadContactId === null) return 'missing';
+  return payloadContactId === contextContactId ? 'match' : 'mismatch';
+}
+
+function isForeignContextCompatibleWithPayloadContact(
+  foreignContext,
+  payloadContactId
+) {
+  if (payloadContactId === null) return true;
+  const foreignContactId = resolveContextContactId(foreignContext);
+  if (foreignContactId === null) return true;
+  return foreignContactId === payloadContactId;
+}
+
+const COPILOT_CONTEXT_STORAGE_KEY =
+  'onelink.copilot.reply_suggestion_context_state.v1';
+const MAX_PERSISTED_SUGGESTION_ORIGINS = 200;
+const MAX_PERSISTED_CONVERSATION_STATES = 100;
+const MAX_UNCONFIRMED_LAUNCHES_PER_CONVERSATION = 10;
+
+let fallbackPersistedState = {
+  origins: {},
+  invalidated: {},
+  conversations: {},
+};
+let lastWrittenStorageRaw = null;
+
+function hasPersistableComposerContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  return Boolean(
+    ctx.contactId != null ||
+      ctx.draftKey ||
+      ctx.replyType ||
+      (ctx.entityKind && ctx.entityKind !== 'conversation')
+  );
+}
+
+function getSafeSessionStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
+  return null;
+}
+
+function buildContextFingerprint(context) {
+  if (!context || typeof context !== 'object') return '';
+  return JSON.stringify([
+    context.chatId ?? null,
+    context.entityKind ?? 'conversation',
+    context.contactId ?? null,
+    context.targetConversationId ?? null,
+    context.replyType ?? 'REPLY',
+    context.draftKey ?? '',
+  ]);
+}
+
+function normalizePersistedState(raw) {
+  return {
+    origins:
+      raw && typeof raw.origins === 'object' && raw.origins !== null
+        ? { ...raw.origins }
+        : {},
+    invalidated:
+      raw && typeof raw.invalidated === 'object' && raw.invalidated !== null
+        ? { ...raw.invalidated }
+        : {},
+    conversations:
+      raw && typeof raw.conversations === 'object' && raw.conversations !== null
+        ? { ...raw.conversations }
+        : {},
+  };
+}
+
+function readPersistedContextState() {
+  const storage = getSafeSessionStorage();
+  if (!storage) {
+    return normalizePersistedState(fallbackPersistedState);
+  }
+  try {
+    const raw = storage.getItem(COPILOT_CONTEXT_STORAGE_KEY);
+    if (!raw) {
+      if (lastWrittenStorageRaw !== null) {
+        lastWrittenStorageRaw = null;
+        fallbackPersistedState = {
+          origins: {},
+          invalidated: {},
+          conversations: {},
+        };
+      }
+      return normalizePersistedState(fallbackPersistedState);
+    }
+    const parsed = normalizePersistedState(JSON.parse(raw));
+    fallbackPersistedState = parsed;
+    lastWrittenStorageRaw = raw;
+    return parsed;
+  } catch {
+    return normalizePersistedState(fallbackPersistedState);
+  }
+}
+
+function pruneMapByTimestamp(mapObj, limit, tsField) {
+  const keys = Object.keys(mapObj);
+  if (keys.length <= limit) return mapObj;
+  keys.sort(
+    (a, b) => (mapObj[a]?.[tsField] || 0) - (mapObj[b]?.[tsField] || 0)
+  );
+  const excess = keys.length - limit;
+  const next = { ...mapObj };
+  for (let i = 0; i < excess; i += 1) {
+    delete next[keys[i]];
+  }
+  return next;
+}
+
+function writePersistedContextState(state, { persistToStorage = true } = {}) {
+  const pruned = {
+    origins: pruneMapByTimestamp(
+      state.origins,
+      MAX_PERSISTED_SUGGESTION_ORIGINS,
+      'boundAt'
+    ),
+    invalidated: pruneMapByTimestamp(
+      state.invalidated || {},
+      MAX_PERSISTED_SUGGESTION_ORIGINS,
+      'invalidatedAt'
+    ),
+    conversations: pruneMapByTimestamp(
+      state.conversations,
+      MAX_PERSISTED_CONVERSATION_STATES,
+      'updatedAt'
+    ),
+  };
+  fallbackPersistedState = pruned;
+  if (!persistToStorage) return;
+  const storage = getSafeSessionStorage();
+  if (!storage) return;
+  try {
+    const serialized = JSON.stringify(pruned);
+    if (serialized === lastWrittenStorageRaw) return;
+    storage.setItem(COPILOT_CONTEXT_STORAGE_KEY, serialized);
+    lastWrittenStorageRaw = serialized;
+  } catch {
+    // Ignore quota / private-mode storage failures
+  }
+}
+
+function getPersistedOrigin(id) {
+  if (!id) return null;
+  const state = readPersistedContextState();
+  return state.origins[String(id)] || null;
+}
+
+function persistOriginImmutable(id, { context, conversationId } = {}) {
+  if (!id || !context) return getPersistedOrigin(id);
+  const state = readPersistedContextState();
+  const key = String(id);
+  if (state.origins[key]) {
+    return state.origins[key];
+  }
+  state.origins[key] = {
+    context: { ...context },
+    conversationId: conversationId ?? context.targetConversationId ?? null,
+    boundAt: Date.now(),
+  };
+  writePersistedContextState(state, {
+    persistToStorage: hasPersistableComposerContext(context),
+  });
+  return state.origins[key];
+}
+
+function getUnconfirmedLaunchesMap(entry) {
+  if (
+    !entry ||
+    typeof entry.unconfirmedLaunches !== 'object' ||
+    entry.unconfirmedLaunches === null
+  ) {
+    return {};
+  }
+  return entry.unconfirmedLaunches;
+}
+
+function recordUnconfirmedLaunch(convId, context) {
+  if (convId == null || !context) return;
+  const fingerprint = buildContextFingerprint(context);
+  if (!fingerprint) return;
+  const state = readPersistedContextState();
+  const key = String(convId);
+  const prev = state.conversations[key] || {};
+  const nextUnconfirmed = pruneMapByTimestamp(
+    {
+      ...getUnconfirmedLaunchesMap(prev),
+      [fingerprint]: {
+        context: { ...context },
+        launchedAt: Date.now(),
+      },
+    },
+    MAX_UNCONFIRMED_LAUNCHES_PER_CONVERSATION,
+    'launchedAt'
+  );
+  state.conversations[key] = {
+    ...prev,
+    unconfirmedLaunches: nextUnconfirmed,
+    updatedAt: Date.now(),
+  };
+  writePersistedContextState(state, {
+    persistToStorage: hasPersistableComposerContext(context),
+  });
+}
+
+function clearUnconfirmedLaunchForContext(convId, context) {
+  if (convId == null || !context) return;
+  const fingerprint = buildContextFingerprint(context);
+  if (!fingerprint) return;
+  const state = readPersistedContextState();
+  const key = String(convId);
+  const prev = state.conversations[key];
+  if (!prev) return;
+  const currentMap = getUnconfirmedLaunchesMap(prev);
+  if (!currentMap[fingerprint]) return;
+  const nextUnconfirmed = { ...currentMap };
+  delete nextUnconfirmed[fingerprint];
+  if (Object.keys(nextUnconfirmed).length === 0) {
+    delete state.conversations[key];
+  } else {
+    state.conversations[key] = {
+      ...prev,
+      unconfirmedLaunches: nextUnconfirmed,
+      updatedAt: Date.now(),
+    };
+  }
+  writePersistedContextState(state, {
+    persistToStorage: hasPersistableComposerContext(context),
+  });
+}
+
+function getForeignUnconfirmedLaunches(
+  convId,
+  currentContext,
+  payloadContactId = null
+) {
+  if (convId == null) return [];
+  const entry = readPersistedContextState().conversations[String(convId)];
+  const launches = Object.values(getUnconfirmedLaunchesMap(entry));
+  return launches
+    .filter(
+      item =>
+        item?.context &&
+        !isMatchingCopilotContext(item.context, currentContext) &&
+        isForeignContextCompatibleWithPayloadContact(
+          item.context,
+          payloadContactId
+        )
+    )
+    .sort((a, b) => (b.launchedAt || 0) - (a.launchedAt || 0));
+}
+
+function hasUnconfirmedForeignLaunch(
+  convId,
+  currentContext,
+  payloadContactId = null
+) {
+  return (
+    getForeignUnconfirmedLaunches(convId, currentContext, payloadContactId)
+      .length > 0
+  );
+}
+
+function markPersistedInvalidated(
+  id,
+  { context, conversationId, speculativeFromForeignContactOnly = false } = {}
+) {
+  if (!id || !context) return;
+  const fingerprint = buildContextFingerprint(context);
+  if (!fingerprint) return;
+  const state = readPersistedContextState();
+  const key = String(id);
+  const prev = state.invalidated[key] || {
+    contexts: [],
+    speculativeContexts: [],
+    conversationId: conversationId ?? context.targetConversationId ?? null,
+  };
+  const contexts = Array.isArray(prev.contexts) ? [...prev.contexts] : [];
+  const speculativeContexts = Array.isArray(prev.speculativeContexts)
+    ? [...prev.speculativeContexts]
+    : [];
+  if (speculativeFromForeignContactOnly) {
+    if (
+      !contexts.includes(fingerprint) &&
+      !speculativeContexts.includes(fingerprint)
+    ) {
+      speculativeContexts.push(fingerprint);
+    }
+  } else if (!contexts.includes(fingerprint)) {
+    contexts.push(fingerprint);
+  }
+  state.invalidated[key] = {
+    contexts,
+    speculativeContexts,
+    conversationId:
+      prev.conversationId ??
+      conversationId ??
+      context.targetConversationId ??
+      null,
+    invalidatedAt: Date.now(),
+  };
+  writePersistedContextState(state, {
+    persistToStorage: hasPersistableComposerContext(context),
+  });
+}
+
+function isPersistedInvalidatedForContext(
+  id,
+  context,
+  { payloadContactMatch = 'unknown' } = {}
+) {
+  if (!id || !context) return false;
+  const entry = readPersistedContextState().invalidated[String(id)];
+  if (!entry) return false;
+  const fingerprint = buildContextFingerprint(context);
+  if (Array.isArray(entry.contexts) && entry.contexts.includes(fingerprint)) {
+    return true;
+  }
+  if (
+    payloadContactMatch !== 'match' &&
+    Array.isArray(entry.speculativeContexts) &&
+    entry.speculativeContexts.includes(fingerprint)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function resetCopilotReplyContextRegistry() {
+  fallbackPersistedState = { origins: {}, invalidated: {}, conversations: {} };
+  lastWrittenStorageRaw = null;
+  const storage = getSafeSessionStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(COPILOT_CONTEXT_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
 function normalizeAgentInfo(agent) {
   if (!agent || typeof agent !== 'object') return null;
   const name = String(agent.name || '').trim();
@@ -193,7 +563,10 @@ function trackGenerationFailure({
  *   (new conversation form) must not pick up suggestions of the open chat.
  * @returns {Object} Copilot reply state and methods
  */
-export function useCopilotReply({ syncSuggestions = false } = {}) {
+export function useCopilotReply({
+  syncSuggestions = false,
+  composerContext = null,
+} = {}) {
   const {
     processEvent,
     followUp,
@@ -229,6 +602,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   const suggestionRequestId = ref(null);
   const suggestionNotice = ref(null);
   const suggestionStale = ref(false);
+  const suggestionContactId = ref(null);
   const suggestionEngine = ref(null);
   const suggestionTiming = ref({
     startedAt: null,
@@ -242,6 +616,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   const currentAction = ref(null);
   const followUpCount = ref(0);
   const trackedConversationId = ref(null);
+  const trackedComposerContext = ref(null);
 
   // Runs the manager cancelled, dismissed, applied or replaced. Late events
   // for them are dropped, so a finished suggestion never comes back.
@@ -253,6 +628,19 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   // know that the conversation or the user's intent changed while they waited.
   let epoch = 0;
   let startToken = null;
+  // Monotonic session token bumped whenever the active composer context changes
+  // or the composable detaches for a new context.
+  let contextSessionToken = 1;
+  let lastObservedComposerContext = null;
+  let trackedSessionToken = null;
+  // Request ID -> originating { context, sessionToken, conversationId }
+  const requestContextById = new Map();
+  // Unresolved POST /startReplySuggestion invocations that have not yet learned
+  // their server suggestion_request_id.
+  const inFlightStarts = new Set();
+  // ActionCable events received before POST ack while a mismatched in-flight
+  // launch for the same conversation is still pending.
+  const bufferedEarlyEvents = new Map();
   // The cancel request that is still on its way to the server.
   let pendingCancel = null;
   let tickTimer = null;
@@ -263,6 +651,245 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   const conversationId = computed(
     () => captainConversationId?.value ?? currentChat.value?.id
   );
+
+  function cloneComposerContext(ctx) {
+    return ctx ? { ...ctx } : null;
+  }
+
+  function resolveCurrentComposerContext() {
+    if (
+      composerContext &&
+      typeof composerContext === 'object' &&
+      'value' in composerContext
+    ) {
+      return composerContext.value ? { ...composerContext.value } : null;
+    }
+    const chatContext = resolveComposerChatContext(currentChat.value);
+    if (!chatContext) return null;
+    return {
+      ...chatContext,
+      targetConversationId: conversationId.value ?? null,
+
+      draftKey: null,
+    };
+  }
+
+  function hasAnyInFlightStartForConversation(convId) {
+    return Array.from(inFlightStarts).some(entry =>
+      sameConversation(entry.conversationId, convId)
+    );
+  }
+
+  function hasInFlightStartForContext(convId, targetContext) {
+    return Array.from(inFlightStarts).some(
+      entry =>
+        sameConversation(entry.conversationId, convId) &&
+        isMatchingCopilotContext(entry.context, targetContext)
+    );
+  }
+
+  function hasMatchingInFlightStart(
+    convId,
+    currentContext,
+    currentSessionToken
+  ) {
+    return Array.from(inFlightStarts).some(entry => {
+      if (!sameConversation(entry.conversationId, convId)) return false;
+      return (
+        !entry.cancelled &&
+        entry.sessionToken === currentSessionToken &&
+        isMatchingCopilotContext(entry.context, currentContext)
+      );
+    });
+  }
+
+  function syncContextSession() {
+    const current = resolveCurrentComposerContext();
+    if (
+      lastObservedComposerContext &&
+      !isMatchingCopilotContext(lastObservedComposerContext, current)
+    ) {
+      contextSessionToken += 1;
+      lastObservedComposerContext = cloneComposerContext(current);
+    } else if (!lastObservedComposerContext && current) {
+      lastObservedComposerContext = cloneComposerContext(current);
+    }
+    return {
+      context: current,
+      sessionToken: contextSessionToken,
+    };
+  }
+
+  function getEffectiveBoundContext(id) {
+    if (!id) return null;
+    const local = requestContextById.get(id);
+    const persisted = getPersistedOrigin(id);
+    if (persisted) {
+      return {
+        context: cloneComposerContext(persisted.context),
+        sessionToken: local?.sessionToken ?? null,
+        conversationId:
+          persisted.conversationId ?? local?.conversationId ?? null,
+      };
+    }
+    return local || null;
+  }
+
+  function bindRequestContext(
+    id,
+    { context, sessionToken, conversationId: convId } = {}
+  ) {
+    if (!id) return null;
+    const existingPersisted = getPersistedOrigin(id);
+    const existingLocal = requestContextById.get(id);
+    if (existingPersisted) {
+      // Immutable origin: never overwrite an existing suggestionId's origin context.
+      if (!existingLocal) {
+        requestContextById.set(id, {
+          context: cloneComposerContext(existingPersisted.context),
+          sessionToken: null,
+          conversationId: existingPersisted.conversationId,
+        });
+      }
+      return getEffectiveBoundContext(id);
+    }
+    if (existingLocal) {
+      if (existingLocal.context) {
+        persistOriginImmutable(id, {
+          context: existingLocal.context,
+          conversationId: existingLocal.conversationId,
+        });
+      }
+      return getEffectiveBoundContext(id);
+    }
+    const cloned = cloneComposerContext(context);
+    const resolvedConvId = convId ?? cloned?.targetConversationId ?? null;
+    requestContextById.set(id, {
+      context: cloned,
+      sessionToken,
+      conversationId: resolvedConvId,
+    });
+    if (cloned) {
+      persistOriginImmutable(id, {
+        context: cloned,
+        conversationId: resolvedConvId,
+      });
+    }
+    return getEffectiveBoundContext(id);
+  }
+
+  function isBoundContextAllowed(
+    bound,
+    currentContext,
+    currentSessionToken,
+    { restored = false } = {}
+  ) {
+    if (!bound) return true;
+    if (!isMatchingCopilotContext(bound.context, currentContext)) {
+      return false;
+    }
+    if (
+      !restored &&
+      bound.sessionToken !== null &&
+      bound.sessionToken !== undefined &&
+      bound.sessionToken !== currentSessionToken
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function hasMismatchedInFlightStart(
+    convId,
+    currentContext,
+    currentSessionToken,
+    payloadContactId = null
+  ) {
+    return Array.from(inFlightStarts).some(entry => {
+      if (!sameConversation(entry.conversationId, convId)) return false;
+      const matchesCurrent =
+        !entry.cancelled &&
+        entry.sessionToken === currentSessionToken &&
+        isMatchingCopilotContext(entry.context, currentContext);
+      if (matchesCurrent) return false;
+      return isForeignContextCompatibleWithPayloadContact(
+        entry.context,
+        payloadContactId
+      );
+    });
+  }
+
+  function bufferEarlyEvent(kind, data) {
+    const id = data?.suggestion_request_id;
+    if (!id) return;
+    const existing = bufferedEarlyEvents.get(id) || {
+      conversationId: data.conversation_id ?? null,
+      events: [],
+    };
+    existing.events.push({ kind, data: { ...data } });
+    bufferedEarlyEvents.set(id, existing);
+  }
+
+  // Keep contextSessionToken synchronized immediately when the active chat,
+  // contact, or composer target mutates (including in-place Vuex updates).
+  lastObservedComposerContext = cloneComposerContext(
+    resolveCurrentComposerContext()
+  );
+  watch(
+    () => resolveCurrentComposerContext(),
+    () => {
+      syncContextSession();
+    },
+    { flush: 'sync' }
+  );
+
+  const isTrackedContextCurrent = computed(() => {
+    const currentContext = resolveCurrentComposerContext();
+    if (
+      trackedComposerContext.value &&
+      !isMatchingCopilotContext(trackedComposerContext.value, currentContext)
+    ) {
+      return false;
+    }
+    const activeId = suggestionRequestId.value;
+    const bound = activeId ? getEffectiveBoundContext(activeId) : null;
+    if (bound && !isMatchingCopilotContext(bound.context, currentContext)) {
+      return false;
+    }
+    const currentContactId = resolveContextContactId(currentContext);
+    if (currentContactId !== null) {
+      if (
+        suggestionContactId.value !== null &&
+        suggestionContactId.value !== currentContactId
+      ) {
+        return false;
+      }
+      if (
+        currentAction.value === REPLY_SUGGESTION_ACTION &&
+        suggestionContactId.value === null &&
+        !bound
+      ) {
+        return false;
+      }
+      if (activeId) {
+        let contactMatch = 'missing';
+        if (suggestionContactId.value !== null) {
+          contactMatch =
+            suggestionContactId.value === currentContactId
+              ? 'match'
+              : 'mismatch';
+        }
+        if (
+          isPersistedInvalidatedForContext(activeId, currentContext, {
+            payloadContactMatch: contactMatch,
+          })
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
 
   const activeConversationKey = computed(() =>
     String(conversationId.value || trackedConversationId.value || 'default')
@@ -306,7 +933,11 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
       visibleActions.value.length > 0
   );
   const isButtonDisabled = computed(
-    () => isGenerating.value || !isContentReady.value
+    () =>
+      isGenerating.value ||
+      !isContentReady.value ||
+      suggestionStale.value ||
+      !isTrackedContextCurrent.value
   );
   const editorTransitionKey = computed(() =>
     isActive.value || isActionsOnly.value ? 'copilot' : 'rich'
@@ -324,7 +955,11 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   );
   const canAccept = computed(
     () =>
-      showEditor.value && !isGenerating.value && Boolean(generatedContent.value)
+      showEditor.value &&
+      !isGenerating.value &&
+      !suggestionStale.value &&
+      Boolean(generatedContent.value) &&
+      isTrackedContextCurrent.value
   );
   const elapsedSeconds = computed(() => {
     if (suggestionPhase.value !== PHASE.GENERATING) return null;
@@ -406,11 +1041,25 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     const id = suggestionRequestId.value;
     if (!id || !isWaiting()) return;
     const myEpoch = epoch;
+    const originContext = cloneComposerContext(
+      trackedComposerContext.value ?? resolveCurrentComposerContext()
+    );
+    const originSessionToken =
+      trackedSessionToken ?? syncContextSession().sessionToken;
     const answer = await requestReplySuggestionStatus({
       conversationId: trackedConversationId.value,
       suggestionRequestId: id,
     });
-    if (myEpoch !== epoch || suggestionRequestId.value !== id) return;
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
+    if (
+      myEpoch !== epoch ||
+      suggestionRequestId.value !== id ||
+      originSessionToken !== currentSessionToken ||
+      !isMatchingCopilotContext(originContext, currentContext)
+    ) {
+      return;
+    }
 
     if (answer?.suggestion) {
       // eslint-disable-next-line no-use-before-define
@@ -465,6 +1114,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     suggestionRequestId.value = null;
     suggestionNotice.value = null;
     suggestionStale.value = false;
+    suggestionContactId.value = null;
     suggestionEngine.value = null;
     suggestionTiming.value = {
       startedAt: null,
@@ -498,21 +1148,56 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     return isTracking ? trackedConversationId.value : conversationId.value;
   }
 
-  function adoptRequest(state) {
+  function adoptRequest(state, { restored = false } = {}) {
     // The owner is read first: once the id is set the run is "tracked" and the
     // owner would be the (still empty) tracked conversation.
     const owner = ownerConversation();
-    if (suggestionRequestId.value !== state.suggestion_request_id) {
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
+    const id = state.suggestion_request_id;
+    const isDifferentRun = suggestionRequestId.value !== id;
+    if (isDifferentRun) {
       clearStreamingText();
     }
-    suggestionRequestId.value = state.suggestion_request_id;
+    suggestionRequestId.value = id;
+    const resolvedPayloadContactId = resolvePayloadContactId(state);
+    if (resolvedPayloadContactId !== null) {
+      suggestionContactId.value = resolvedPayloadContactId;
+    } else if (isDifferentRun) {
+      suggestionContactId.value = null;
+    }
     trackedConversationId.value = owner;
+    const bound = getEffectiveBoundContext(id);
+    if (bound) {
+      if (restored) {
+        requestContextById.set(id, {
+          context: cloneComposerContext(bound.context),
+          sessionToken: currentSessionToken,
+          conversationId: bound.conversationId ?? owner,
+        });
+      }
+      trackedComposerContext.value = cloneComposerContext(bound.context);
+      trackedSessionToken = restored
+        ? currentSessionToken
+        : (bound.sessionToken ?? currentSessionToken);
+    } else {
+      const contextToBind =
+        trackedComposerContext.value ?? currentContext ?? null;
+      const tokenToBind = trackedSessionToken ?? currentSessionToken;
+      trackedComposerContext.value = cloneComposerContext(contextToBind);
+      trackedSessionToken = tokenToBind;
+      bindRequestContext(id, {
+        context: contextToBind,
+        sessionToken: tokenToBind,
+        conversationId: owner,
+      });
+    }
     currentAction.value = REPLY_SUGGESTION_ACTION;
     if (state.engine) suggestionEngine.value = state.engine;
     if (!localStartedAt.value) localStartedAt.value = Date.now();
   }
 
-  function applyProgress(state) {
+  function applyProgress(state, restored = false) {
     const id = state.suggestion_request_id;
     const sameRun = suggestionRequestId.value === id;
     if (sameRun && SETTLED_PHASES.includes(suggestionPhase.value)) return;
@@ -524,7 +1209,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     ) {
       return;
     }
-    adoptRequest(state);
+    adoptRequest(state, { restored });
     updateTiming(state);
     isContentReady.value = false;
     if (state.progress && typeof state.progress === 'object') {
@@ -560,7 +1245,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
 
   function applyFailed(state, restored = false) {
     const reasonCode = state.result?.reason_code ?? null;
-    adoptRequest(state);
+    adoptRequest(state, { restored });
     clearPendingFor(trackedConversationId.value);
     showNotice({ kind: NOTICE_KIND.FAILED, reasonCode, canRetry: true }, state);
     if (!restored) {
@@ -588,7 +1273,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     // The panel already shows the draft as it was written: the final text takes
     // its place in the same panel, with no transition to wait for.
     const wasWritten = Boolean(streamingText.value.trim());
-    adoptRequest(state);
+    adoptRequest(state, { restored });
     clearStreamingText();
     generatedContent.value = message;
     followUpContext.value = result.follow_up_context ?? null;
@@ -618,9 +1303,9 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     }
   }
 
-  function applyOutcomeNotice(state) {
+  function applyOutcomeNotice(state, restored = false) {
     const result = state.result || {};
-    adoptRequest(state);
+    adoptRequest(state, { restored });
     mergePendingActions(result.pending_actions, supersededIdsOf(result));
     showNotice(
       {
@@ -639,6 +1324,9 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
 
   function applyCancelled(id) {
     ignoredRequestIds.add(id);
+    if (suggestionRequestId.value && suggestionRequestId.value !== id) {
+      return;
+    }
     // eslint-disable-next-line no-use-before-define
     reset(false);
   }
@@ -650,6 +1338,43 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   function applySuggestionState(state, { restored = false } = {}) {
     const id = state?.suggestion_request_id;
     if (!id || ignoredRequestIds.has(id)) return false;
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
+    const payloadContactId = resolvePayloadContactId(state);
+    const payloadContactMatch = comparePayloadContact(state, currentContext);
+    if (payloadContactMatch === 'mismatch') {
+      return false;
+    }
+    if (
+      isPersistedInvalidatedForContext(id, currentContext, {
+        payloadContactMatch,
+      })
+    ) {
+      return false;
+    }
+    const bound = getEffectiveBoundContext(id);
+    if (payloadContactMatch === 'missing' && !bound) {
+      return false;
+    }
+    if (
+      !isBoundContextAllowed(bound, currentContext, currentSessionToken, {
+        restored,
+      })
+    ) {
+      return false;
+    }
+    if (
+      trackedComposerContext.value &&
+      (!isMatchingCopilotContext(
+        trackedComposerContext.value,
+        currentContext
+      ) ||
+        (!restored &&
+          trackedSessionToken !== null &&
+          trackedSessionToken !== currentSessionToken))
+    ) {
+      return false;
+    }
     // Never show a state of another conversation.
     if (
       state.conversation_id !== null &&
@@ -658,26 +1383,56 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     ) {
       return false;
     }
+    const stateConversationId = state.conversation_id ?? ownerConversation();
+    if (
+      !bound &&
+      (hasMismatchedInFlightStart(
+        stateConversationId,
+        currentContext,
+        currentSessionToken,
+        payloadContactId
+      ) ||
+        hasUnconfirmedForeignLaunch(
+          stateConversationId,
+          currentContext,
+          payloadContactId
+        ))
+    ) {
+      return false;
+    }
     // A settled suggestion is never replaced by a repeat of the same run
     // (event + fetch, or a late 202 after the result): it would drop edits.
+    // However, a server-side cancellation or stale marker for the active run
+    // must still apply immediately so stale text can never be inserted.
     if (
       suggestionRequestId.value === id &&
       SETTLED_PHASES.includes(suggestionPhase.value)
     ) {
+      if (state.status === STATUS.CANCELLED) {
+        applyCancelled(id);
+        return true;
+      }
+      if (state.stale && !suggestionStale.value) {
+        suggestionStale.value = true;
+        if (suggestionNotice.value) {
+          suggestionNotice.value = { ...suggestionNotice.value, stale: true };
+        }
+        return true;
+      }
       return false;
     }
 
     switch (state.status) {
       case STATUS.QUEUED:
       case STATUS.RUNNING:
-        applyProgress(state);
+        applyProgress(state, restored);
         return true;
       case STATUS.DRAFT:
         applyDraft(state, restored);
         return true;
       case STATUS.NO_REPLY:
       case STATUS.HUMAN_NEEDED:
-        applyOutcomeNotice(state);
+        applyOutcomeNotice(state, restored);
         return true;
       case STATUS.FAILED:
         applyFailed(state, restored);
@@ -716,9 +1471,66 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   // ---------------------------------------------------------------------
   // Cable events
   // ---------------------------------------------------------------------
-  function shouldAcceptEvent(data) {
+  function shouldAcceptEvent(data, { kind = null } = {}) {
     const id = data?.suggestion_request_id;
     if (!id || ignoredRequestIds.has(id)) return false;
+
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
+    const payloadContactId = resolvePayloadContactId(data);
+    const payloadContactMatch = comparePayloadContact(data, currentContext);
+
+    if (payloadContactMatch === 'mismatch') {
+      return false;
+    }
+
+    if (
+      isPersistedInvalidatedForContext(id, currentContext, {
+        payloadContactMatch,
+      })
+    ) {
+      return false;
+    }
+
+    const bound = getEffectiveBoundContext(id);
+    if (payloadContactMatch === 'missing') {
+      if (kind === 'preview') {
+        return false;
+      }
+      if (!bound) {
+        if (
+          suggestionPhase.value === PHASE.REQUESTING &&
+          hasMatchingInFlightStart(
+            data.conversation_id,
+            currentContext,
+            currentSessionToken
+          )
+        ) {
+          if (kind === 'progress' || kind === 'result') {
+            bufferEarlyEvent(kind, data);
+          }
+        }
+        return false;
+      }
+    }
+    if (
+      bound &&
+      !isBoundContextAllowed(bound, currentContext, currentSessionToken)
+    ) {
+      return false;
+    }
+
+    if (
+      trackedComposerContext.value &&
+      (!isMatchingCopilotContext(
+        trackedComposerContext.value,
+        currentContext
+      ) ||
+        (trackedSessionToken !== null &&
+          trackedSessionToken !== currentSessionToken))
+    ) {
+      return false;
+    }
 
     // (a) the run this composable follows
     if (suggestionRequestId.value) {
@@ -734,14 +1546,72 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     // run was started from another tab of this user in this conversation.
     const requesting = suggestionPhase.value === PHASE.REQUESTING;
     if (!requesting && !(syncSuggestions && isFullyIdle())) return false;
-    return sameConversation(
-      data.conversation_id,
-      requesting ? trackedConversationId.value : conversationId.value
-    );
+    const targetConversation = requesting
+      ? trackedConversationId.value
+      : conversationId.value;
+    if (!sameConversation(data.conversation_id, targetConversation)) {
+      return false;
+    }
+
+    // If an unresolved POST from a different context/session is still in flight
+    // OR a prior launch for another context in this conversation never got a
+    // confirmed server ID (lost POST ack), buffer ambiguous early events while
+    // a launch is in flight and never speculatively bind them to this context.
+    if (!bound) {
+      const hasMismatchedLaunch = hasMismatchedInFlightStart(
+        data.conversation_id,
+        currentContext,
+        currentSessionToken,
+        payloadContactId
+      );
+      const compatibleForeignUnconfirmed = getForeignUnconfirmedLaunches(
+        data.conversation_id,
+        currentContext,
+        payloadContactId
+      );
+      const hasUnconfirmedForeign = compatibleForeignUnconfirmed.length > 0;
+      if (hasMismatchedLaunch || hasUnconfirmedForeign) {
+        if (hasAnyInFlightStartForConversation(data.conversation_id)) {
+          if (kind) bufferEarlyEvent(kind, data);
+        }
+        if (
+          hasUnconfirmedForeign &&
+          !hasMatchingInFlightStart(
+            data.conversation_id,
+            currentContext,
+            currentSessionToken
+          )
+        ) {
+          const currentContactId = resolveContextContactId(currentContext);
+          const speculativeFromForeignContactOnly =
+            payloadContactId === null &&
+            currentContactId !== null &&
+            compatibleForeignUnconfirmed.every(item => {
+              const foreignContactId = resolveContextContactId(item.context);
+              return (
+                foreignContactId !== null &&
+                foreignContactId !== currentContactId
+              );
+            });
+          markPersistedInvalidated(id, {
+            context: currentContext,
+            conversationId: data.conversation_id,
+            speculativeFromForeignContactOnly,
+          });
+        }
+        return false;
+      }
+    }
+
+    return true;
   }
 
   function handleProgressEvent(data) {
-    if (!shouldAcceptEvent(data)) return;
+    if (!shouldAcceptEvent(data, { kind: 'progress' })) return;
+    if (data.status === STATUS.CANCELLED) {
+      applySuggestionState(data);
+      return;
+    }
     const canFollow =
       isSuggestionInFlight.value || suggestionPhase.value === PHASE.IDLE;
     if (!canFollow) return;
@@ -759,8 +1629,17 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   // costs nothing; the number puts a late one out of play.
   function handlePreviewEvent(data) {
     if (!data?.suggestion_request_id) return;
+    if (data.stale || data.status === STATUS.CANCELLED) return;
+    const { context: currentContext } = syncContextSession();
+    const payloadContactMatch = comparePayloadContact(data, currentContext);
+    if (
+      payloadContactMatch === 'mismatch' ||
+      payloadContactMatch === 'missing'
+    ) {
+      return;
+    }
     if (data.suggestion_request_id !== suggestionRequestId.value) return;
-    if (!shouldAcceptEvent(data)) return;
+    if (!shouldAcceptEvent(data, { kind: 'preview' })) return;
     if (suggestionPhase.value !== PHASE.GENERATING) return;
     if (!sameConversation(data.conversation_id, trackedConversationId.value))
       return;
@@ -772,8 +1651,21 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
   }
 
   function handleResultEvent(state) {
-    if (!shouldAcceptEvent(state)) return;
+    if (!shouldAcceptEvent(state, { kind: 'result' })) return;
     applySuggestionState(state);
+  }
+
+  function rehydrateBufferedEarlyEvents(id) {
+    const entry = bufferedEarlyEvents.get(id);
+    if (!entry) return;
+    bufferedEarlyEvents.delete(id);
+    entry.events.forEach(event => {
+      if (event.kind === 'progress') {
+        handleProgressEvent(event.data);
+      } else if (event.kind === 'result') {
+        handleResultEvent(event.data);
+      }
+    });
   }
 
   function handleReconnect() {
@@ -796,6 +1688,9 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     stopTimers();
     // eslint-disable-next-line no-use-before-define
     clearActionCloseTimers();
+    inFlightStarts.clear();
+    bufferedEarlyEvents.clear();
+    requestContextById.clear();
   }
 
   // Listen from creation until the owner goes away: a result can arrive while
@@ -831,6 +1726,8 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     currentAction.value = null;
     followUpCount.value = 0;
     trackedConversationId.value = null;
+    trackedComposerContext.value = null;
+    trackedSessionToken = null;
     resetSuggestionState();
   }
 
@@ -889,6 +1786,7 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
    * restoreForConversation() brings the result back.
    */
   function detach() {
+    syncContextSession();
     const tracked = trackedConversationId.value;
     const hadLiveState =
       showEditor.value ||
@@ -897,6 +1795,10 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     if (tracked && hadLiveState) {
       clearPendingFor(tracked);
     }
+    contextSessionToken += 1;
+    lastObservedComposerContext = cloneComposerContext(
+      resolveCurrentComposerContext()
+    );
     clearLocalState();
   }
 
@@ -972,37 +1874,195 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
    * Starts a background reply suggestion for the open conversation.
    * Does nothing while one is already running.
    */
-  async function startReplySuggestion() {
+  async function startReplySuggestion(options = {}) {
     if (isSuggestionInFlight.value) return;
-    const targetConversation = conversationId.value;
+    const { context: activeContext, sessionToken: originSessionToken } =
+      syncContextSession();
+    const originContext = cloneComposerContext(
+      options.context ?? activeContext
+    );
+    const targetConversation =
+      originContext?.targetConversationId ?? conversationId.value;
     if (!targetConversation) return;
 
     // Replaces a previous draft or notice
     reset(false);
-    const token = { cancelled: false };
-    startToken = token;
+    const foreignUnconfirmed = getForeignUnconfirmedLaunches(
+      targetConversation,
+      originContext
+    );
+    recordUnconfirmedLaunch(targetConversation, originContext);
+
+    const launchEntry = {
+      cancelled: false,
+      conversationId: targetConversation,
+      context: cloneComposerContext(originContext),
+      sessionToken: originSessionToken,
+      requestId: null,
+    };
+    startToken = launchEntry;
+    inFlightStarts.add(launchEntry);
     const myEpoch = epoch;
     currentAction.value = REPLY_SUGGESTION_ACTION;
     followUpCount.value = 0;
     trackedConversationId.value = targetConversation;
+    trackedComposerContext.value = cloneComposerContext(originContext);
+    trackedSessionToken = originSessionToken;
     isContentReady.value = false;
     localStartedAt.value = Date.now();
     setPhase(PHASE.REQUESTING);
 
-    if (pendingCancel) await waitForPendingCancel();
-    const answer =
-      myEpoch === epoch
-        ? await requestFreshSuggestion(targetConversation)
-        : null;
-
-    if (myEpoch !== epoch) {
-      // Cancelled, or the manager left the conversation while the request was
-      // in flight. A cancel needs the id that only this answer carries.
-      const lateId = answer?.state?.suggestion_request_id;
-      if (token.cancelled && lateId) {
-        ignoredRequestIds.add(lateId);
-        sendCancel(lateId, targetConversation);
+    let answer = null;
+    let postSent = false;
+    try {
+      if (pendingCancel) await waitForPendingCancel();
+      const { context: prePostContext, sessionToken: prePostSessionToken } =
+        syncContextSession();
+      if (
+        myEpoch === epoch &&
+        originSessionToken === prePostSessionToken &&
+        isMatchingCopilotContext(originContext, prePostContext)
+      ) {
+        postSent = true;
+        answer = await requestFreshSuggestion(targetConversation);
       }
+    } finally {
+      inFlightStarts.delete(launchEntry);
+    }
+
+    const resolvedId = answer?.state?.suggestion_request_id || null;
+    const isReused = Boolean(answer?.state?.reused);
+    const payloadContactId = resolvePayloadContactId(answer?.state);
+    const payloadContactMatch = comparePayloadContact(
+      answer?.state,
+      originContext
+    );
+    const compatibleForeignUnconfirmed = foreignUnconfirmed.filter(item =>
+      isForeignContextCompatibleWithPayloadContact(
+        item.context,
+        payloadContactId
+      )
+    );
+    let rejectedForeignReuse = false;
+    const unattributedReusedOrCached =
+      payloadContactMatch === 'missing' &&
+      (isReused ||
+        Boolean(answer?.state?.cached) ||
+        answer?.state?.status === STATUS.DRAFT);
+    if (resolvedId) {
+      launchEntry.requestId = resolvedId;
+      const existingBound = getEffectiveBoundContext(resolvedId);
+      if (payloadContactMatch === 'mismatch' || unattributedReusedOrCached) {
+        rejectedForeignReuse = true;
+        markPersistedInvalidated(resolvedId, {
+          context: originContext,
+          conversationId: targetConversation,
+        });
+        ignoredRequestIds.add(resolvedId);
+      } else if (existingBound) {
+        if (!isMatchingCopilotContext(existingBound.context, originContext)) {
+          rejectedForeignReuse = true;
+        } else {
+          requestContextById.set(resolvedId, {
+            context: cloneComposerContext(existingBound.context),
+            sessionToken: originSessionToken,
+            conversationId: existingBound.conversationId ?? targetConversation,
+          });
+        }
+      } else if (
+        isPersistedInvalidatedForContext(resolvedId, originContext, {
+          payloadContactMatch,
+        }) ||
+        (isReused && compatibleForeignUnconfirmed.length > 0)
+      ) {
+        rejectedForeignReuse = true;
+        markPersistedInvalidated(resolvedId, {
+          context: originContext,
+          conversationId: targetConversation,
+        });
+        // Only attribute an unverified reused suggestion when there is a single
+        // unambiguous prior foreign launch. With multiple prior launches, never
+        // guess or bind to the most recent one (QA R12 H1).
+        if (
+          isReused &&
+          payloadContactId === null &&
+          compatibleForeignUnconfirmed.length === 1 &&
+          compatibleForeignUnconfirmed[0]?.context
+        ) {
+          bindRequestContext(resolvedId, {
+            context: compatibleForeignUnconfirmed[0].context,
+            sessionToken: null,
+            conversationId: targetConversation,
+          });
+        } else {
+          if (isReused && compatibleForeignUnconfirmed.length > 1) {
+            compatibleForeignUnconfirmed.forEach(item => {
+              markPersistedInvalidated(resolvedId, {
+                context: item.context,
+                conversationId: targetConversation,
+              });
+            });
+          }
+          ignoredRequestIds.add(resolvedId);
+        }
+      } else {
+        bindRequestContext(resolvedId, {
+          context: originContext,
+          sessionToken: originSessionToken,
+          conversationId: targetConversation,
+        });
+      }
+
+      if (!hasInFlightStartForContext(targetConversation, originContext)) {
+        clearUnconfirmedLaunchForContext(targetConversation, originContext);
+      }
+    } else if (
+      (!postSent || Boolean(answer?.errorCode)) &&
+      !hasInFlightStartForContext(targetConversation, originContext)
+    ) {
+      clearUnconfirmedLaunchForContext(targetConversation, originContext);
+    }
+
+    const { context: postContext, sessionToken: postSessionToken } =
+      syncContextSession();
+    const contextStillMatches =
+      !launchEntry.cancelled &&
+      myEpoch === epoch &&
+      originSessionToken === postSessionToken &&
+      isMatchingCopilotContext(originContext, postContext);
+
+    if (!contextStillMatches) {
+      // Cancelled, or the context changed while the request was in flight.
+      // Never evict buffered early events belonging to other still-in-flight launches.
+      if (resolvedId) {
+        bufferedEarlyEvents.delete(resolvedId);
+      } else if (!hasAnyInFlightStartForConversation(targetConversation)) {
+        Array.from(bufferedEarlyEvents.entries()).forEach(
+          ([bufferedId, entry]) => {
+            if (sameConversation(entry.conversationId, targetConversation)) {
+              bufferedEarlyEvents.delete(bufferedId);
+            }
+          }
+        );
+      }
+      if (launchEntry.cancelled && resolvedId) {
+        ignoredRequestIds.add(resolvedId);
+        sendCancel(resolvedId, targetConversation);
+      }
+      return;
+    }
+
+    if (rejectedForeignReuse) {
+      if (resolvedId) {
+        ignoredRequestIds.add(resolvedId);
+        markPersistedInvalidated(resolvedId, {
+          context: originContext,
+          conversationId: targetConversation,
+        });
+        bufferedEarlyEvents.delete(resolvedId);
+        sendCancel(resolvedId, targetConversation);
+      }
+      applyStartError({});
       return;
     }
 
@@ -1015,15 +2075,26 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
       await new Promise(resolve => {
         setTimeout(resolve, remaining);
       });
-      if (token.cancelled || myEpoch !== epoch) {
-        if (token.cancelled) {
-          ignoredRequestIds.add(answer.state.suggestion_request_id);
-          sendCancel(answer.state.suggestion_request_id, targetConversation);
+      const { context: cachedContext, sessionToken: cachedSessionToken } =
+        syncContextSession();
+      if (
+        launchEntry.cancelled ||
+        myEpoch !== epoch ||
+        originSessionToken !== cachedSessionToken ||
+        !isMatchingCopilotContext(originContext, cachedContext)
+      ) {
+        if (resolvedId) bufferedEarlyEvents.delete(resolvedId);
+        if (launchEntry.cancelled && resolvedId) {
+          ignoredRequestIds.add(resolvedId);
+          sendCancel(resolvedId, targetConversation);
         }
         return;
       }
     }
     applySuggestionState(answer.state);
+    if (resolvedId) {
+      rehydrateBufferedEarlyEvents(resolvedId);
+    }
     if (suggestionPhase.value === PHASE.REQUESTING) {
       // The state was refused (foreign conversation): do not hang
       applyStartError({});
@@ -1119,13 +2190,22 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     const targetConversation = conversationId.value;
     if (!targetConversation || !isFullyIdle()) return;
 
+    const { context: originContext, sessionToken: originSessionToken } =
+      syncContextSession();
     const myEpoch = epoch;
     const answer = await requestReplySuggestionStatus({
       conversationId: targetConversation,
     });
 
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
     if (myEpoch !== epoch) return;
     if (!sameConversation(conversationId.value, targetConversation)) return;
+    if (
+      originSessionToken !== currentSessionToken ||
+      !isMatchingCopilotContext(originContext, currentContext)
+    )
+      return;
     if (!isFullyIdle() || !answer?.suggestion) return;
     applySuggestionState(answer.suggestion, { restored: true });
   }
@@ -1139,22 +2219,31 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
    * @param {string} action - The action type
    * @param {string} data - The content to process
    */
-  async function execute(action, data) {
+  async function execute(action, data, options = {}) {
     if (action === REPLY_SUGGESTION_ACTION) {
-      await startReplySuggestion();
+      await startReplySuggestion(options);
       return;
     }
     // Another AI action replaces a running suggestion: stop it on the server
     if (isSuggestionInFlight.value) cancelGeneration();
     // Reset without tracking dismiss (starting new action)
     reset(false);
+    const myEpoch = epoch;
+    const { context: activeContext, sessionToken: originSessionToken } =
+      syncContextSession();
+    const originContext = cloneComposerContext(
+      options.context ?? activeContext
+    );
     const requestController = new AbortController();
     abortController.value = requestController;
     isGenerating.value = true;
     isContentReady.value = false;
     currentAction.value = action;
     followUpCount.value = 0;
-    trackedConversationId.value = conversationId.value;
+    trackedConversationId.value =
+      originContext?.targetConversationId ?? conversationId.value;
+    trackedComposerContext.value = cloneComposerContext(originContext);
+    trackedSessionToken = originSessionToken;
 
     try {
       const {
@@ -1169,7 +2258,16 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
         signal: requestController.signal,
       });
 
-      if (requestController.signal.aborted) return;
+      const { context: currentContext, sessionToken: currentSessionToken } =
+        syncContextSession();
+      if (
+        requestController.signal.aborted ||
+        myEpoch !== epoch ||
+        originSessionToken !== currentSessionToken ||
+        !isMatchingCopilotContext(originContext, currentContext)
+      ) {
+        return;
+      }
       if (errorType === CAPTAIN_ERROR_TYPES.ABORTED) {
         if (abortController.value === requestController) {
           isGenerating.value = false;
@@ -1213,8 +2311,13 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
       }
       isGenerating.value = false;
     } catch (error) {
+      const { context: catchContext, sessionToken: catchSessionToken } =
+        syncContextSession();
       if (
         requestController.signal.aborted ||
+        myEpoch !== epoch ||
+        originSessionToken !== catchSessionToken ||
+        !isMatchingCopilotContext(originContext, catchContext) ||
         error?.name === CAPTAIN_ERROR_TYPES.ABORT_ERROR ||
         error?.name === CAPTAIN_ERROR_TYPES.CANCELED_ERROR
       ) {
@@ -1238,9 +2341,24 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
    * Sends a follow-up message to refine the current generated content.
    * @param {string} message - The follow-up message from the user
    */
-  async function sendFollowUp(message) {
+  async function sendFollowUp(message, options = {}) {
     if (!followUpContext.value || !message.trim()) return;
+    const { context: activeContext, sessionToken: originSessionToken } =
+      syncContextSession();
+    const originContext = cloneComposerContext(
+      options.context ?? trackedComposerContext.value ?? activeContext
+    );
+    if (
+      trackedComposerContext.value &&
+      (!isMatchingCopilotContext(trackedComposerContext.value, activeContext) ||
+        (trackedSessionToken !== null &&
+          trackedSessionToken !== originSessionToken))
+    ) {
+      detach();
+      return;
+    }
 
+    const myEpoch = epoch;
     const requestController = new AbortController();
     abortController.value = requestController;
     isGenerating.value = true;
@@ -1264,7 +2382,16 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
         signal: requestController.signal,
       });
 
-      if (requestController.signal.aborted) return;
+      const { context: currentContext, sessionToken: currentSessionToken } =
+        syncContextSession();
+      if (
+        requestController.signal.aborted ||
+        myEpoch !== epoch ||
+        originSessionToken !== currentSessionToken ||
+        !isMatchingCopilotContext(originContext, currentContext)
+      ) {
+        return;
+      }
       if (errorType === CAPTAIN_ERROR_TYPES.ABORTED) {
         if (abortController.value === requestController) {
           isGenerating.value = false;
@@ -1297,8 +2424,13 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
       }
       isGenerating.value = false;
     } catch (error) {
+      const { context: catchContext, sessionToken: catchSessionToken } =
+        syncContextSession();
       if (
         requestController.signal.aborted ||
+        myEpoch !== epoch ||
+        originSessionToken !== catchSessionToken ||
+        !isMatchingCopilotContext(originContext, catchContext) ||
         error?.name === CAPTAIN_ERROR_TYPES.ABORT_ERROR ||
         error?.name === CAPTAIN_ERROR_TYPES.CANCELED_ERROR
       ) {
@@ -1507,7 +2639,34 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
    * createState function based on the channel's schema.
    * @returns {string} The content ready for the editor
    */
-  function accept() {
+  function accept(expectedContext = null) {
+    const { context: currentContext, sessionToken: currentSessionToken } =
+      syncContextSession();
+    const expectedContactId = resolveContextContactId(expectedContext);
+    const contactMismatchOnAccept =
+      expectedContactId !== null &&
+      suggestionContactId.value !== null &&
+      expectedContactId !== suggestionContactId.value;
+    if (
+      !canAccept.value ||
+      suggestionStale.value ||
+      contactMismatchOnAccept ||
+      (trackedComposerContext.value &&
+        (!isMatchingCopilotContext(
+          trackedComposerContext.value,
+          currentContext
+        ) ||
+          (trackedSessionToken !== null &&
+            trackedSessionToken !== currentSessionToken) ||
+          (expectedContext &&
+            !isMatchingCopilotContext(
+              trackedComposerContext.value,
+              expectedContext
+            ))))
+    ) {
+      detach();
+      return null;
+    }
     const content = generatedContent.value;
     const acceptedRunId = suggestionRequestId.value;
     lastAcceptedMeta.value = {
@@ -1551,12 +2710,16 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
     requestId.value = null;
     currentAction.value = null;
     followUpCount.value = 0;
+    trackedComposerContext.value = null;
+    trackedSessionToken = null;
     resetSuggestionState();
 
     return content;
   }
 
   return {
+    conversationId,
+    trackedComposerContext,
     showEditor,
     isGenerating,
     isContentReady,

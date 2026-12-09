@@ -15,6 +15,8 @@
     "dev:lite": "overmind start -f ./Procfile.dev-lite",
     "dev:lite:restart": "./bin/dev-lite-restart",
     "ruby:prettier": "bundle exec rubocop -a",
+    "design:gate:static": "node script/design/check-ui-standards.js && node script/design/check-prod-theme.js",
+    "design:gate": "node script/design/check-ui-standards.js && node script/design/check-prod-theme.js && node script/design/check-unresolved-classes.js",
     "build:app": "NODE_OPTIONS='--max-old-space-size=4096 --openssl-legacy-provider' vite build",
     "build:sdk": "NODE_OPTIONS='--max-old-space-size=4096 --openssl-legacy-provider' BUILD_MODE=library vite build",
     "prepare": "husky install",

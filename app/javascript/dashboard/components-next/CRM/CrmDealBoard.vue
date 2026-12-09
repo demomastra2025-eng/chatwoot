@@ -420,7 +420,7 @@ const handleColumnChange = (event, stageId) => {
         class="crm-deal-board-column flex min-h-full w-[18rem] shrink-0 self-stretch flex-col overflow-visible"
       >
         <header
-          class="sticky top-0 z-10 bg-n-slate-2/95 px-3 pt-1.5 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-slate-2/80"
+          class="sticky top-0 z-10 bg-n-background/95 px-3 pt-1.5 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-background/80"
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1.5">

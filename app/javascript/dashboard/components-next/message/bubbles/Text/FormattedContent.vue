@@ -1,6 +1,11 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useMessageContext } from '../../provider.js';
+import { useInChatSearch } from 'dashboard/composables/useInChatSearch';
+import {
+  applyDomTextHighlight,
+  clearDomTextHighlight,
+} from 'dashboard/helper/highlightSearchText';
 
 import MessageFormatter from 'shared/helpers/MessageFormatter.js';
 import {
@@ -16,12 +21,22 @@ const props = defineProps({
   },
 });
 
-const { variant } = useMessageContext();
+const { id, variant } = useMessageContext();
+const { inChatSearchQuery, activeSearchMatchId } = useInChatSearch();
+const contentRef = ref(null);
 
 const isJumbo = computed(() => {
   if (variant.value === MESSAGE_VARIANTS.ACTIVITY) return false;
   return isJumboEmojiText(props.content);
 });
+
+const isActiveSearchMatch = computed(
+  () =>
+    activeSearchMatchId.value !== null &&
+    id?.value !== undefined &&
+    id?.value !== null &&
+    String(id.value) === activeSearchMatchId.value
+);
 
 const formattedContent = computed(() => {
   if (variant.value === MESSAGE_VARIANTS.ACTIVITY) {
@@ -31,6 +46,32 @@ const formattedContent = computed(() => {
   const baseHtml = new MessageFormatter(props.content).formattedMessage;
   return replaceEmojisWithAppleImages(baseHtml, { jumbo: isJumbo.value });
 });
+
+const syncSearchHighlight = () => {
+  const el = contentRef.value;
+  if (!el) return;
+
+  if (variant.value === MESSAGE_VARIANTS.ACTIVITY || !inChatSearchQuery.value) {
+    clearDomTextHighlight(el);
+    return;
+  }
+
+  applyDomTextHighlight(el, inChatSearchQuery.value, {
+    active: isActiveSearchMatch.value,
+  });
+};
+
+onMounted(() => {
+  nextTick(syncSearchHighlight);
+});
+
+watch(
+  [formattedContent, inChatSearchQuery, isActiveSearchMatch],
+  () => {
+    nextTick(syncSearchHighlight);
+  },
+  { flush: 'post' }
+);
 
 function handleEmojiImageError(event) {
   const target = event?.target;
@@ -46,6 +87,7 @@ function handleEmojiImageError(event) {
 
 <template>
   <span
+    ref="contentRef"
     v-dompurify-html="formattedContent"
     class="prose prose-bubble break-words [overflow-wrap:anywhere]"
     :class="{ 'apple-emoji-jumbo-container': isJumbo }"

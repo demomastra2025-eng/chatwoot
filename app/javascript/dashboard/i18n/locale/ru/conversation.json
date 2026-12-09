@@ -22,7 +22,7 @@
       "TITLE": "Поиск сообщений",
       "RESULT_TITLE": "Результаты поиска",
       "LOADING_MESSAGE": "Сохранение данных...",
-      "PLACEHOLDER": "Введите любой текст для поиска сообщений",
+      "PLACEHOLDER": "Поиск",
       "NO_MATCHING_RESULTS": "Результаты не найдены."
     },
     "UNREAD_MESSAGES": "Непрочитанные сообщения",
@@ -58,6 +58,8 @@
     "TWILIO_WHATSAPP_CAN_REPLY": "Вы можете ответить в этой беседе только с помощью шаблона сообщения",
     "TWILIO_WHATSAPP_24_HOURS_WINDOW": "Ограничение на 24 часа",
     "OLD_INSTAGRAM_INBOX_REPLY_BANNER": "Данный аккаунт Instagram был перенесен в новый канал Instagram. Все новые сообщения будут появляться там. Вы больше не сможете отправлять сообщения из этого диалога.",
+    "INSTAGRAM_HUMAN_AGENT_WINDOW_BANNER": "24-часовое окно завершено — активен режим Human Agent (до 7 дней, до {until}). Автоответы ИИ, автоматизации и внешний API/MCP отключены. Отвечать вручную может только живой оператор.",
+    "INSTAGRAM_HUMAN_AGENT_EXPIRED_BANNER": "7-дневное окно Human Agent завершено. Отправка сообщений в Instagram закрыта до нового входящего сообщения клиента.",
     "REPLYING_TO": "Вы отвечаете на:",
     "REMOVE_SELECTION": "Удалить выделенное",
     "DOWNLOAD": "Скачать",
@@ -322,22 +324,30 @@
       "STOP_AUDIO_RECORDING": "Остановить запись аудио",
       "": "",
       "EMAIL_HEAD": {
-        "TO": "ДО",
-        "ADD_BCC": "Добавить bcc",
+        "TO": "Кому",
+        "ADD_BCC": "Скрытая",
         "CC": {
           "LABEL": "Копия",
-          "PLACEHOLDER": "Письма, разделенные запятыми",
+          "PLACEHOLDER": "Адреса через запятую",
           "ERROR": "Пожалуйста, введите действительный адрес электронной почты"
         },
         "BCC": {
           "LABEL": "Скрытая копия",
-          "PLACEHOLDER": "Письма, разделенные запятыми",
+          "PLACEHOLDER": "Адреса через запятую",
           "ERROR": "Пожалуйста, введите действительный адрес электронной почты"
         },
         "SUBJECT": {
           "LABEL": "Тема",
           "PLACEHOLDER": "Введите тему письма"
-        }
+        },
+        "TO_ERROR": "Введите корректный адрес электронной почты",
+        "REPLY_TO": "Ответ:",
+        "NO_RECIPIENTS": "Укажите получателя",
+        "TOGGLE_FIELDS": "Тема / Копия",
+        "CC_BADGE": "CC: {count}",
+        "BCC_BADGE": "BCC: {count}",
+        "REPLY": "Ответить",
+        "REPLYING_TO_EMAIL": "На выбранное письмо"
       },
       "UNDEFINED_VARIABLES": {
         "TITLE": "Неопределенные переменные",
@@ -416,6 +426,13 @@
         "ACTION_CLOSE": "Закрыть",
         "ACTION_FAILED": "Не удалось выполнить действие. Попробуйте ещё раз или сделайте это вручную",
         "ACTION_REJECT_FAILED": "Не удалось отклонить действие. Попробуйте ещё раз"
+      },
+      "EMAIL_COMPOSER": {
+        "COLLAPSE": "Свернуть ответ",
+        "EXPAND": "Развернуть ответ",
+        "COLLAPSED_PLACEHOLDER": "Написать ответ...",
+        "DRAFT_PREFIX": "Черновик:",
+        "PRIVATE_NOTE_SHORT": "Заметка"
       }
     },
     "VISIBLE_TO_AGENTS": "Приватная заметка: видна только вам и вашей команде",
@@ -462,7 +479,8 @@
       "ACTIVE_CHANNEL": "Активный канал: {channel}",
       "REPLY_RESTRICTED_SUFFIX": "(ответ ограничен)",
       "CALL_ACTION": "Позвонить",
-      "WRITE_ACTION": "Написать"
+      "WRITE_ACTION": "Написать",
+      "CHANNEL_REPLY_RESTRICTED_BANNER": "Отправка в {channel} сейчас недоступна (окно ответа закрыто или ждём сообщение клиента). Оставьте заметку или выберите другой канал ниже."
     },
     "SENT_BY": "Отправитель:",
     "AUTOMATION_SYSTEM": "Автоматизация",
@@ -564,7 +582,7 @@
         "REQUIRED_DESCRIPTION": "Перед переводом диалога в статус «{status}» нужно выбрать причину.",
         "OPTIONAL_DESCRIPTION": "Выберите причину перевода диалога в статус «{status}».",
         "PLACEHOLDER": "Выберите причину",
-        "SEARCH_PLACEHOLDER": "Поиск причин",
+        "SEARCH_PLACEHOLDER": "Поиск",
         "EMPTY_STATE": "Причины не настроены",
         "REQUIRED_HINT": "Выберите причину, чтобы продолжить"
       }
@@ -620,6 +638,26 @@
         }
       }
     },
+    "EMAIL_SYNC": {
+      "BUTTON_TOOLTIP": "Проверить почту сейчас",
+      "CHECKING": "Проверяем почту…",
+      "COOLDOWN_TOOLTIP": "Повторная проверка через {seconds} с",
+      "QUEUED": "Проверка почты запущена",
+      "ALREADY_RUNNING": "Синхронизация почты уже выполняется",
+      "RATE_LIMITED": "Подождите {seconds} с перед следующей проверкой почты",
+      "ERROR": "Не удалось запустить проверку почты. Попробуйте снова."
+    },
+    "JUMP_TO_LATEST": "К последним сообщениям",
+    "IN_CHAT_SEARCH": {
+      "OPEN_TOOLTIP": "Поиск по чату (Ctrl+F)",
+      "PLACEHOLDER": "Поиск",
+      "PREV_MATCH": "Предыдущее совпадение (Enter)",
+      "NEXT_MATCH": "Следующее совпадение (Shift+Enter)",
+      "CLOSE": "Закрыть поиск (Esc)",
+      "ERROR": "Не удалось выполнить поиск. Попробуйте ещё раз.",
+      "ERROR_SHORT": "Ошибка",
+      "TRUNCATED_TOOLTIP": "Показаны последние {shown} из {total} совпадений"
+    },
     "PDF_VIEWER": {
       "BADGE": "PDF",
       "VIEW": "Смотреть",
@@ -646,6 +684,23 @@
       },
       "TOO_LARGE_ERROR": "PDF слишком большой для предпросмотра. Скачайте файл для просмотра.",
       "PAGE_RENDER_ERROR": "Не удалось отобразить страницу"
+    },
+    "COMPOSER_STATE": {
+      "VOICE_CALL": "Канал только для звонков — позвоните клиенту или выберите другой канал",
+      "VOICE_CALL_WITH_PHONE": "Канал только для звонков ({phone}) — позвоните клиенту или выберите другой канал",
+      "VOICE_CALL_NO_ALTERNATIVE": "Канал только для звонков — позвоните клиенту или оставьте заметку",
+      "VOICE_CALL_WITH_PHONE_NO_ALTERNATIVE": "Канал только для звонков ({phone}) — позвоните клиенту или оставьте заметку",
+      "VOICE_CALL_NO_PHONE": "Канал только для звонков — добавьте номер телефона для звонка или выберите другой канал",
+      "VOICE_CALL_NO_PHONE_NO_ALTERNATIVE": "Канал только для звонков — добавьте номер телефона для звонка или оставьте заметку",
+      "VOICE_CALL_UNAVAILABLE": "Канал звонков недоступен — выберите другой канал для ответа",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE": "Канал звонков недоступен ({phone}) — выберите другой канал для ответа",
+      "VOICE_CALL_UNAVAILABLE_NO_ALTERNATIVE": "Канал звонков недоступен — оставьте заметку",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE_NO_ALTERNATIVE": "Канал звонков недоступен ({phone}) — оставьте заметку",
+      "REAUTHORIZATION_REQUIRED": "Канал отключён — переподключите его в настройках инбокса, чтобы ответить",
+      "REAUTHORIZATION_REQUIRED_CHANNEL": "Канал {channel} отключён — переподключите его в настройках инбокса, чтобы ответить",
+      "PRIVATE_NOTE_UNAVAILABLE": "Нельзя сохранить заметку — у диалога нет привязанного канала или переписки",
+      "CHANNEL_UNAVAILABLE_NO_ALTERNATIVE": "Отправка в {channel} сейчас недоступна. Оставьте заметку.",
+      "SWITCH_CHANNEL": "Выбрать канал"
     }
   },
   "EMAIL_TRANSCRIPT": {
@@ -770,7 +825,7 @@
     },
     "ATTRIBUTE_SELECT": {
       "TITLE": "Добавить атрибуты",
-      "PLACEHOLDER": "Поиск атрибутов",
+      "PLACEHOLDER": "Поиск",
       "NO_RESULT": "Атрибуты не найдены"
     }
   },
@@ -780,7 +835,9 @@
     "BCC": "Скрытая копия",
     "CC": "Копия",
     "SUBJECT": "Тема",
-    "EXPAND": "Развернуть email"
+    "EXPAND": "Развернуть email",
+    "SHOW_FULL_EMAIL": "Показать всё письмо",
+    "COLLAPSE_EMAIL": "Свернуть"
   },
   "CONVERSATION_PARTICIPANTS": {
     "SIDEBAR_MENU_TITLE": "Участвую",

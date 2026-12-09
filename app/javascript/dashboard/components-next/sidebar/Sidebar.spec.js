@@ -1,18 +1,29 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
+import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  NavigationFailureType,
+  routeLocationKey,
+  routerKey,
+} from 'vue-router';
 
 import campaignsRoutes from 'dashboard/routes/dashboard/campaigns/campaigns.routes';
+import dashboardRoutes from 'dashboard/routes/dashboard/dashboard.routes';
 import enIntegrations from 'dashboard/i18n/locale/en/integrations.json';
 import enSettings from 'dashboard/i18n/locale/en/settings.json';
 import Sidebar from './Sidebar.vue';
 import SidebarGroup from './SidebarGroup.vue';
+import SidebarGroupHeader from './SidebarGroupHeader.vue';
 import SidebarSecondaryColumn from './SidebarSecondaryColumn.vue';
 
 const ACCOUNT_ID = 1;
 
 const mocks = vi.hoisted(() => ({
-  route: null,
+  disabledFeatures: new Set(['captain_custom_tools', 'captain_mcp_servers']),
   user: null,
   accountSettings: {},
   sidebarUnreadCounts: {},
@@ -40,6 +51,7 @@ const fakePath = (name, params = {}) => {
 
 const router = {
   resolve: to => ({
+    href: typeof to === 'string' ? to : fakePath(to?.name, to?.params),
     path: fakePath(to?.name, to?.params),
     meta: mocks.knownRoutes.get(to?.name)?.meta || {},
   }),
@@ -47,12 +59,6 @@ const router = {
   push: vi.fn(),
   replace: vi.fn(),
 };
-
-vi.mock('vue-router', async importOriginal => ({
-  ...(await importOriginal()),
-  useRoute: () => mocks.route,
-  useRouter: () => router,
-}));
 
 vi.mock('dashboard/stores/crm/references', () => ({
   useCrmReferencesStore: () => mocks.crmStore,
@@ -117,7 +123,8 @@ const buildStore = () => ({
   getters: {
     getCurrentAccountId: ACCOUNT_ID,
     getCurrentUser: mocks.user,
-    'accounts/isFeatureEnabledonAccount': () => true,
+    'accounts/isFeatureEnabledonAccount': (_id, flag) =>
+      !mocks.disabledFeatures.has(flag),
     'accounts/getAccount': () => ({
       id: ACCOUNT_ID,
       settings: mocks.accountSettings,
@@ -154,7 +161,17 @@ const mountSidebar = async ({
   routeQuery = {},
   routePath = null,
   platform = false,
+  enabledFeatures = [],
+  companies = true,
+  isMobileSidebarOpen = false,
+  navigationRouter = null,
 }) => {
+  mocks.disabledFeatures = new Set(
+    ['captain_custom_tools', 'captain_mcp_servers'].filter(
+      flag => !enabledFeatures.includes(flag)
+    )
+  );
+  if (!companies) mocks.disabledFeatures.add('companies');
   mocks.user = {
     id: 7,
     name: 'Employee',
@@ -162,24 +179,35 @@ const mountSidebar = async ({
     accounts: [{ id: ACCOUNT_ID, permissions }],
   };
   const mergedParams = { accountId: String(ACCOUNT_ID), ...routeParams };
-  mocks.route = {
+  const path = routePath || fakePath(routeName, mergedParams);
+  const route = reactive({
     name: routeName,
-    path: routePath || fakePath(routeName, mergedParams),
+    path,
+    fullPath: path,
     params: mergedParams,
     query: routeQuery,
-  };
+  });
   const store = buildStore();
 
   const wrapper = mount(Sidebar, {
+    props: { isMobileSidebarOpen },
     global: {
-      plugins: [storePlugin(store)],
+      plugins: navigationRouter
+        ? [storePlugin(store), navigationRouter]
+        : [storePlugin(store)],
+      provide: navigationRouter
+        ? {}
+        : { [routeLocationKey]: route, [routerKey]: router },
       stubs: {
         teleport: true,
-        RouterLink: {
-          name: 'RouterLink',
-          props: ['to'],
-          template: '<a><slot /></a>',
-        },
+        RouterLink: navigationRouter
+          ? false
+          : {
+              name: 'RouterLink',
+              props: ['to'],
+              methods: { href: to => router.resolve(to).href },
+              template: '<a :href="href(to)" @click.prevent><slot /></a>',
+            },
         SidebarGroupLeaf: {
           name: 'SidebarGroupLeaf',
           props: ['name', 'label', 'active'],
@@ -190,6 +218,7 @@ const mountSidebar = async ({
         SidebarAssigneeTabs: true,
         // Covered by Sidebar.notifications.spec.js.
         SidebarNotificationBell: true,
+
         SidebarPhoneToggle: true,
         NotificationPanel: true,
       },
@@ -229,6 +258,87 @@ const renderedLeaves = wrapper =>
     }));
 
 describe('Sidebar', () => {
+  it('groups companies under Clients and highlights company details', async () => {
+    const wrapper = await mountSidebar({
+      permissions: ['administrator'],
+      routeName: 'companies_dashboard_show',
+    });
+    const group = sidebarGroup(wrapper, 'Contacts');
+    expect(group.props('label')).toBe('Lists');
+    expect(group.props('activeOn')).toContain('companies_dashboard_show');
+    expect(navigationChildNames(group)).toContain('Companies');
+    expect(
+      wrapper
+        .findAllComponents(SidebarGroup)
+        .some(item => item.props('name') === 'Companies')
+    ).toBe(false);
+  });
+
+  it('shows Lists items in flat order as uniform items without icons', async () => {
+    const wrapper = await mountSidebar({
+      permissions: ['administrator'],
+      routeName: 'contacts_dashboard_index',
+    });
+    const items = sidebarGroup(wrapper, 'Contacts')
+      .props('children')
+      .filter(child =>
+        [
+          'Companies',
+          'All Contacts',
+          'Catalog Products',
+          'Catalog Services',
+          'Duplicates',
+        ].includes(child.name)
+      );
+    expect(items.map(item => item.name)).toEqual([
+      'Companies',
+      'All Contacts',
+      'Catalog Products',
+      'Catalog Services',
+      'Duplicates',
+    ]);
+    expect(items.map(item => item.label)).toEqual([
+      'Organizations',
+      'Contacts',
+      'Products',
+      'Services',
+      'Duplicates',
+    ]);
+    items.forEach(item => expect(item.icon).toBeFalsy());
+  });
+
+  it('keeps Contacts when companies and settings access are disabled', async () => {
+    const wrapper = await mountSidebar({
+      permissions: ['contact_manage'],
+      routeName: 'contacts_dashboard_index',
+      companies: false,
+    });
+    const group = sidebarGroup(wrapper, 'Contacts');
+    expect(group.props('label')).toBe('Contacts');
+    expect(navigationChildNames(group)).not.toContain('Companies');
+    expect(navigationChildNames(group)).not.toContain('Catalog Products');
+    expect(navigationChildNames(group)).not.toContain('Catalog Services');
+    expect(navigationChildNames(group)).not.toContain('Catalog');
+  });
+
+  it('gives report managers only template expenses in Settings on self hosted installations', async () => {
+    const wrapper = await mountSidebar({
+      permissions: ['custom_role', 'report_manage'],
+      routeName: 'billing_whatsapp_reports',
+    });
+    const group = sidebarGroup(wrapper, 'Settings');
+    expect(navigationChildNames(group)).toEqual(['Settings Billing']);
+    expect(group.props('defaultChildName')).toBe('Settings Billing');
+    expect(
+      group.props('children').find(c => c.name === 'Settings Billing').to.name
+    ).toBe('billing_whatsapp_reports');
+    expect(renderedLeaves(wrapper)).toContainEqual({
+      name: 'Settings Billing',
+      active: true,
+    });
+    wrapper.unmount();
+  });
+
   beforeEach(() => {
     // The rail footer reads the phone widget store (notifications track).
     setActivePinia(createPinia());
@@ -245,7 +355,7 @@ describe('Sidebar', () => {
       .find(child => child.name === name);
 
   describe('icons', () => {
-    it('uses the aset/dev icons for deals and the navigation settings', async () => {
+    it('uses the expected icons for deals and navigation visibility settings', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
         routeName: 'general_settings_index',
@@ -258,53 +368,146 @@ describe('Sidebar', () => {
       expect(sidebarGroup(wrapper, 'CRM').props('icon')).toBe(
         'i-lucide-briefcase-business'
       );
-      expect(settingsChild('Navigation').icon).toBe('i-lucide-eye');
+      expect(settingsChild('Navigation')).toBeUndefined();
+      expect(settingsChild('Working Hours')).toBeUndefined();
       expect(settingsChild('Conversation Navigation').icon).toBe(
         'i-lucide-panel-left'
       );
     });
   });
 
-  describe('Catalog (Products & Services) and Scheduling groups', () => {
-    it('moves Services out of Scheduling into the new Catalog («Товары и Услуги») group alongside Products', async () => {
+  describe('Catalog (Products & Services) inside Lists and Scheduling groups', () => {
+    it('places Products and Services directly in the flat Lists section without a Catalog subgroup wrapper', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
         routeName: 'catalog_products',
       });
       const scheduling = sidebarGroup(wrapper, 'Scheduling');
-      const catalog = sidebarGroup(wrapper, 'Catalog');
+      const lists = sidebarGroup(wrapper, 'Contacts');
+      const children = lists.props('children');
+      const products = children.find(
+        child => child.name === 'Catalog Products'
+      );
+      const services = children.find(
+        child => child.name === 'Catalog Services'
+      );
 
+      expect(sidebarGroup(wrapper, 'Catalog')).toBeUndefined();
+      expect(children.find(child => child.name === 'Catalog')).toBeUndefined();
+      expect(lists.props('icon')).toBe('i-lucide-database');
       expect(navigationChildNames(scheduling)).not.toContain(
         'Scheduling Services'
       );
-      expect(catalog.props('label')).toBe(enSettings.SIDEBAR.CATALOG);
-      expect(catalog.props('icon')).toBe('i-lucide-package');
-      expect(catalog.props('defaultChildName')).toBe('Catalog Products');
-      expect(navigationChildNames(catalog)).toEqual([
+      expect(navigationChildNames(lists).slice(0, 5)).toEqual([
+        'Companies',
+        'All Contacts',
         'Catalog Products',
         'Catalog Services',
+        'Duplicates',
       ]);
-      expect(catalog.props('children').map(child => child.to.name)).toEqual([
-        'catalog_products',
-        'catalog_services',
-      ]);
-      expect(renderedLeaves(wrapper).filter(leaf => leaf.active)).toEqual([
-        { name: 'Catalog Products', active: true },
+      expect(products).toMatchObject({
+        name: 'Catalog Products',
+        visibilityKey: 'Catalog:Products',
+        label: enSettings.SIDEBAR.CATALOG_PRODUCTS,
+        to: { name: 'catalog_products' },
+        activeOn: ['catalog_products'],
+      });
+      expect(services).toMatchObject({
+        name: 'Catalog Services',
+        visibilityKey: 'Catalog:Services',
+        label: enSettings.SIDEBAR.CATALOG_SERVICES,
+        to: { name: 'catalog_services' },
+        activeOn: ['catalog_services', 'scheduling_services'],
+      });
+      expect(products.icon).toBeFalsy();
+      expect(services.icon).toBeFalsy();
+      expect(secondaryColumn(wrapper).props('label')).toBe(
+        enSettings.SIDEBAR.CLIENTS
+      );
+      expect(secondaryColumn(wrapper).props('activeChildNames')).toEqual([
+        'Catalog Products',
       ]);
     });
 
-    it('highlights «Услуги» inside «Товары и Услуги» on both catalog_services and legacy scheduling_services routes', async () => {
+    it('hides flat Products and Services when Catalog is hidden in account visibility settings', async () => {
+      mocks.accountSettings = {
+        dashboard_sidebar_hidden_items: ['Catalog'],
+        dashboard_sidebar_hidden_items_version: 21,
+      };
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'contacts_dashboard_index',
+      });
+      const lists = sidebarGroup(wrapper, 'Contacts');
+
+      expect(navigationChildNames(lists)).toContain('Companies');
+      expect(navigationChildNames(lists)).toContain('All Contacts');
+      expect(navigationChildNames(lists)).toContain('Duplicates');
+      expect(navigationChildNames(lists)).not.toContain('Catalog Products');
+      expect(navigationChildNames(lists)).not.toContain('Catalog Services');
+    });
+
+    it('highlights Services inside Lists on both catalog_services and legacy scheduling_services routes', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
         routeName: 'scheduling_services',
       });
 
       expect(secondaryColumn(wrapper).props('label')).toBe(
-        enSettings.SIDEBAR.CATALOG
+        enSettings.SIDEBAR.CLIENTS
       );
-      expect(renderedLeaves(wrapper).filter(leaf => leaf.active)).toEqual([
-        { name: 'Catalog Services', active: true },
+      expect(secondaryColumn(wrapper).props('activeChildNames')).toEqual([
+        'Catalog Services',
       ]);
+    });
+
+    it('shows Contact tags contextually only on Contacts views and hides them on Companies, Duplicates, and Catalog', async () => {
+      mocks.labels = [{ id: 1, title: 'vip', color: '#ff0000' }];
+
+      const contactsWrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'contacts_dashboard_index',
+      });
+      const contactsTagged = sidebarGroup(contactsWrapper, 'Contacts')
+        .props('children')
+        .find(child => child.name === 'Tagged With');
+      expect(contactsTagged?.label).toBe(enSettings.SIDEBAR.TAGGED_WITH);
+      contactsWrapper.unmount();
+
+      const hiddenRoutes = [
+        'companies_dashboard_index',
+        'contacts_dashboard_duplicates',
+        'catalog_products',
+        'catalog_services',
+      ];
+      await Promise.all(
+        hiddenRoutes.map(async routeName => {
+          const wrapper = await mountSidebar({
+            permissions: ADMINISTRATOR,
+            routeName,
+          });
+          const tagged = sidebarGroup(wrapper, 'Contacts')
+            .props('children')
+            .find(child => child.name === 'Tagged With');
+          expect(tagged).toBeUndefined();
+          wrapper.unmount();
+        })
+      );
+    });
+
+    it('replaces the 4 legacy Scheduling nav items with a direct rail link to scheduling_calendar active across scheduling routes', async () => {
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'scheduling_calendar',
+      });
+      const scheduling = sidebarGroup(wrapper, 'Scheduling');
+
+      expect(scheduling.props('to')).toMatchObject({
+        name: 'scheduling_calendar',
+      });
+      expect(scheduling.props('children')).toBeUndefined();
+      expect(scheduling.vm.isActive).toBe(true);
+      expect(secondaryColumn(wrapper).exists()).toBe(false);
     });
 
     it('hides the secondary sidebar column on a dedicated appointment page while keeping the Scheduling rail icon active', async () => {
@@ -314,7 +517,7 @@ describe('Sidebar', () => {
       });
       const scheduling = sidebarGroup(wrapper, 'Scheduling');
 
-      expect(scheduling.vm.hasActiveChild).toBe(true);
+      expect(scheduling.vm.isActive).toBe(true);
       expect(secondaryColumn(wrapper).exists()).toBe(false);
     });
   });
@@ -344,7 +547,6 @@ describe('Sidebar', () => {
   describe('AI group', () => {
     const ADMIN_AI_ITEMS = [
       'Agents',
-      'Channels',
       'Knowledge Base',
       'Documents',
       'AI Settings',
@@ -375,14 +577,20 @@ describe('Sidebar', () => {
     });
 
     it('shows tools only for verified platform access', async () => {
-      const wrapper = await mountSidebar({
+      const platform = await mountSidebar({
         permissions: ADMINISTRATOR,
         routeName: 'captain_agents_index',
         platform: true,
       });
-      expect(captainChild(wrapper, 'Tools')?.to.name).toBe(
+      expect(captainChild(platform, 'Tools')?.to.name).toBe(
         'captain_tools_index'
       );
+
+      const administrator = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'captain_agents_index',
+      });
+      expect(captainChild(administrator, 'Tools')).toBeUndefined();
     });
 
     it('links every item straight to its page', async () => {
@@ -395,7 +603,6 @@ describe('Sidebar', () => {
         ADMIN_AI_ITEMS.map(name => captainChild(wrapper, name).to.name)
       ).toEqual([
         'captain_agents_index',
-        'captain_channels_index',
         'captain_assistants_responses_index',
         'captain_assistants_documents_index',
         'captain_ai_settings_index',
@@ -579,6 +786,20 @@ describe('Sidebar', () => {
   });
 
   describe('for an administrator', () => {
+    it('shows exactly five grouped reports', async () => {
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'call_reports',
+      });
+      expect(navigationChildNames(sidebarGroup(wrapper, 'Reports'))).toEqual([
+        'Report Overview',
+        'Reports Sales',
+        'Report Conversation',
+        'Reports Agent',
+        'Reports Bot',
+      ]);
+    });
+
     it('shows the whole sectioned settings hub', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
@@ -598,9 +819,8 @@ describe('Sidebar', () => {
       // SLA needs a Cloud or Enterprise installation, which this suite is not.
       expect(navigationChildNames(settings)).toEqual([
         'Workspace',
-        'Working Hours',
-        'Navigation',
         'Settings Billing',
+        'Storage',
         'Conversation Settings',
         'Conversation Navigation',
         'Conversation Closure',
@@ -610,13 +830,12 @@ describe('Sidebar', () => {
         'Settings WhatsApp Templates',
         'Settings WhatsApp Flows',
         'Settings Integrations',
-        'Settings Webhooks',
         'Settings Automation',
+        'Settings Webhooks',
         'Employees',
         'Roles',
         'Policies',
         'Audit Logs',
-        'Storage',
         'Additional Fields',
         'Tags',
       ]);
@@ -814,7 +1033,7 @@ describe('Sidebar', () => {
       );
 
       const contactsTrigger = sidebarGroup(wrapper, 'Contacts').find(
-        '[title="Contacts"]'
+        '[title="Lists"]'
       );
       await contactsTrigger.trigger('click');
 
@@ -846,5 +1065,148 @@ describe('Sidebar', () => {
         mocks.labels = [];
       }
     });
+  });
+});
+
+describe('Mobile sidebar dismissal', () => {
+  const originalWidth = window.innerWidth;
+
+  beforeEach(() => {
+    window.innerWidth = 390;
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    window.innerWidth = originalWidth;
+  });
+
+  const accountPath = '/app/accounts/1';
+  const mountNavigationSidebar = async path => {
+    const page = { template: '<div />' };
+    const stubPage = ({ components, children, beforeEnter, ...record }) => ({
+      ...record,
+      component: record.redirect ? undefined : page,
+      children: children?.map(stubPage),
+    });
+    const navigationRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: dashboardRoutes.routes.map(stubPage),
+    });
+    await navigationRouter.push(accountPath + path);
+    const wrapper = await mountSidebar({
+      permissions: ADMINISTRATOR,
+      navigationRouter,
+      isMobileSidebarOpen: true,
+    });
+    return { wrapper, navigationRouter };
+  };
+
+  const groupHeader = (wrapper, name) =>
+    sidebarGroup(wrapper, name).getComponent(SidebarGroupHeader);
+
+  it('mounts and unmounts with a router stub without afterEach', async () => {
+    const wrapper = await mountSidebar({
+      permissions: ADMINISTRATOR,
+      routeName: 'crm_deals_index',
+    });
+
+    expect(() => wrapper.unmount()).not.toThrow();
+  });
+
+  it('requests closure after the route changes from Settings to CRM', async () => {
+    const { wrapper, navigationRouter } =
+      await mountNavigationSidebar('/settings/general');
+    await groupHeader(wrapper, 'CRM').trigger('click');
+    await flushPromises();
+
+    expect(navigationRouter.currentRoute.value.name).toBe('crm_deals_index');
+    expect(wrapper.emitted('closeMobileSidebar')).toEqual([[]]);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['CRM', '/deals/', 'a'],
+    [
+      'Conversation',
+      '/communication_threads?status=open&assignee_type=all',
+      'div',
+    ],
+  ])(
+    'closes the menu on duplicated navigation from %s',
+    async (name, path, tag) => {
+      const { wrapper, navigationRouter } = await mountNavigationSidebar(path);
+      const afterNavigation = vi.fn();
+      navigationRouter.afterEach(afterNavigation);
+      const header = groupHeader(wrapper, name);
+
+      expect(header.element.tagName.toLowerCase()).toBe(tag);
+      await header.get('span.truncate').trigger('click');
+      await flushPromises();
+
+      expect(afterNavigation).toHaveBeenCalledTimes(1);
+      expect(
+        isNavigationFailure(
+          afterNavigation.mock.calls[0][2],
+          NavigationFailureType.duplicated
+        )
+      ).toBe(true);
+      expect(navigationRouter.currentRoute.value.fullPath).toBe(
+        accountPath + path
+      );
+      expect(wrapper.emitted('closeMobileSidebar')).toEqual([[]]);
+      wrapper.unmount();
+    }
+  );
+
+  it('keeps the menu open when tapping a group toggle without navigation', async () => {
+    const { wrapper, navigationRouter } =
+      await mountNavigationSidebar('/catalog/products');
+    const group = sidebarGroup(wrapper, 'Contacts');
+    await group.get('[data-prevent-sidebar-nav]').trigger('click');
+
+    expect(navigationRouter.currentRoute.value.fullPath).toBe(
+      accountPath + '/catalog/products'
+    );
+    expect(wrapper.emitted('closeMobileSidebar')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it.each([false, true])(
+    'closes via the passive outside-click listener without cancelling the tap (cancelable: %s)',
+    async cancelable => {
+      const { wrapper } = await mountNavigationSidebar('/deals');
+      const outside = document.body.appendChild(document.createElement('div'));
+      const pointer = { bubbles: true, pointerType: 'touch', cancelable };
+      const click = new PointerEvent('click', { ...pointer, detail: 1 });
+      const preventDefault = vi.spyOn(click, 'preventDefault');
+
+      try {
+        outside.dispatchEvent(new PointerEvent('pointerdown', pointer));
+        outside.dispatchEvent(click);
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(wrapper.emitted('closeMobileSidebar')).toEqual([[]]);
+      } finally {
+        outside.remove();
+        wrapper.unmount();
+      }
+    }
+  );
+
+  it('clears awaiting_reply when generating sidebar assignee tab routes', async () => {
+    const { wrapper } = await mountNavigationSidebar(
+      '/communication_threads?status=open&assignee_type=all&awaiting_reply=true'
+    );
+    const items = sidebarGroup(wrapper, 'Conversation')
+      .props('children')
+      .filter(child => child.name?.startsWith('Assignee:'));
+    expect(items.map(item => item.name)).toEqual([
+      'Assignee:all',
+      'Assignee:me',
+      'Assignee:unassigned',
+    ]);
+    items.forEach(item => {
+      expect(item.to?.query?.awaiting_reply).toBeUndefined();
+    });
+    wrapper.unmount();
   });
 });

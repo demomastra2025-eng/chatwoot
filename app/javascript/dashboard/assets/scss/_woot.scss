@@ -72,6 +72,93 @@ body {
     --channel-icon-tiktok: 0 0 0;
     --channel-icon-voice: 249 115 22;
     --channel-icon-twilio: 242 47 70;
+    --onelink-scrollbar-thumb: rgb(var(--slate-9) / 0.42);
+    --onelink-scrollbar-thumb-hover-container: rgb(var(--slate-9) / 0.54);
+    --onelink-scrollbar-thumb-hover: rgb(var(--slate-10) / 0.65);
+    --onelink-scrollbar-thumb-active: rgb(var(--slate-11) / 0.78);
+  }
+
+  .dark {
+    --onelink-scrollbar-thumb: rgb(var(--slate-10) / 0.44);
+    --onelink-scrollbar-thumb-hover-container: rgb(var(--slate-10) / 0.56);
+    --onelink-scrollbar-thumb-hover: rgb(var(--slate-11) / 0.65);
+    --onelink-scrollbar-thumb-active: rgb(var(--slate-11) / 0.78);
+  }
+
+  /* Global thin OneLink scrollbars for the entire dashboard (Light & Dark, zero OS stepper buttons).
+     Scoped to @layer base on universal selector (*) so opt-out helpers (.no-scrollbar, .scrollbar-none,
+     and component-scoped hidden scrollbars) cleanly override it. */
+  * {
+    &::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+      border: none;
+    }
+
+    &::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-button,
+    &::-webkit-scrollbar-button:single-button,
+    &::-webkit-scrollbar-button:double-button,
+    &::-webkit-scrollbar-button:start:decrement,
+    &::-webkit-scrollbar-button:end:increment,
+    &::-webkit-scrollbar-button:vertical:start:decrement,
+    &::-webkit-scrollbar-button:vertical:end:increment,
+    &::-webkit-scrollbar-button:horizontal:start:decrement,
+    &::-webkit-scrollbar-button:horizontal:end:increment {
+      display: none;
+      width: 0;
+      height: 0;
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background-color: var(--onelink-scrollbar-thumb);
+      border: none;
+      border-radius: 9999px;
+      transition: background-color 150ms ease-out;
+    }
+
+    &::-webkit-scrollbar-thumb:vertical {
+      min-height: 32px;
+    }
+
+    &::-webkit-scrollbar-thumb:horizontal {
+      min-width: 32px;
+    }
+
+    &:hover::-webkit-scrollbar-thumb {
+      background-color: var(--onelink-scrollbar-thumb-hover-container);
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background-color: var(--onelink-scrollbar-thumb-hover);
+    }
+
+    &::-webkit-scrollbar-thumb:active {
+      background-color: var(--onelink-scrollbar-thumb-active);
+    }
+  }
+
+  /* Apply standard Firefox scrollbar properties only when WebKit pseudo-elements are unsupported,
+     so Chromium 121+ keeps the custom 7px arrowless ::-webkit-scrollbar styling. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--onelink-scrollbar-thumb) transparent;
+
+      &:hover {
+        scrollbar-color: var(--onelink-scrollbar-thumb-hover-container)
+          transparent;
+      }
+    }
   }
 }
 
@@ -176,11 +263,15 @@ body {
   }
 
   /* Hide scrollbar for Chrome, Safari and Opera */
-  .no-scrollbar::-webkit-scrollbar {
+  .no-scrollbar::-webkit-scrollbar,
+  .scrollbar-none::-webkit-scrollbar {
     display: none;
+    width: 0;
+    height: 0;
   }
   /* Hide scrollbar for IE, Edge and Firefox */
-  .no-scrollbar {
+  .no-scrollbar,
+  .scrollbar-none {
     -ms-overflow-style: none; /* IE and Edge */
     scrollbar-width: none; /* Firefox */
   }
@@ -273,4 +364,33 @@ img.apple-emoji--inline {
   margin: 0 0.05em;
   vertical-align: -0.2em;
   object-fit: contain;
+}
+
+.onelink-search-mark {
+  background-color: #fef08a;
+  color: #1e293b;
+  border-radius: 0.2rem;
+  padding: 0 0.1rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.onelink-search-mark--active {
+  background-color: #f59e0b;
+  color: #0f172a;
+  box-shadow: 0 0 0 1px rgba(180, 83, 9, 0.45);
+}
+
+html.dark,
+.dark {
+  .onelink-search-mark {
+    background-color: rgba(250, 204, 21, 0.34);
+    color: #fef9c3;
+  }
+
+  .onelink-search-mark--active {
+    background-color: #f59e0b;
+    color: #0f172a;
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.5);
+  }
 }

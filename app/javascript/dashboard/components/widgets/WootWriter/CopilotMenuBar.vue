@@ -23,6 +23,10 @@ const props = defineProps({
     type: String,
     default: undefined,
   },
+  isPrivate: {
+    type: Boolean,
+    default: undefined,
+  },
   conversationId: {
     type: Number,
     default: null,
@@ -40,6 +44,11 @@ const submenus = new Map();
 const { draftMessage } = useCaptain();
 
 const replyMode = useMapGetter('draftMessages/getReplyEditorMode');
+const isReply = computed(() =>
+  props.isPrivate === undefined
+    ? replyMode.value === REPLY_EDITOR_MODES.REPLY
+    : !props.isPrivate
+);
 
 // When editorContent prop is passed, use it exclusively (even if empty)
 // This ensures each editor instance shows menu items based on its own content
@@ -64,11 +73,7 @@ const menuItems = computed(() => {
       key: 'improve_selection',
       icon: 'i-fluent-pen-sparkle-24-regular',
     });
-  } else if (
-    props.conversationId &&
-    replyMode.value === REPLY_EDITOR_MODES.REPLY &&
-    effectiveContent.value
-  ) {
+  } else if (props.conversationId && isReply.value && effectiveContent.value) {
     items.push({
       label: t('INTEGRATION_SETTINGS.OPEN_AI.REPLY_OPTIONS.IMPROVE_REPLY'),
       key: 'improve',
@@ -129,7 +134,7 @@ const menuItems = computed(() => {
 
 const generalMenuItems = computed(() => {
   const items = [];
-  if (props.conversationId && replyMode.value === REPLY_EDITOR_MODES.REPLY) {
+  if (props.conversationId && isReply.value) {
     items.push({
       label: t('INTEGRATION_SETTINGS.OPEN_AI.REPLY_OPTIONS.SUGGESTION'),
       key: 'reply_suggestion',
@@ -137,10 +142,7 @@ const generalMenuItems = computed(() => {
     });
   }
 
-  if (
-    props.conversationId &&
-    (replyMode.value === REPLY_EDITOR_MODES.NOTE || true)
-  ) {
+  if (props.conversationId) {
     items.push({
       label: t('INTEGRATION_SETTINGS.OPEN_AI.REPLY_OPTIONS.SUMMARIZE'),
       key: 'summarize',

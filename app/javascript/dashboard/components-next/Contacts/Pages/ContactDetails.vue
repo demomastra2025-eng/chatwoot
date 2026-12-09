@@ -421,10 +421,15 @@ const openChannelConversation = channelIdentity => {
 </script>
 
 <template>
-  <div class="flex flex-col items-start gap-8 pb-6">
-    <div class="flex w-full flex-col gap-5">
-      <div class="flex min-w-0 flex-1 flex-col gap-4">
-        <div class="flex items-start gap-4">
+  <div class="flex flex-col w-full min-w-0 gap-6 pb-6">
+    <div
+      data-test="contact-details-grid"
+      class="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start w-full min-w-0"
+    >
+      <section
+        class="flex min-w-0 flex-col gap-5 rounded-xl border border-n-weak bg-n-solid-2 p-6"
+      >
+        <div class="flex items-start gap-4 min-w-0">
           <Avatar
             :src="avatarSrc || ''"
             :name="contactData?.name || ''"
@@ -447,7 +452,7 @@ const openChannelConversation = channelIdentity => {
           </Avatar>
           <div class="min-w-0 flex-1">
             <div class="relative inline-block max-w-full pr-6">
-              <h3 class="mb-0 text-base font-medium text-n-slate-12">
+              <h3 class="mb-0 text-heading-2 text-n-slate-12 break-words">
                 {{ contactData?.name }}
               </h3>
               <span
@@ -460,18 +465,18 @@ const openChannelConversation = channelIdentity => {
                 />
               </span>
             </div>
-            <div class="mt-1 flex flex-col gap-1.5">
+            <div class="mt-1.5 flex flex-col gap-1.5">
               <span
                 v-if="displayIdentifier"
-                class="inline-flex items-center gap-1 text-sm text-n-slate-11"
+                class="inline-flex items-center gap-1.5 text-sm tabular-nums text-n-slate-11"
               >
-                <span class="i-ph-user-gear text-n-slate-10 size-4" />
-                {{ displayIdentifier }}
+                <span class="i-ph-user-gear text-n-slate-10 size-4 shrink-0" />
+                <span class="truncate">{{ displayIdentifier }}</span>
               </span>
               <span
-                class="inline-flex items-center gap-1 text-sm text-n-slate-11"
+                class="inline-flex flex-wrap items-center gap-1.5 text-sm tabular-nums text-n-slate-11"
               >
-                <span class="i-ph-activity text-n-slate-10 size-4" />
+                <span class="i-ph-activity text-n-slate-10 size-4 shrink-0" />
                 {{
                   $t('CONTACTS_LAYOUT.DETAILS.CREATED_AT', {
                     date: createdAt,
@@ -487,9 +492,11 @@ const openChannelConversation = channelIdentity => {
               <span
                 v-if="contactLanguageSummary"
                 data-testid="contact-details-language-summary"
-                class="inline-flex items-center gap-1 text-sm text-n-slate-11"
+                class="inline-flex items-center gap-1.5 text-sm text-n-slate-11"
               >
-                <span class="i-lucide-languages text-n-slate-10 size-4" />
+                <span
+                  class="i-lucide-languages text-n-slate-10 size-4 shrink-0"
+                />
                 {{ contactLanguageSummary }}
               </span>
             </div>
@@ -503,7 +510,7 @@ const openChannelConversation = channelIdentity => {
         />
         <div
           data-testid="contact-details-notifications-muted-row"
-          class="flex w-full items-center justify-between gap-3 rounded-xl bg-n-solid-2 px-4 py-3 outline outline-1 outline-n-container"
+          class="flex w-full items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-surface-1 px-4 py-3"
         >
           <div class="flex min-w-0 flex-col gap-0.5">
             <span
@@ -536,10 +543,10 @@ const openChannelConversation = channelIdentity => {
         </div>
         <details
           v-if="hasIdentityAccordion"
-          class="identity-accordion w-full overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 outline-n-container"
+          class="identity-accordion w-full overflow-hidden rounded-xl border border-n-weak bg-n-surface-1"
         >
           <summary
-            class="identity-accordion__summary flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 transition-colors hover:bg-n-alpha-1 [&::-webkit-details-marker]:hidden"
+            class="identity-accordion__summary flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-n-alpha-1 [&::-webkit-details-marker]:hidden"
           >
             <div class="flex min-w-0 items-center gap-2">
               <span class="i-lucide-id-card size-4 shrink-0 text-n-slate-10" />
@@ -553,7 +560,7 @@ const openChannelConversation = channelIdentity => {
             />
           </summary>
 
-          <div class="border-t border-n-weak px-5 py-4">
+          <div class="border-t border-n-weak px-4 py-4">
             <ContactIdentitySources
               :contact="contactData"
               :is-updating="isUpdating"
@@ -567,47 +574,55 @@ const openChannelConversation = channelIdentity => {
             />
           </div>
         </details>
+      </section>
+
+      <div class="flex min-w-0 flex-col gap-6">
+        <section
+          class="flex min-w-0 flex-col items-start gap-6 rounded-xl border border-n-weak bg-n-solid-2 p-6"
+        >
+          <ContactsForm
+            ref="contactsFormRef"
+            :contact-data="contactData"
+            is-details-view
+            class="w-full"
+            @update="handleFormUpdate"
+          />
+          <Button
+            :label="t('CONTACTS_LAYOUT.CARD.EDIT_DETAILS_FORM.UPDATE_BUTTON')"
+            size="sm"
+            :is-loading="isUpdating"
+            :disabled="isUpdating || isFormInvalid"
+            @click="updateContact"
+          />
+        </section>
+
+        <Policy :permissions="['administrator']">
+          <section
+            class="flex flex-col items-start w-full gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-6"
+          >
+            <div class="flex flex-col gap-1.5">
+              <h6 class="m-0 text-heading-3 text-n-slate-12">
+                {{ t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT') }}
+              </h6>
+              <span class="text-body-main text-n-slate-11">
+                {{ t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT_DESCRIPTION') }}
+              </span>
+            </div>
+            <Button
+              :label="t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT')"
+              color="ruby"
+              size="sm"
+              @click="openConfirmDeleteContactDialog"
+            />
+          </section>
+          <ConfirmContactDeleteDialog
+            ref="confirmDeleteContactDialogRef"
+            :selected-contact="selectedContact"
+            @go-to-contacts-list="emit('goToContactsList')"
+          />
+        </Policy>
       </div>
     </div>
-    <div class="flex flex-col items-start gap-6">
-      <ContactsForm
-        ref="contactsFormRef"
-        :contact-data="contactData"
-        is-details-view
-        @update="handleFormUpdate"
-      />
-      <Button
-        :label="t('CONTACTS_LAYOUT.CARD.EDIT_DETAILS_FORM.UPDATE_BUTTON')"
-        size="sm"
-        :is-loading="isUpdating"
-        :disabled="isUpdating || isFormInvalid"
-        @click="updateContact"
-      />
-    </div>
-    <Policy :permissions="['administrator']">
-      <div
-        class="flex flex-col items-start w-full gap-4 pt-6 border-t border-n-strong"
-      >
-        <div class="flex flex-col gap-2">
-          <h6 class="text-base font-medium text-n-slate-12">
-            {{ t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT') }}
-          </h6>
-          <span class="text-sm text-n-slate-11">
-            {{ t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT_DESCRIPTION') }}
-          </span>
-        </div>
-        <Button
-          :label="t('CONTACTS_LAYOUT.DETAILS.DELETE_CONTACT')"
-          color="ruby"
-          @click="openConfirmDeleteContactDialog"
-        />
-      </div>
-      <ConfirmContactDeleteDialog
-        ref="confirmDeleteContactDialogRef"
-        :selected-contact="selectedContact"
-        @go-to-contacts-list="emit('goToContactsList')"
-      />
-    </Policy>
   </div>
 </template>
 

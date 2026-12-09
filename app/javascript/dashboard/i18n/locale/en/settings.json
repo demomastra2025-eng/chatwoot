@@ -435,7 +435,10 @@
     },
     "MEDIA": {
       "IMAGE_UNAVAILABLE": "This image is no longer available.",
-      "LOADING_FAILED": "Loading failed"
+      "LOADING_FAILED": "Loading failed",
+      "OPEN_ON_INSTAGRAM": "Open on Instagram",
+      "INSTAGRAM_REELS": "Instagram Reels",
+      "INSTAGRAM_POST": "Instagram"
     }
   },
   "CONFIRM_EMAIL": "Verifying...",
@@ -469,12 +472,11 @@
     "DEFAULT_PIPELINE": "Main",
     "CRM_DEALS": "Deals",
     "CRM_TASKS": "Tasks",
-    "CRM_TASK_SETTINGS": "Task settings",
     "ACTIVE": "Active",
     "CONTACT_DUPLICATES": "Duplicates",
     "COMPANIES": "Organizations",
     "ALL_COMPANIES": "All organizations",
-    "SCHEDULING": "Scheduling",
+    "SCHEDULING": "Calendar",
     "SCHEDULING_CALENDAR": "Calendar",
     "SCHEDULING_RESOURCES": "Specialists",
     "SCHEDULING_SERVICES": "Services",
@@ -517,8 +519,8 @@
     "BILLING": "Plan and billing",
     "CUSTOM_VIEWS_FOLDER": "Folders",
     "CUSTOM_VIEWS_SEGMENTS": "Segments",
-    "ALL_CONTACTS": "All Contacts",
-    "TAGGED_WITH": "Tagged with",
+    "ALL_CONTACTS": "Contacts",
+    "TAGGED_WITH": "Contact tags",
     "NEW_LABEL": "New tag",
     "NEW_TEAM": "New team",
     "NEW_INBOX": "New inbox",
@@ -611,7 +613,8 @@
     "REPORTS_WHATSAPP": "WhatsApp",
     "OWNER_FINANCE": "Finance & Deadlines",
     "TELEPHONY": "Telephony",
-    "WHATSAPP_FLOWS": "WhatsApp Flows"
+    "WHATSAPP_FLOWS": "WhatsApp Flows",
+    "CLIENTS": "Lists"
   },
   "LEAD_FORMS": {
     "KICKER": "Lead intake",
@@ -785,7 +788,7 @@
       "SELECT_MODEL": "Select model",
       "MODEL_DIALOG_TITLE": "Select model for {feature}",
       "MODEL_DIALOG_DESCRIPTION": "Search and select a compatible model.",
-      "MODEL_SEARCH_PLACEHOLDER": "Search by model, provider, or capability",
+      "MODEL_SEARCH_PLACEHOLDER": "Search",
       "CREDITS_PER_MESSAGE": "{credits} credit/message",
       "COMING_SOON": "Coming soon",
       "NOT_AVAILABLE_FOR_FEATURE": "Not available for this feature",
@@ -1235,7 +1238,7 @@
       "NO_ATTRIBUTES": "No additional fields added yet",
       "ADD": {
         "TITLE": "Add fields",
-        "SEARCH_PLACEHOLDER": "Search fields"
+        "SEARCH_PLACEHOLDER": "Search"
       },
       "SAVE": {
         "SUCCESS": "Required attributes updated",
@@ -1482,7 +1485,7 @@
             "LABEL": "Exclude conversations with tags",
             "ADD_TAG": "add tag",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Search and select tags to add"
+              "SEARCH_PLACEHOLDER": "Search"
             },
             "EMPTY_STATE": "No tags added to this policy."
           },
@@ -1526,7 +1529,7 @@
           "DESCRIPTION": "Add inboxes for which this policy will be applicable.",
           "ADD_BUTTON": "Add inbox",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Search and select inboxes to add",
+            "SEARCH_PLACEHOLDER": "Search",
             "ADD_BUTTON": "Add"
           },
           "EMPTY_STATE": "No inboxes added to this policy, add an inbox to get started",
@@ -1639,7 +1642,7 @@
             "LABEL": "Exclude conversations tagged with specific tags",
             "ADD_TAG": "add tag",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Search and select tags to add"
+              "SEARCH_PLACEHOLDER": "Search"
             },
             "EMPTY_STATE": "No tags added to this policy."
           },
@@ -1653,7 +1656,7 @@
           "DESCRIPTION": "Add agents for which this policy will be applicable.",
           "ADD_BUTTON": "Add agent",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Search and select agents to add",
+            "SEARCH_PLACEHOLDER": "Search",
             "ADD_BUTTON": "Add"
           },
           "EMPTY_STATE": "No agents added",
@@ -1702,7 +1705,11 @@
       "NORMAL": "Normal",
       "WARNING": "Warning (>80%)",
       "CRITICAL": "Critical (>95%)",
-      "LAST_UPDATED": "Last updated"
+      "LAST_UPDATED": "Last updated",
+      "USED": "Used",
+      "LIMIT": "Plan Limit",
+      "IN_TRASH": "In Trash",
+      "FILES": "Files"
     },
     "TYPES": {
       "TITLE": "Breakdown by Data Type",

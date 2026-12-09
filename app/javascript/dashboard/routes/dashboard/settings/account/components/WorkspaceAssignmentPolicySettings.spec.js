@@ -56,6 +56,12 @@ const mountComponent = () =>
           template:
             '<button data-test="workspace-assignment-policy-save" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
         },
+        Switch: {
+          props: ['modelValue', 'disabled'],
+          emits: ['update:modelValue'],
+          template:
+            '<input type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+        },
       },
     },
   });

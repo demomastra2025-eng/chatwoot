@@ -83,7 +83,7 @@
         "DIAL_CODE_VALID_ERROR": "Please select a country code",
         "VALID_ERROR": "Please enter a valid phone number",
         "DROPDOWN_EMPTY": "No results found",
-        "DROPDOWN_SEARCH": "Search country"
+        "DROPDOWN_SEARCH": "Search"
       },
       "MESSAGE": {
         "LABEL": "Message",
@@ -104,7 +104,7 @@
     }
   },
   "EMOJI": {
-    "PLACEHOLDER": "Search emojis",
+    "PLACEHOLDER": "Search",
     "NOT_FOUND": "No emoji match your search",
     "ARIA_LABEL": "Emoji picker"
   },
@@ -157,5 +157,62 @@
     "OPEN_WINDOW": "Open chat in a new window",
     "CLOSE": "Close chat",
     "BACK": "Go back"
+  },
+  "BOOKING": {
+    "HOME": {
+      "TITLE": "Online booking",
+      "SUBTITLE": "Choose a specialist and available time slot without waiting",
+      "CTA": "Book now"
+    },
+    "LOADING_SCHEDULE": "Loading schedule...",
+    "UNAVAILABLE": "Online booking is temporarily unavailable. Message us in chat and we will help you find a time.",
+    "WRITE_TO_CHAT": "Open chat",
+    "TITLE": "Online booking",
+    "FREE_SLOTS_BADGE": "Available slots",
+    "FIELDS": {
+      "SERVICE": "Service",
+      "ALL_SERVICES": "All services / consultation",
+      "SPECIALIST": "Specialist",
+      "ANY_SPECIALIST": "Any available specialist",
+      "DATE": "Appointment date"
+    },
+    "DURATION_MIN": "min",
+    "AVAILABLE_TIME": "Available time ({date}):",
+    "LOADING_SLOTS": "Finding available slots...",
+    "NO_SLOTS": "No available slots on the selected date.",
+    "NEAREST_DATE_CTA": "Go to nearest date: {date}",
+    "CHANGE_SLOT": "Change",
+    "FORM": {
+      "VISIT_REASON": "Visit reason",
+      "NAME_CONFIRMATION_HINT": "Please enter your first and last name separately so we can save your profile accurately.",
+      "FIRST_NAME": "First name",
+      "FIRST_NAME_PLACEHOLDER": "Aigul",
+      "LAST_NAME": "Last name",
+      "LAST_NAME_PLACEHOLDER": "Kasymova",
+      "MIDDLE_NAME": "Middle name",
+      "MIDDLE_NAME_PLACEHOLDER": "Serikovna",
+      "PHONE": "Phone (WhatsApp)",
+      "PHONE_PLACEHOLDER": "+7 701 000 00 00",
+      "IIN": "IIN (12 digits)",
+      "IIN_PLACEHOLDER": "900101300047",
+      "BIRTH_DATE": "Date of birth",
+      "BIRTH_DATE_PLACEHOLDER": "DD.MM.YYYY",
+      "NOTES": "Notes",
+      "NOTES_PLACEHOLDER": "Additional information for the specialist or front desk",
+      "SUBMITTING": "Confirming booking...",
+      "CONFIRM_CTA": "Confirm booking"
+    },
+    "SUCCESS": {
+      "TITLE": "Booking confirmed!",
+      "PATIENT": "Patient: {name} ({phone})",
+      "WHATSAPP_CTA": "Get ticket & details in WhatsApp",
+      "OPEN_CHAT": "Go to chat"
+    },
+    "ERRORS": {
+      "LOAD_CONFIG": "Failed to load the schedule.",
+      "SELECT_SLOT": "Please select an available time slot.",
+      "CREATE_FAILED": "Failed to create booking. Please check your details.",
+      "SLOT_TAKEN": "That time slot was just taken. Please select another time."
+    }
   }
 }

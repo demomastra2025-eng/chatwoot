@@ -1,13 +1,11 @@
 import { frontendURL } from '../../../../helper/URLHelper';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { workspaceSettingsTabs } from '../workspaceSettingsTabs';
-import { SLA_SETTINGS_ROUTE_META } from '../sla/slaSettingsPolicy';
+import { platformSettingsGuard } from '../platformSettingsGuard';
 const Index = () => import('./Index.vue');
-const WorkingHours = () => import('./WorkingHours.vue');
-const SidebarVisibilitySettings = () =>
-  import('./SidebarVisibilitySettings.vue');
 const ConversationSettings = () => import('./ConversationSettings.vue');
-const Scheduling = () => import('./Scheduling.vue');
+const SchedulingSettingsPage = () =>
+  import('../../scheduling/pages/SchedulingSettingsPage.vue');
 const LeadForms = () => import('../leadForms/Index.vue');
 const SettingsTabsWrapper = () =>
   import('../components/SettingsTabsWrapper.vue');
@@ -39,14 +37,6 @@ export const additionalFieldsProps = route => {
   };
 };
 
-const schedulingSettingsTabs = [
-  {
-    labelKey: 'SIDEBAR.SCHEDULING',
-    routeName: 'scheduling_settings_index',
-    activeOn: ['scheduling_settings_index'],
-  },
-];
-
 const administratorMeta = {
   permissions: ['administrator'],
 };
@@ -71,13 +61,19 @@ export default {
         {
           path: 'working-hours',
           name: 'workspace_working_hours_settings_index',
-          component: WorkingHours,
+          redirect: to => ({
+            name: 'general_settings_index',
+            params: to.params,
+          }),
           meta: administratorMeta,
         },
         {
           path: 'navigation',
           name: 'workspace_sidebar_visibility_settings_index',
-          component: SidebarVisibilitySettings,
+          redirect: to => ({
+            name: 'general_settings_index',
+            params: to.params,
+          }),
           meta: administratorMeta,
         },
         {
@@ -102,7 +98,8 @@ export default {
           path: 'sla',
           name: 'workspace_sla_settings_index',
           component: SLASettings,
-          meta: SLA_SETTINGS_ROUTE_META,
+          beforeEnter: platformSettingsGuard,
+          meta: administratorMeta,
         },
         {
           path: 'additional-fields',
@@ -131,35 +128,26 @@ export default {
     },
     {
       path: frontendURL('accounts/:accountId/settings/scheduling'),
+      name: 'scheduling_settings_index',
+      component: SchedulingSettingsPage,
+      props: { initialTab: 'settings' },
       meta: {
         permissions: ['administrator'],
         featureFlag: FEATURE_FLAGS.SCHEDULING,
       },
-      component: SettingsTabsWrapper,
-      props: {
-        tabs: schedulingSettingsTabs,
-        showTabs: false,
+    },
+    {
+      path: frontendURL('accounts/:accountId/settings/scheduling/fields'),
+      name: 'scheduling_fields_settings_index',
+      redirect: to => ({
+        name: 'workspace_additional_fields_settings_index',
+        params: to.params,
+        query: { tab: 'appointment' },
+      }),
+      meta: {
+        permissions: ['administrator'],
+        featureFlag: FEATURE_FLAGS.SCHEDULING,
       },
-      children: [
-        {
-          path: '',
-          name: 'scheduling_settings_index',
-          component: Scheduling,
-          meta: {
-            permissions: ['administrator'],
-            featureFlag: FEATURE_FLAGS.SCHEDULING,
-          },
-        },
-        {
-          path: 'fields',
-          name: 'scheduling_fields_settings_index',
-          redirect: to => ({
-            name: 'workspace_additional_fields_settings_index',
-            params: to.params,
-            query: { tab: 'appointment' },
-          }),
-        },
-      ],
     },
   ],
 };

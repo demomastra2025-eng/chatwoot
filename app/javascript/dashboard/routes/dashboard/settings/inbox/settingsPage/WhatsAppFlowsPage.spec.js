@@ -49,7 +49,7 @@ const DialogStub = {
     return {};
   },
   template:
-    '<div data-test="remove-dialog"><span>{{ title }}</span><button data-test="confirm-remove" @click="$emit(\'confirm\')">{{ confirmButtonLabel }}</button></div>',
+    '<div data-test="dialog-stub"><span>{{ title }}</span><slot /><button v-if="confirmButtonLabel" data-test="confirm-remove" @click="$emit(\'confirm\')">{{ confirmButtonLabel }}</button></div>',
 };
 
 const buildInbox = (flowsOverrides = {}) => ({
@@ -87,8 +87,10 @@ const mountComponent = (inboxProp = buildInbox()) =>
         Button: ButtonStub,
         ComboBox: true,
         Dialog: DialogStub,
+        DsStatusDot: false,
+        DsTable: false,
         Input: InputStub,
-        SettingsFieldSection: true,
+        PaginationFooter: true,
         Switch: true,
       },
     },
@@ -129,7 +131,7 @@ describe('WhatsAppFlowsPage', () => {
     dispatch.mockResolvedValue({});
     const wrapper = mountComponent();
     const bookingCard = wrapper.find(
-      '[data-test="whatsapp-flows-booking-card"]'
+      '[data-test="whatsapp-flows-booking-form"]'
     );
     const inputs = bookingCard.findAll('input');
 
@@ -163,7 +165,7 @@ describe('WhatsAppFlowsPage', () => {
     dispatch.mockResolvedValue({});
     const wrapper = mountComponent();
 
-    expect(wrapper.findAll('[data-test="whatsapp-flow-card"]')).toHaveLength(2);
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2);
     expect(wrapper.find('[data-test="flow-booking-badge"]').exists()).toBe(
       true
     );
@@ -179,17 +181,15 @@ describe('WhatsAppFlowsPage', () => {
       .find('[data-test="whatsapp-flows-toolbar"]')
       .find('input');
     await searchInput.setValue('опроса');
-    expect(wrapper.findAll('[data-test="whatsapp-flow-card"]')).toHaveLength(1);
-    expect(wrapper.find('[data-test="whatsapp-flow-card"]').text()).toContain(
-      'Черновик опроса'
-    );
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1);
+    expect(wrapper.find('tbody tr').text()).toContain('Черновик опроса');
   });
 
   it('publishes a DRAFT Flow and deletes or deprecates Flows via confirmation dialog', async () => {
     dispatch.mockResolvedValue({});
     const wrapper = mountComponent();
 
-    const cards = wrapper.findAll('[data-test="whatsapp-flow-card"]');
+    const cards = wrapper.findAll('tbody tr');
     const publishedCard = cards[0];
     const draftCard = cards[1];
 
@@ -208,7 +208,7 @@ describe('WhatsAppFlowsPage', () => {
     await publishedCard
       .find('[data-test="remove-flow-button"]')
       .trigger('click');
-    expect(wrapper.find('[data-test="remove-dialog"]').text()).toContain(
+    expect(wrapper.text()).toContain(
       'INBOX_MGMT.WHATSAPP_FLOWS.DEPRECATE_TITLE'
     );
     await wrapper.find('[data-test="confirm-remove"]').trigger('click');
@@ -258,6 +258,31 @@ describe('WhatsAppFlowsPage', () => {
     expect(dispatch).toHaveBeenCalledWith(
       'inboxes/setupWhatsAppFlowsEncryption',
       { inboxId: 12, rotateKeys: true }
+    );
+  });
+
+  it('sends show_services: true only when the optional service switch is enabled', async () => {
+    dispatch.mockResolvedValue({});
+    const wrapper = mountComponent();
+    const showServicesSwitch = wrapper.findComponent(
+      '[data-test="booking-show-services-switch"]'
+    );
+    expect(showServicesSwitch.exists()).toBe(true);
+    await showServicesSwitch.vm.$emit('update:modelValue', true);
+
+    await wrapper
+      .find('[data-test="provision-booking-flow-button"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(dispatch).toHaveBeenCalledWith(
+      'inboxes/provisionWhatsAppBookingFlow',
+      expect.objectContaining({
+        inboxId: 12,
+        whatsappFlow: expect.objectContaining({
+          show_services: true,
+        }),
+      })
     );
   });
 });

@@ -1,9 +1,9 @@
 {
   "CANNED_MGMT": {
-    "HEADER": "Canned Responses",
+    "HEADER": "Жылдам жауаптар",
     "LEARN_MORE": "Learn more about canned responses",
     "DESCRIPTION": "Canned Responses are pre-written reply templates that help you quickly respond to a conversation. Employees can type the '/' character followed by the shortcode to insert a canned response during a conversation. ",
-    "HEADER_BTN_TXT": "Add canned response",
+    "HEADER_BTN_TXT": "Шаблон қосу",
     "LOADING": "Fetching canned responses...",
     "SEARCH_404": "There are no items matching this query.",
     "LIST": {
@@ -72,6 +72,8 @@
         "YES": "Yes, delete ",
         "NO": "No, keep "
       }
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу",
+    "NO_RESULTS": "Сұрауыңызға сәйкес шаблондар табылмады"
   }
 }

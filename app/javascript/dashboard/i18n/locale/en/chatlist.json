@@ -14,7 +14,7 @@
     "MENTION_HEADING": "Mentions",
     "UNATTENDED_HEADING": "Unattended",
     "SEARCH": {
-      "INPUT": "Search for People, Chats, Saved Replies .."
+      "INPUT": "Search"
     },
     "FILTER_ALL": "All",
     "ASSIGNEE_TYPE_TABS": {
@@ -44,11 +44,12 @@
     "LOCAL_SEARCH": {
       "TITLE": "Quick search",
       "TOOLTIP_LABEL": "Search conversations",
-      "PLACEHOLDER": "Name, phone in any format or message text",
+      "PLACEHOLDER": "Search",
       "EMPTY": "No conversations match this search.",
       "PARTIAL": "Searching the message text took too long, only part of the results is shown. Make the search more precise.",
       "CLEAR_BUTTON_LABEL": "Clear local search",
-      "RESULT_COUNT": "Found {count}"
+      "RESULT_COUNT": "Found {count}",
+      "INLINE_PLACEHOLDER": "Search"
     },
     "CHAT_SORT": {
       "STATUS": "Status",
@@ -161,6 +162,56 @@
     "SHOW_QUOTED_TEXT": "Show Quoted Text",
     "MESSAGE_READ": "Read",
     "SENDING": "Sending",
+    "SEGMENT_TABS": {
+      "ARIA_LABEL": "Switch conversation stream",
+      "CHATS": "Chats",
+      "COMMENTS": "Comments",
+      "CALLS": "Calls",
+      "CALLS_SUBFILTER_ARIA_LABEL": "Filter calls",
+      "CALLS_ALL": "All",
+      "CALLS_MISSED": "Missed"
+    },
+    "WORKING_TABS": {
+      "ARIA_LABEL": "Filter conversations queue",
+      "ALL": "All",
+      "AWAITING_REPLY": "Awaiting reply",
+      "MINE": "Mine"
+    },
+    "FILTER_MENU": {
+      "BUTTON_LABEL": "Filters and sorting",
+      "STATUS_LABEL": "Status",
+      "ASSIGNEE_LABEL": "Assignee",
+      "SORT_LABEL": "Sort by",
+      "ADVANCED_FILTERS": "Advanced filters",
+      "SAVE_VIEW": "Save view",
+      "CLEAR_ALL": "Reset filters",
+      "EDIT_FOLDER": "Edit folder",
+      "DELETE_FOLDER": "Delete folder"
+    },
+    "HEADER_ACTIONS": {
+      "AWAITING_REPLY_TOOLTIP": "Awaiting reply",
+      "CALLS_TOOLTIP": "Calls journal"
+    },
+    "CALL_JOURNAL": {
+      "TITLE": "Calls",
+      "EMPTY": "No calls yet.",
+      "EMPTY_MISSED": "No missed calls.",
+      "EMPTY_SEARCH": "No calls match this search.",
+      "INBOUND": "Incoming",
+      "OUTBOUND": "Outgoing",
+      "MISSED": "Missed",
+      "NO_ANSWER": "No answer",
+      "CANCELLED": "Cancelled",
+      "FAILED": "Failed",
+      "BUSY": "Busy",
+      "REJECTED": "Rejected",
+      "IN_PROGRESS": "In progress",
+      "RINGING": "Ringing",
+      "UNKNOWN_CALLER": "Unknown caller",
+      "LOAD_ERROR": "Failed to load calls",
+      "RETRY": "Retry",
+      "SEARCH_PLACEHOLDER": "Search"
+    },
     "REACTION": {
       "OUTGOING_TEXT": "You reacted {emoji} to \"{target}\"",
       "INCOMING_TEXT": "Reacted {emoji} to \"{target}\"",

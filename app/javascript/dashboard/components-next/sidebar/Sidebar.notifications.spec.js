@@ -1,7 +1,14 @@
 import { flushPromises, shallowMount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  NavigationFailureType,
+} from 'vue-router';
 
+import dashboardRoutes from 'dashboard/routes/dashboard/dashboard.routes';
 import { usePhoneWidgetStore } from 'dashboard/stores/phoneWidget';
 import enInbox from 'dashboard/i18n/locale/en/inbox.json';
 import ruInbox from 'dashboard/i18n/locale/ru/inbox.json';
@@ -32,14 +39,16 @@ const { mocks } = await vi.hoisted(async () => {
   };
 });
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async importOriginal => ({
+  ...(await importOriginal()),
   useRoute: () => mocks.route,
   useRouter: () => mocks.router,
 }));
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: key => key }),
 }));
-vi.mock('vuex', () => ({
+vi.mock('vuex', async importOriginal => ({
+  ...(await importOriginal()),
   useStore: () => ({ dispatch: mocks.dispatch, getters: {} }),
 }));
 vi.mock('dashboard/composables/store', async () => {
@@ -100,8 +109,9 @@ const setWindowWidth = width => {
   window.dispatchEvent(new Event('resize'));
 };
 
-const mountSidebar = () =>
+const mountSidebar = (props = {}) =>
   shallowMount(Sidebar, {
+    props,
     global: {
       stubs: {
         SidebarPhoneToggle: {
@@ -174,6 +184,14 @@ describe('Sidebar notifications and phone placement', () => {
     mocks.uiSettings.value = {};
   });
 
+  const stubRouter = mocks.router;
+  const originalWidth = window.innerWidth;
+
+  afterEach(() => {
+    mocks.router = stubRouter;
+    setWindowWidth(originalWidth);
+  });
+
   it('puts the phone button directly above the profile in the desktop rail footer', async () => {
     setWindowWidth(1280);
     const wrapper = mountSidebar();
@@ -227,24 +245,66 @@ describe('Sidebar notifications and phone placement', () => {
     setWindowWidth(1280);
   });
 
-  it('navigates to inbox_view and closes mobile sidebar when notifications are clicked on mobile', async () => {
-    setWindowWidth(600);
-    mocks.router.push.mockClear();
-    const wrapper = mountSidebar();
-    await flushPromises();
+  it.each([
+    ['successful', undefined, 1],
+    ['duplicated', NavigationFailureType.duplicated, 1],
+    ['aborted', NavigationFailureType.aborted, 0],
+  ])(
+    'handles %s mobile notification navigation',
+    async (_, failureType, closeCount) => {
+      setWindowWidth(390);
+      const page = { render: () => null };
+      const settingsPath = '/app/accounts/1/settings/crm';
+      const inboxPath = '/app/accounts/1/inbox-view';
+      const stubPage = ({ components, children, beforeEnter, ...record }) => ({
+        ...record,
+        component: record.redirect ? undefined : page,
+        children: children?.map(stubPage),
+      });
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: dashboardRoutes.routes.map(stubPage),
+      });
+      await router.push(
+        failureType === NavigationFailureType.duplicated
+          ? inboxPath
+          : settingsPath
+      );
+      if (failureType === NavigationFailureType.aborted) {
+        router.beforeEach(() => false);
+      }
+      const afterNavigation = vi.fn();
+      router.afterEach(afterNavigation);
+      mocks.router = router;
+      const wrapper = mountSidebar({ isMobileSidebarOpen: true });
 
-    wrapper
-      .findComponent({ name: 'SidebarNotificationBell' })
-      .vm.$emit('openNotificationPanel');
+      try {
+        wrapper
+          .getComponent({ name: 'SidebarNotificationBell' })
+          .vm.$emit('openNotificationPanel');
+        await flushPromises();
 
-    expect(mocks.router.push).toHaveBeenCalledWith({
-      name: 'inbox_view',
-      params: { accountId: 1 },
-      query: {},
-    });
-    expect(wrapper.emitted('closeMobileSidebar')).toHaveLength(1);
-    setWindowWidth(1280);
-  });
+        expect(afterNavigation).toHaveBeenCalledTimes(1);
+        const [[to, , failure]] = afterNavigation.mock.calls;
+        expect(to.name).toBe('inbox_view');
+        if (failureType) {
+          expect(isNavigationFailure(failure, failureType)).toBe(true);
+        } else {
+          expect(failure).toBeUndefined();
+        }
+        expect(router.currentRoute.value.fullPath).toBe(
+          failureType === NavigationFailureType.aborted
+            ? settingsPath
+            : inboxPath
+        );
+        expect(wrapper.emitted('closeMobileSidebar') ?? []).toHaveLength(
+          closeCount
+        );
+      } finally {
+        wrapper.unmount();
+      }
+    }
+  );
 
   it.each([
     [

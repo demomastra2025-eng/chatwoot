@@ -152,14 +152,14 @@ describe('SidebarPhoneToggle', () => {
 
     expect(button.attributes('aria-expanded')).toBe('true');
     expect(button.classes()).toEqual(
-      expect.arrayContaining(['bg-n-teal-9/10', 'text-n-teal-11'])
+      expect.arrayContaining(['bg-n-teal-9/20', 'text-n-teal-9'])
     );
 
     await button.trigger('click');
 
     expect(button.attributes('aria-expanded')).toBe('false');
-    expect(button.classes()).not.toContain('bg-n-teal-9/10');
-    expect(button.classes()).toContain('text-n-slate-11');
+    expect(button.classes()).not.toContain('bg-n-teal-9/20');
+    expect(button.classes()).toContain('text-n-rail-muted');
   });
 
   it('shows the action label in the expanded mobile sidebar', () => {

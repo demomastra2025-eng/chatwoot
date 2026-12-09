@@ -7,7 +7,7 @@
     "HEADER_BTN_TXT": "Добавить новый макрос",
     "HEADER_BTN_TXT_SAVE": "Сохранить макрос",
     "LOADING": "Получение макроса",
-    "SEARCH_PLACEHOLDER": "Search macros...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "NO_RESULTS": "No macros found matching your search",
     "ERROR": "Что-то пошло не так. Попробуйте еще раз",
     "ORDER_INFO": "Макросы будут выполняться в том порядке, в котором вы добавите ваши действия. Вы можете изменить их порядок, перетаскивая их ручкой рядом с каждым узлом.",

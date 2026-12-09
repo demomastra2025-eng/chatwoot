@@ -98,7 +98,7 @@ watch(() => props.resourceId, loadStats);
           >
             {{ stat.serviceName }}
           </span>
-          <span class="text-xs text-n-slate-11">
+          <span class="text-xs tabular-nums text-n-slate-11">
             {{
               t('SCHEDULING.RESOURCES.SERVICE_STATS_NUMBERS', {
                 count: stat.receptionsCount,

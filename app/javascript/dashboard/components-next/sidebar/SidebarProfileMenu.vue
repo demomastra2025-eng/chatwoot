@@ -122,10 +122,14 @@ const allowedMenuItems = computed(() => {
   >
     <template #trigger="{ toggle, isOpen }">
       <button
-        class="flex gap-2 items-center p-1 text-left rounded-lg cursor-pointer hover:bg-n-alpha-1"
+        class="flex gap-2 items-center p-1 text-left rounded-lg cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
         :class="[
-          { 'bg-n-alpha-1': isOpen },
-          isCollapsed ? 'justify-center' : 'w-full',
+          isCollapsed
+            ? [
+                'justify-center hover:bg-n-rail-hover',
+                { 'bg-n-rail-hover': isOpen },
+              ]
+            : ['w-full hover:bg-n-alpha-1', { 'bg-n-alpha-1': isOpen }],
         ]"
         :title="isCollapsed ? currentUser.available_name : undefined"
         @click="toggle"

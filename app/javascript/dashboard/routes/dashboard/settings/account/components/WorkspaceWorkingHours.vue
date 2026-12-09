@@ -10,7 +10,6 @@ import SettingsFieldSection from 'dashboard/components-next/Settings/SettingsFie
 import ComboBox from 'dashboard/components-next/combobox/ComboBox.vue';
 import NextButton from 'dashboard/components-next/button/Button.vue';
 import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
-import ruGeneralSettings from 'dashboard/i18n/locale/ru/generalSettings.json';
 import BusinessDay from '../../inbox/components/BusinessDay.vue';
 import {
   timeSlotParse,
@@ -19,7 +18,6 @@ import {
 } from '../../inbox/helpers/businessHour';
 
 const WORKSPACE_DEFAULT_TIMEZONE = 'Asia/Almaty';
-const WORKING_HOURS_MESSAGES = ruGeneralSettings.GENERAL_SETTINGS.WORKING_HOURS;
 const defaultWorkspaceSchedule = () =>
   Array.from({ length: 7 }, (_, day) => ({
     day,
@@ -48,6 +46,10 @@ export default {
       type: Boolean,
       default: false,
     },
+    embedded: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     return {
@@ -71,7 +73,7 @@ export default {
       return timeZoneOptions();
     },
     workingHoursMessages() {
-      return WORKING_HOURS_MESSAGES;
+      return this.$tm('GENERAL_SETTINGS.WORKING_HOURS');
     },
     hasError() {
       return (
@@ -205,13 +207,22 @@ export default {
 </script>
 
 <template>
-  <div class="flex flex-col w-full">
+  <div class="flex flex-col w-full min-w-0" data-test="workspace-working-hours">
+    <div v-if="embedded" class="space-y-1 pb-4 border-b border-n-weak">
+      <h3 class="m-0 text-heading-2 text-n-slate-12">
+        {{ workingHoursMessages.TITLE }}
+      </h3>
+      <p class="m-0 text-body-main text-n-slate-11">
+        {{ workingHoursMessages.DESCRIPTION }}
+      </p>
+    </div>
     <BaseSettingsHeader
+      v-else
       :title="workingHoursMessages.TITLE"
       :description="workingHoursMessages.DESCRIPTION"
     />
 
-    <div class="flex flex-col w-full mt-4">
+    <div class="flex flex-col w-full" :class="embedded ? 'mt-4' : 'mt-4'">
       <SectionLayout
         :title="$t('INBOX_MGMT.BUSINESS_HOURS.WEEKLY_TITLE')"
         :description="
@@ -233,24 +244,29 @@ export default {
           </SettingsFieldSection>
 
           <div
-            class="overflow-x-auto rounded-xl border border-n-weak bg-n-solid-2 px-4 py-2"
+            class="overflow-x-auto"
+            :class="
+              embedded
+                ? 'border-y border-n-weak -mx-2 px-2'
+                : 'rounded-xl border border-n-weak bg-n-solid-2 px-4 py-2'
+            "
           >
             <table class="w-full divide-y divide-n-weak">
-              <thead>
-                <tr>
-                  <th />
+              <thead class="bg-n-surface-1 border-b border-n-weak">
+                <tr class="h-9">
+                  <th class="h-9" />
                   <th
-                    class="py-3 pr-3 text-start text-heading-3 text-n-slate-12"
+                    class="h-9 py-2 pr-3 text-start text-xs font-medium text-n-slate-11"
                   >
                     {{ $t('INBOX_MGMT.BUSINESS_HOURS.DAY.DAY') }}
                   </th>
                   <th
-                    class="py-3 pr-3 text-start text-heading-3 text-n-slate-12"
+                    class="h-9 py-2 pr-3 text-start text-xs font-medium text-n-slate-11"
                   >
                     {{ $t('INBOX_MGMT.BUSINESS_HOURS.DAY.AVAILABILITY') }}
                   </th>
                   <th
-                    class="py-3 pr-3 text-start text-heading-3 text-n-slate-12"
+                    class="h-9 py-2 pr-3 text-start text-xs font-medium text-n-slate-11"
                   >
                     {{ $t('INBOX_MGMT.BUSINESS_HOURS.DAY.HOURS') }}
                   </th>

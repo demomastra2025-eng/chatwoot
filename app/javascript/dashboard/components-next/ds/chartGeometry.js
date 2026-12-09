@@ -8,35 +8,47 @@ export const AXIS_BAND = 22;
 export const MAX_BAR_WIDTH = 14;
 export const RAMP_STEPS = 5;
 
-// Round an axis maximum up to a clean number whose half is clean too (the
-// grid is drawn at 0, half and max), keeping the headroom small.
-export const niceMax = value => {
-  if (!value || value <= 0) return 1;
+const NICE_CANDIDATES = [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20];
+
+// Round an axis maximum up to a clean integer divisible by `intervals` (default
+// 2 intervals = 3 grid lines at 0, max/2, max), so integer-count charts never
+// produce fractional midpoints or duplicate rounded labels like "0 / 1 / 1".
+export const niceMax = (value, intervals = 2) => {
+  const minDomain = Math.max(1, Math.ceil(intervals));
+  if (!value || !Number.isFinite(value) || value <= 0) return minDomain;
   const power = 10 ** Math.floor(Math.log10(value));
-  const scaled = value / power;
-  const step = [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find(
-    candidate => scaled <= candidate
+  const matched = NICE_CANDIDATES.map(candidate => candidate * power).find(
+    domain =>
+      domain >= value &&
+      domain >= minDomain &&
+      Number.isInteger(domain) &&
+      domain % minDomain === 0
   );
-  return step * power;
+  if (matched !== undefined) return matched;
+  return Math.ceil(value / minDomain) * minDomain;
 };
 
-export const xPosition = (index, count) => {
-  const inner = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
+export const yAxisTicks = maxValue => {
+  const domain = niceMax(maxValue, 2);
+  return [0, domain / 2, domain];
+};
+
+export const xPosition = (index, count, width = CHART_WIDTH) => {
+  const inner = Math.max(1, width - PAD_LEFT - PAD_RIGHT);
   if (count <= 1) return PAD_LEFT + inner / 2;
   return PAD_LEFT + (inner * index) / (count - 1);
 };
 
-// The hover overlay covers only the plot area (PAD_LEFT .. CHART_WIDTH -
-// PAD_RIGHT), so a pointer inside its box maps onto that range, not onto the
-// whole viewBox.
-export const pointerToX = (clientX, box) => {
-  const inner = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
+// The hover overlay covers only the plot area (PAD_LEFT .. width - PAD_RIGHT),
+// so a pointer inside its box maps onto that range, not onto the whole viewBox.
+export const pointerToX = (clientX, box, width = CHART_WIDTH) => {
+  const inner = Math.max(1, width - PAD_LEFT - PAD_RIGHT);
   return PAD_LEFT + ((clientX - box.left) / box.width) * inner;
 };
 
-export const nearestIndex = (x, count) => {
+export const nearestIndex = (x, count, width = CHART_WIDTH) => {
   if (count <= 1) return 0;
-  const inner = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
+  const inner = Math.max(1, width - PAD_LEFT - PAD_RIGHT);
   const index = Math.round(((x - PAD_LEFT) / inner) * (count - 1));
   return Math.min(count - 1, Math.max(0, index));
 };
@@ -46,11 +58,15 @@ export const linePath = (values, toX, toY) => {
   let pen = 'M';
   return values
     .map((value, index) => {
-      if (value === null || value === undefined) {
+      const numeric =
+        value === null || value === undefined || value === ''
+          ? NaN
+          : Number(value);
+      if (!Number.isFinite(numeric)) {
         pen = 'M';
         return '';
       }
-      const segment = `${pen}${toX(index).toFixed(1)} ${toY(value).toFixed(1)}`;
+      const segment = `${pen}${toX(index).toFixed(1)} ${toY(numeric).toFixed(1)}`;
       pen = 'L';
       return segment;
     })
@@ -75,7 +91,8 @@ export const columnPath = (x, y, width, height) => {
   ].join(' ');
 };
 
-// Which x labels to print so they never collide: about six, always the last.
+// Which x labels to print so they never collide: about six on desktop, fewer on
+// narrow viewports, and always the last.
 export const visibleTickIndexes = (count, maxTicks = 6) => {
   if (!count) return [];
   const step = Math.max(1, Math.ceil(count / maxTicks));

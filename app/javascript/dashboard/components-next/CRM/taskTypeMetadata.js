@@ -1,5 +1,40 @@
-import { normalizeCrmTaskTypeIcon } from './taskTypeIcons';
 import { taskTypeLabel } from './taskCatalogLabels';
+import { normalizeCrmTaskTypeIcon } from './taskTypeIcons';
+
+export const DEFAULT_CRM_TASK_TYPE_COLOR = '#0D9488';
+
+export const CRM_TASK_TYPE_COLORS = [
+  '#0D9488',
+  '#D97706',
+  '#6366F1',
+  '#2563EB',
+  '#E11D48',
+  '#16A34A',
+  '#9333EA',
+  '#EA580C',
+  '#0284C7',
+  '#64748B',
+];
+
+export const CRM_TASK_TYPE_DEFAULT_COLORS = {
+  task: '#0D9488',
+  call: '#D97706',
+  meeting: '#6366F1',
+  message: '#2563EB',
+  touch: '#E11D48',
+};
+
+const HEX_COLOR_PATTERN = /^#[0-9A-F]{6}$/i;
+
+export const normalizeCrmTaskTypeColor = (color, code = 'task') => {
+  const candidate = String(color || '').trim();
+  if (HEX_COLOR_PATTERN.test(candidate)) return candidate.toUpperCase();
+
+  return (
+    CRM_TASK_TYPE_DEFAULT_COLORS[String(code || '').toLowerCase()] ||
+    DEFAULT_CRM_TASK_TYPE_COLOR
+  );
+};
 
 const legacyIcons = {
   call: 'i-lucide-phone',
@@ -50,6 +85,7 @@ export const buildTaskTypeResolver = (taskTypes, t) => {
     Object.entries(legacyIcons).map(([code, icon]) => [
       code,
       {
+        color: normalizeCrmTaskTypeColor(null, code),
         colorClass: taskTypeColors[code],
         icon,
         label: t(legacyTranslationKeys[code]),
@@ -57,6 +93,7 @@ export const buildTaskTypeResolver = (taskTypes, t) => {
     ])
   );
   const metadata = type => ({
+    color: normalizeCrmTaskTypeColor(type.color, type.code),
     colorClass: taskTypeColorClass(type),
     icon: normalizeCrmTaskTypeIcon(type.icon || legacy.get(type.code)?.icon),
     label:
@@ -79,6 +116,7 @@ export const buildTaskTypeResolver = (taskTypes, t) => {
       byCode.get(code) ||
       (task.taskType?.name ? metadata(task.taskType) : null) ||
       legacy.get(code) || {
+        color: DEFAULT_CRM_TASK_TYPE_COLOR,
         colorClass: 'text-n-slate-11',
         icon: legacyIcons.task,
         label: code,

@@ -13,6 +13,7 @@ import {
   buildTagMenuItems,
   canAddTag,
   findMatchingMenuItem,
+  normalizePhoneNumber,
 } from './helper/tagInputHelper';
 
 const props = defineProps({
@@ -137,11 +138,16 @@ const addTag = async () => {
 
   if (!isValidatedType && !props.allowCreate && props.showDropdown) return;
 
+  const tagValue =
+    props.type === INPUT_TYPES.TEL
+      ? normalizePhoneNumber(trimmedTag)
+      : trimmedTag;
+
   if (isValidatedType || props.allowCreate) {
     if (!(await v$.value.$validate())) return;
-    emitDataOnAdd(trimmedTag);
+    emitDataOnAdd(tagValue);
   }
-  updateValueAndFocus(trimmedTag);
+  updateValueAndFocus(tagValue);
 };
 
 const removeTag = index => {

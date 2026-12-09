@@ -130,7 +130,7 @@ describe('NotificationPanel', () => {
     );
     expect(panel.classes()).toContain('w-[26rem]');
     expect(panel.classes()).toContain('max-h-[38rem]');
-    expect(panel.classes()).toContain('rounded-2xl');
+    expect(panel.classes()).toContain('rounded-xl');
     expect(panel.classes()).toContain('bottom-1.5');
     expect(wrapper.text()).toContain('Notification title');
     expect(wrapper.text()).toContain('Notification body');

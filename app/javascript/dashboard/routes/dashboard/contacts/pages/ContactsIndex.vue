@@ -11,13 +11,17 @@ import { labelDisplayTitle } from 'dashboard/helper/labels';
 
 import ContactsListLayout from 'dashboard/components-next/Contacts/ContactsListLayout.vue';
 import ContactEmptyState from 'dashboard/components-next/Contacts/EmptyState/ContactEmptyState.vue';
+import ContactPreviewDrawer from 'dashboard/components-next/Contacts/ContactPreviewDrawer.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 import ContactsList from 'dashboard/components-next/Contacts/Pages/ContactsList.vue';
 import ContactsBulkActionBar from '../components/ContactsBulkActionBar.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
 import BulkActionsAPI from 'dashboard/api/bulkActions';
+import {
+  normalizeContactSortField,
+  parseContactSortSettings,
+} from 'dashboard/components-next/Contacts/contactSort';
 
-const DEFAULT_SORT_FIELD = 'last_activity_at';
 const DEBOUNCE_DELAY = 300;
 
 const store = useStore();
@@ -45,15 +49,10 @@ const contactUiActionQueriesReady = ref(false);
 const searchPageNumber = ref(1);
 const contactsListLayoutRef = ref(null);
 const isLoadingMore = ref(false);
+const activeContactId = ref(null);
+const drawerReturnFocusElement = ref(null);
 
-const parseSortSettings = (sortString = '') => {
-  const hasDescending = sortString.startsWith('-');
-  const sortField = hasDescending ? sortString.slice(1) : sortString;
-  return {
-    sort: sortField || DEFAULT_SORT_FIELD,
-    order: hasDescending ? '-' : '',
-  };
-};
+const parseSortSettings = sortString => parseContactSortSettings(sortString);
 
 const { contacts_sort_by: contactSortBy = '' } = uiSettings.value ?? {};
 const { sort: initialSort, order: initialOrder } =
@@ -74,7 +73,7 @@ const activeSegmentId = computed(() => route.params.segmentId);
 const isFetchingList = computed(
   () => uiFlags.value.isFetching || customViewsUiFlags.value.isFetching
 );
-const currentPage = computed(() => Number(meta.value?.currentPage));
+const currentPage = computed(() => Number(meta.value?.currentPage) || 1);
 const totalItems = computed(() => meta.value?.count);
 const hasMore = computed(() => meta.value?.hasMore ?? false);
 const isSearchView = computed(() => !!searchQuery.value);
@@ -129,6 +128,21 @@ const filteredContacts = computed(() => {
       contact.additionalAttributes?.companyName === companyFilterValue.value
   );
 });
+const activeContact = computed(() => {
+  if (!activeContactId.value) return null;
+  return (
+    filteredContacts.value.find(
+      contact => Number(contact.id) === Number(activeContactId.value)
+    ) || null
+  );
+});
+const headerTotalItems = computed(() => {
+  if (companyFilterValue.value) return filteredContacts.value.length;
+  if (isSearchView.value) {
+    return hasMore.value ? null : filteredContacts.value.length;
+  }
+  return totalItems.value;
+});
 const isContactIndexView = computed(
   () => route.name === 'contacts_dashboard_index' && pageNumber.value === 1
 );
@@ -177,6 +191,42 @@ const visibleContactIds = computed(() =>
 
 const clearSelection = () => {
   selectedContactIds.value = [];
+};
+
+const closeContactDrawer = () => {
+  activeContactId.value = null;
+};
+
+const handleSelectContact = contact => {
+  if (!contact?.id) return;
+  const rowTrigger = document.querySelector(
+    `[data-contact-row-trigger="${contact.id}"]`
+  );
+  const activeElement = document.activeElement;
+  const fallbackTrigger =
+    activeElement instanceof HTMLElement &&
+    activeElement !== document.body &&
+    activeElement !== document.documentElement &&
+    !activeElement.closest('[data-test-id="ds-preview-drawer"]')
+      ? activeElement
+      : null;
+  drawerReturnFocusElement.value =
+    rowTrigger instanceof HTMLElement ? rowTrigger : fallbackTrigger;
+  activeContactId.value = contact.id;
+};
+
+const openContactProfile = async id => {
+  const routeTypes = {
+    contacts_dashboard_segments_index: ['contacts_edit_segment', 'segmentId'],
+    contacts_dashboard_labels_index: ['contacts_edit_label', 'label'],
+  };
+  const [name, paramKey] = routeTypes[route.name] || ['contacts_edit'];
+  const params = {
+    contactId: id,
+    ...(paramKey && { [paramKey]: route.params[paramKey] }),
+  };
+
+  await router.push({ name, params, query: route.query });
 };
 
 const openBulkDeleteDialog = () => {
@@ -291,6 +341,7 @@ const searchContacts = debounce(
 
     if (!append) {
       searchPageNumber.value = 1;
+      closeContactDrawer();
 
       if (shouldClearSelection) {
         clearSelection();
@@ -375,11 +426,14 @@ const fetchContactsBasedOnContext = async (page, options = {}) => {
 const updateCompanyFilter = value => {
   companyFilterValue.value = value || '';
   clearSelection();
+  closeContactDrawer();
   updatePageParam(1, searchValue.value, companyFilterValue.value);
 };
 
-const onPageChange = page =>
-  fetchContactsBasedOnContext(page, { clearSelection: false });
+const onPageChange = page => {
+  closeContactDrawer();
+  return fetchContactsBasedOnContext(page, { clearSelection: false });
+};
 
 const assignLabels = async labelTitles => {
   if (!labelTitles.length || !selectedContactIds.value.length) {
@@ -415,6 +469,9 @@ const deleteContacts = async () => {
       ids: selectedContactIds.value,
       action_name: 'delete',
     });
+    if (selectedContactIds.value.includes(activeContactId.value)) {
+      closeContactDrawer();
+    }
     useAlert(t('CONTACTS_BULK_ACTIONS.DELETE_SUCCESS'));
     clearSelection();
     await fetchContactsBasedOnContext(pageNumber.value);
@@ -427,7 +484,11 @@ const deleteContacts = async () => {
 };
 
 const handleSort = async ({ sort, order }) => {
-  Object.assign(sortState, { activeSort: sort, activeOrdering: order });
+  Object.assign(sortState, {
+    activeSort: normalizeContactSortField(sort),
+    activeOrdering: order,
+  });
+  closeContactDrawer();
 
   await updateUISettings({
     contacts_sort_by: buildSortAttr(),
@@ -520,6 +581,7 @@ watch(
 watch(
   [activeLabel, activeSegment, isActiveView],
   () => {
+    closeContactDrawer();
     fetchContactsBasedOnContext(pageNumber.value);
   },
   { deep: true }
@@ -543,6 +605,16 @@ watch(searchQuery, value => {
 
 watch(companyQuery, value => {
   companyFilterValue.value = value || '';
+  closeContactDrawer();
+});
+
+watch(filteredContacts, list => {
+  if (
+    activeContactId.value &&
+    !list.some(contact => Number(contact.id) === Number(activeContactId.value))
+  ) {
+    closeContactDrawer();
+  }
 });
 
 onMounted(async () => {
@@ -591,7 +663,7 @@ watch(
 
 <template>
   <div
-    class="flex flex-col justify-between flex-1 h-full m-0 overflow-auto bg-n-surface-1"
+    class="m-0 flex h-full flex-1 flex-col justify-between overflow-hidden bg-n-surface-1"
   >
     <ContactsListLayout
       ref="contactsListLayoutRef"
@@ -600,7 +672,7 @@ watch(
       :company-filter-options="companyFilterOptions"
       :header-title="headerTitle"
       :current-page="currentPage"
-      :total-items="companyFilterValue ? filteredContacts.length : totalItems"
+      :total-items="headerTotalItems"
       :show-pagination-footer="
         !isFetchingList && hasContacts && !isSearchView && !companyFilterValue
       "
@@ -623,14 +695,7 @@ watch(
       @clear-filters="fetchContacts"
       @load-more="loadMoreSearchResults"
     >
-      <div
-        v-if="isFetchingList && !hasContacts"
-        class="flex items-center justify-center py-10 text-n-slate-11"
-      >
-        <Spinner />
-      </div>
-
-      <template v-else>
+      <template #toolbar>
         <ContactsBulkActionBar
           v-if="hasSelection"
           :visible-contact-ids="visibleContactIds"
@@ -641,6 +706,16 @@ watch(
           @assign-labels="assignLabels"
           @delete-selected="openBulkDeleteDialog"
         />
+      </template>
+
+      <div
+        v-if="isFetchingList && !hasContacts"
+        class="flex items-center justify-center py-12 text-n-slate-11"
+      >
+        <Spinner />
+      </div>
+
+      <template v-else>
         <ContactEmptyState
           v-if="showEmptyStateLayout"
           class="pt-14"
@@ -652,18 +727,26 @@ watch(
 
         <div
           v-else-if="showEmptyText"
-          class="flex items-center justify-center py-10"
+          class="flex items-center justify-center py-12"
         >
-          <span class="text-base text-n-slate-11">
+          <span class="text-body-main text-n-slate-11">
             {{ emptyStateMessage }}
           </span>
         </div>
 
-        <div v-else class="flex flex-col gap-4 pt-4 pb-6">
+        <template v-else>
           <ContactsList
             :contacts="filteredContacts"
             :selected-contact-ids="selectedContactIds"
+            :active-contact-id="activeContactId"
+            :active-sort="sortState.activeSort"
+            :active-ordering="sortState.activeOrdering"
+            :is-loading="isFetchingList"
             @toggle-contact="toggleContactSelection"
+            @toggle-all="toggleSelectAll"
+            @select-contact="handleSelectContact"
+            @sort="handleSort"
+            @filter-company="updateCompanyFilter"
           />
           <Dialog
             v-if="selectedCount"
@@ -675,7 +758,16 @@ watch(
             :is-loading="isBulkActionLoading"
             @confirm="deleteContacts"
           />
-        </div>
+        </template>
+      </template>
+
+      <template #drawer>
+        <ContactPreviewDrawer
+          :contact="activeContact"
+          :return-focus-element="drawerReturnFocusElement"
+          @close="closeContactDrawer"
+          @open-profile="openContactProfile"
+        />
       </template>
     </ContactsListLayout>
   </div>

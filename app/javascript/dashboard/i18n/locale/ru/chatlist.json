@@ -14,7 +14,7 @@
     "MENTION_HEADING": "Упоминания",
     "UNATTENDED_HEADING": "Неотвеченные",
     "SEARCH": {
-      "INPUT": "Искать людей, чаты, сохраненные ответы .."
+      "INPUT": "Поиск"
     },
     "FILTER_ALL": "Все",
     "ASSIGNEE_TYPE_TABS": {
@@ -44,11 +44,12 @@
     "LOCAL_SEARCH": {
       "TITLE": "Быстрый поиск",
       "TOOLTIP_LABEL": "Искать диалоги",
-      "PLACEHOLDER": "Имя, телефон в любом формате или текст сообщения",
+      "PLACEHOLDER": "Поиск",
       "EMPTY": "По этому запросу диалоги не найдены.",
       "PARTIAL": "Поиск по тексту сообщений занял слишком много времени, показана только часть результатов. Уточните запрос.",
       "CLEAR_BUTTON_LABEL": "Очистить локальный поиск",
-      "RESULT_COUNT": "Найдено {count}"
+      "RESULT_COUNT": "Найдено {count}",
+      "INLINE_PLACEHOLDER": "Поиск"
     },
     "CHAT_SORT": {
       "STATUS": "Статус",
@@ -161,6 +162,56 @@
     "SHOW_QUOTED_TEXT": "Показать цитируемый текст",
     "MESSAGE_READ": "Прочитано",
     "SENDING": "Отправка",
+    "SEGMENT_TABS": {
+      "ARIA_LABEL": "Переключение потока обращений",
+      "CHATS": "Чаты",
+      "COMMENTS": "Комментарии",
+      "CALLS": "Звонки",
+      "CALLS_SUBFILTER_ARIA_LABEL": "Фильтр звонков",
+      "CALLS_ALL": "Все",
+      "CALLS_MISSED": "Пропущенные"
+    },
+    "WORKING_TABS": {
+      "ARIA_LABEL": "Очередь диалогов",
+      "ALL": "Все",
+      "AWAITING_REPLY": "Ждут ответа",
+      "MINE": "Мои"
+    },
+    "FILTER_MENU": {
+      "BUTTON_LABEL": "Фильтры и сортировка",
+      "STATUS_LABEL": "Статус",
+      "ASSIGNEE_LABEL": "Назначение",
+      "SORT_LABEL": "Сортировка",
+      "ADVANCED_FILTERS": "Расширенные фильтры",
+      "SAVE_VIEW": "Сохранить вид",
+      "CLEAR_ALL": "Сбросить фильтры",
+      "EDIT_FOLDER": "Изменить папку",
+      "DELETE_FOLDER": "Удалить папку"
+    },
+    "HEADER_ACTIONS": {
+      "AWAITING_REPLY_TOOLTIP": "Ждут ответа",
+      "CALLS_TOOLTIP": "Журнал звонков"
+    },
+    "CALL_JOURNAL": {
+      "TITLE": "Звонки",
+      "EMPTY": "Звонков пока нет.",
+      "EMPTY_MISSED": "Пропущенных звонков нет.",
+      "EMPTY_SEARCH": "По этому запросу звонки не найдены.",
+      "INBOUND": "Входящий",
+      "OUTBOUND": "Исходящий",
+      "MISSED": "Пропущенный",
+      "NO_ANSWER": "Нет ответа",
+      "CANCELLED": "Отменён",
+      "FAILED": "Неудачный",
+      "BUSY": "Занято",
+      "REJECTED": "Отклонён",
+      "IN_PROGRESS": "Идёт разговор",
+      "RINGING": "Звонит",
+      "UNKNOWN_CALLER": "Неизвестный номер",
+      "LOAD_ERROR": "Не удалось загрузить звонки",
+      "RETRY": "Повторить",
+      "SEARCH_PLACEHOLDER": "Поиск"
+    },
     "REACTION": {
       "OUTGOING_TEXT": "Вы отреагировали {emoji} на \"{target}\"",
       "INCOMING_TEXT": "Отреагировал(-а) {emoji} на \"{target}\"",

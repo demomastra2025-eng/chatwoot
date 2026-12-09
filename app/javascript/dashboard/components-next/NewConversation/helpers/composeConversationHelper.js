@@ -2,6 +2,7 @@ import { INBOX_TYPES } from 'dashboard/helper/inbox';
 import { getInboxIconByType } from 'dashboard/helper/inbox';
 import camelcaseKeys from 'camelcase-keys';
 import ContactAPI from 'dashboard/api/contacts';
+import { normalizePhoneNumber } from 'dashboard/components-next/taginput/helper/tagInputHelper';
 
 const CHANNEL_PRIORITY = {
   'Channel::Email': 1,
@@ -169,11 +170,15 @@ export const createContactSearcher = () => {
 };
 
 export const createNewContact = async input => {
+  const normalizedInput = normalizePhoneNumber(input);
+  const isPhone = normalizedInput.startsWith('+');
   const payload = {
-    name: input.startsWith('+')
-      ? input.slice(1) // Remove the '+' prefix if it exists
-      : getCapitalizedNameFromEmail(input),
-    ...(input.startsWith('+') ? { phone_number: input } : { email: input }),
+    name: isPhone
+      ? normalizedInput.slice(1) // Remove the '+' prefix if it exists
+      : getCapitalizedNameFromEmail(normalizedInput),
+    ...(isPhone
+      ? { phone_number: normalizedInput }
+      : { email: normalizedInput }),
   };
 
   const {

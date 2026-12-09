@@ -1,16 +1,18 @@
-# Dashboard components
+# Dashboard components & OneLink UI Standards v1.0
 
-These components remain available to dashboard screens. Their `n-*` colour
-classes use the production values in `_next-colors.scss`. The added status and
-chart tokens alias the existing production palette. Radius and type utilities
-(`rounded-ds-card`, `rounded-ds-control`, `text-ds-caption`,
+These components are the shared foundation for OneLink dashboard screens. Their
+`n-*` colour classes use the production values in `_next-colors.scss`. The added
+status and chart tokens alias the existing production palette. Radius and type
+utilities (`rounded-ds-card`, `rounded-ds-control`, `text-ds-caption`,
 `text-ds-figure`) remain defined in `tailwind.config.js`.
 
 | Component | Use |
 |---|---|
+| `DsPageHeader` | Unified 56px (`min-h-14`) full-width workspace header (`px-6`, `border-b border-n-weak`, `text-heading-1`, 32px right controls). |
+| `DsPreviewDrawer` | Pinned right preview drawer (`lg:w-[390px]`, `border-s border-n-weak`, `Escape` + close button, `#header`, `#tabs`, body, `#footer`). |
+| `DsTable` | Dense data table: `variant="workspace"` for full-width edge-to-edge CRM/entity lists (36px sticky header, 44px rows, selection, active row, sorting) and default report table mode. |
 | `DsCard` | Card with title, subtitle, padding and header/action slots. |
 | `DsStatGroup` | Grouped indicators with labels, values and notes. |
-| `DsTable` | Table with numeric columns and an empty state. |
 | `DsMeter` | Value/max meter with accent, warning and bad tones. |
 | `DsStatusDot` | Status dot with a word label. |
 | `DsSegmented` | Keyboard accessible option switch. |
@@ -21,15 +23,56 @@ Chart axis headroom and pointer-to-plot coordinate mapping are covered by the
 component specs. Component strings come from `DESIGN_SYSTEM.*` in the locale
 files.
 
+## OneLink UI Standards v1.0 (Workspace Lists & Tables)
+
+Reference screens: Contacts (`/contacts`) and Companies (`/companies`). Every
+new or refactored workspace list screen must follow these exact geometry and
+token rules:
+
+1. **Unified 56px Full-Width `PageHeader` (`DsPageHeader`):**
+   - Full `100%` width (`w-full`, zero `max-w-5xl` or `max-w-[67rem]` wrappers),
+     `box-border min-h-14` (`56px` including `1px` border), `px-6`, `border-b border-n-weak`, `bg-n-surface-1`.
+   - Page title uses `text-heading-1 text-n-slate-12` with optional tabular
+     count pill (`rounded-md bg-n-alpha-2 px-2 py-0.5 text-label-small tabular-nums text-n-slate-11`).
+   - Action controls on the right use `size="sm"` (`32px` height).
+2. **Full-Width Dense Workspace Table (`DsTable variant="workspace"`):**
+   - Edge-to-edge `100%` width inside a single `overflow-auto` scroll container (`bg-n-surface-1`).
+   - `36px` (`h-9`) sticky header (`bg-n-solid-2`, `border-b border-n-weak`,
+     uppercase micro-labels `uppercase tracking-wide text-label-small text-n-slate-11` for >= 4.5:1 contrast in light & dark themes).
+   - `44px` (`h-11`) rows with `1px` `border-n-weak` dividers, subtle hover
+     (`hover:bg-n-alpha-1`), and crisp active-row highlight (`bg-n-blue-2` +
+     `border-s-2 border-s-n-brand`).
+   - `28px` avatars (`:size="28"`), `tabular-nums` on all phone numbers, counts,
+     amounts, and timestamps, `—` for empty cells.
+   - Never display fake/placeholder metrics or columns not backed by real API
+     payloads.
+3. **Pinned Right Preview Drawer (`DsPreviewDrawer`):**
+   - Opens on row click alongside the table (`lg:w-[390px]`, `border-s border-n-weak`,
+     `bg-n-surface-1`).
+   - Always supports `Escape` key + close button and a clear **"Open full
+     profile"** CTA preserving direct detail routes (`/contacts/:id`,
+     `/companies/:id`).
+4. **Full-Width 44px Bottom Pagination Bar (`PaginationFooter :compact="true"`):**
+   - `min-h-11 sm:h-11` (`44px`), edge-to-edge `border-t border-n-weak`,
+     `bg-n-surface-1`, zero floating gradient overlays.
+5. **Semantic Tokens Only (Light & Dark Native):**
+   - Strictly `n-*` Tailwind tokens (`bg-n-background`, `bg-n-surface-1`,
+     `bg-n-solid-1`, `bg-n-solid-2`, `bg-n-alpha-1`, `bg-n-alpha-2`,
+     `border-n-weak`, `text-n-slate-12`, `text-n-slate-11`, `text-n-slate-10`).
+   - Zero `bg-white`, zero `text-white`, zero hardcoded hex colors, zero
+     `rounded-2xl`/`rounded-3xl`, zero AI-slop gradients (`bg-gradient-to-*`).
+
 ## Page templates
 
-Use `BaseSettingsHeader` for page titles and the existing outer page padding
+Use `BaseSettingsHeader` for settings page titles (or `DsPageHeader` for
+full-width operational workspaces) and the existing outer page padding
 (`px-6 pt-4 pb-8` in `SettingsWrapper`).
 
 | Template | Layout |
 |---|---|
+| Workspace table | Full `100%` width: `DsPageHeader` (56px) + `DsTable variant="workspace"` (36px header / 44px rows) + optional `DsPreviewDrawer` (390px) + `PaginationFooter :compact="true"` (44px). |
 | Form | Center a `w-full max-w-3xl` column. Stack `SectionLayout` sections with `with-border` dividers; put actions directly below their form. |
-| List or table | Use the full content width with the shared title and outer padding. |
+| List or table (settings) | Use the full content width with the shared title and outer padding. |
 | Board | Use the full content width; keep the title in place while columns scroll inside the board. |
 
 For routes rendered through `SettingsWrapper`, set `route.meta.pageWidth` to
@@ -106,8 +149,12 @@ Rules:
 - **Specs** assert "no framed element nested inside a block", never "no frame
   on the block itself".
 
-The legacy colour class check remains at
-`script/design/check-unresolved-classes.js`. It scans a built Vite stylesheet;
-run it after `bin/vite build` to detect unresolved classes. The production
-colour baseline is checked independently with
-`node script/design/check-prod-theme.js`.
+## Automated Design Checks
+
+- `node script/design/check-ui-standards.js` — guards OneLink UI Standards v1.0
+  files against `max-w-5xl`, `max-w-[67rem]`, `bg-white`, `text-white`, raw hex
+  colors, oversized radii (`rounded-2xl`/`rounded-3xl`), and gradient classes.
+- `node script/design/check-prod-theme.js` — validates `_next-colors.scss`
+  against the production colour baseline and blocks legacy theme classes.
+- `node script/design/check-unresolved-classes.js` — scans a built Vite
+  stylesheet (`pnpm run build:app`) to detect unresolved Tailwind classes.

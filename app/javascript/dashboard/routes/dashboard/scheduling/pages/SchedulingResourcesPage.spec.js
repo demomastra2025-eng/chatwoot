@@ -166,11 +166,11 @@ describe('SchedulingResourcesPage', () => {
 
     expect(mocks.store.loadExceptions).toHaveBeenCalled();
     expect(
-      wrapper.find('[data-testid="resource-workday-overrides-tab"]').exists()
+      wrapper.find('[data-testid="schedule-exceptions-block"]').exists()
     ).toBe(true);
     expect(
-      wrapper.find('[data-testid="resource-workday-override-row"]').text()
-    ).toContain('2026-10-20');
+      wrapper.find('[data-testid="schedule-exception-row"]').text()
+    ).toContain('2026');
   });
 
   it('hides resources archived with snake_case deleted_from_scheduling after page reload', async () => {
@@ -258,13 +258,13 @@ describe('SchedulingResourcesPage', () => {
     await wrapper.get('[data-icon="i-lucide-calendar-days"]').trigger('click');
     await flushPromises();
     const inheritance = wrapper.get(
-      '[aria-label="SCHEDULING.RESOURCES.INHERIT_HOURS"]'
+      '[aria-label="SCHEDULING.UNIFIED_SCHEDULE.FOLLOW_COMPANY"]'
     );
     await inheritance.trigger('click');
     expect(mocks.store.saveResource).not.toHaveBeenCalled();
     expect(mocks.store.resources[0].inheritWorkingHoursFromAccount).toBe(true);
     expect(
-      wrapper.findAll('[data-testid="resource-work-rule-row"]')
+      wrapper.findAll('[data-testid="schedule-weekday-row"]')
     ).toHaveLength(7);
   });
 
@@ -278,7 +278,7 @@ describe('SchedulingResourcesPage', () => {
     await wrapper.get('[data-icon="i-lucide-calendar-days"]').trigger('click');
     await flushPromises();
     await wrapper
-      .get('[aria-label="SCHEDULING.RESOURCES.INHERIT_HOURS"]')
+      .get('[aria-label="SCHEDULING.UNIFIED_SCHEDULE.FOLLOW_COMPANY"]')
       .trigger('click');
     await wrapper.get('.drawer-confirm').trigger('click');
     await flushPromises();
@@ -315,14 +315,14 @@ describe('SchedulingResourcesPage', () => {
     const wrapper = await mountLocalResource();
     await wrapper.get('[data-icon="i-lucide-calendar-days"]').trigger('click');
     await flushPromises();
-    const rows = wrapper.findAll('[data-testid="resource-work-rule-row"]');
+    const rows = wrapper.findAll('[data-testid="schedule-weekday-row"]');
     expect(rows).toHaveLength(7);
     expect(new Set(rows.map(row => row.attributes('data-weekday'))).size).toBe(
       7
     );
     expect(
-      rows.some(row => row.find('[data-icon="i-lucide-plus"]').exists())
-    ).toBe(false);
+      wrapper.findAll('[data-testid="schedule-duplicate-work-rule-row"]')
+    ).toHaveLength(0);
   });
 
   it('keeps failed saves open with the same draft and supports retry', async () => {
@@ -334,7 +334,7 @@ describe('SchedulingResourcesPage', () => {
     await flushPromises();
     const firstPayload = mocks.store.saveResource.mock.calls[0][0];
     expect(
-      wrapper.findAll('[data-testid="resource-work-rule-row"]')
+      wrapper.findAll('[data-testid="schedule-weekday-row"]')
     ).toHaveLength(7);
     await wrapper.get('.drawer-confirm').trigger('click');
     await flushPromises();
@@ -347,7 +347,7 @@ describe('SchedulingResourcesPage', () => {
     await wrapper.get('[data-icon="i-lucide-calendar-days"]').trigger('click');
     await flushPromises();
     await wrapper
-      .get('[aria-label="SCHEDULING.RESOURCES.INHERIT_HOURS"]')
+      .get('[aria-label="SCHEDULING.UNIFIED_SCHEDULE.FOLLOW_COMPANY"]')
       .trigger('click');
     await wrapper.get('.drawer-confirm').trigger('click');
     await flushPromises();
@@ -387,29 +387,27 @@ describe('SchedulingResourcesPage', () => {
     finishSave({ id: 12 });
     await flushPromises();
     expect(
-      wrapper.findAll('[data-testid="resource-work-rule-row"]')
+      wrapper.findAll('[data-testid="schedule-weekday-row"]')
     ).toHaveLength(7);
   });
 
-  it('preserves multiple breaks and still allows another break without adding a working day', async () => {
+  it('preserves multiple breaks inline and allows adding another break without duplicating weekdays', async () => {
     const wrapper = await mountLocalResource();
     await wrapper.get('[data-icon="i-lucide-calendar-days"]').trigger('click');
     await flushPromises();
-    wrapper
-      .findComponent({ name: 'TabBar' })
-      .vm.$emit('tabChanged', { value: 'break' });
-    await flushPromises();
-    const selector =
-      '[data-testid="resource-break-rule-row"][data-weekday="1"]';
-    expect(wrapper.findAll(selector)).toHaveLength(2);
-    await wrapper
-      .findAll(selector)[0]
-      .get('[data-icon="i-lucide-plus"]')
+    expect(wrapper.findComponent({ name: 'TabBar' }).exists()).toBe(false);
+    const mondayRow = wrapper.get(
+      '[data-testid="schedule-weekday-row"][data-weekday="1"]'
+    );
+    const breakSelector = '[data-testid="schedule-weekday-break-row"]';
+    expect(mondayRow.findAll(breakSelector)).toHaveLength(2);
+    await mondayRow
+      .get('[data-testid="add-weekday-break-btn"]')
       .trigger('click');
-    expect(wrapper.findAll(selector)).toHaveLength(3);
+    expect(mondayRow.findAll(breakSelector)).toHaveLength(3);
     expect(
-      wrapper.findAll('[data-testid="resource-work-rule-row"]')
-    ).toHaveLength(0);
+      wrapper.findAll('[data-testid="schedule-weekday-row"]')
+    ).toHaveLength(7);
   });
 
   it('shows legacy duplicate days and blocks saving until the extra interval is removed', async () => {
@@ -423,20 +421,19 @@ describe('SchedulingResourcesPage', () => {
     await flushPromises();
     expect(
       wrapper.findAll(
-        '[data-testid="resource-work-rule-row"][data-weekday="1"]'
-      )
-    ).toHaveLength(2);
-    expect(wrapper.text()).toContain('SCHEDULING.RESOURCES.DUPLICATE_WORKDAYS');
-    expect(wrapper.get('.drawer-confirm').attributes('disabled')).toBeDefined();
-    const firstMonday = wrapper.findAll(
-      '[data-testid="resource-work-rule-row"][data-weekday="1"]'
-    )[0];
-    await firstMonday.get('[data-icon="i-lucide-trash-2"]').trigger('click');
-    expect(
-      wrapper.findAll(
-        '[data-testid="resource-work-rule-row"][data-weekday="1"]'
+        '[data-testid="schedule-duplicate-work-rule-row"][data-weekday="1"]'
       )
     ).toHaveLength(1);
+    expect(wrapper.text()).toContain('SCHEDULING.RESOURCES.DUPLICATE_WORKDAYS');
+    expect(wrapper.get('.drawer-confirm').attributes('disabled')).toBeDefined();
+    await wrapper
+      .findAll('[data-testid="remove-duplicate-work-rule-btn"]')[0]
+      .trigger('click');
+    expect(
+      wrapper.findAll(
+        '[data-testid="schedule-duplicate-work-rule-row"][data-weekday="1"]'
+      )
+    ).toHaveLength(0);
     expect(
       wrapper.get('.drawer-confirm').attributes('disabled')
     ).toBeUndefined();

@@ -71,7 +71,7 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
-  // 'default' (max-w-5xl), 'form' (max-w-3xl) or 'full' (max-w-none).
+  // 'default' (100% full-width / max-w-none), 'form' (max-w-3xl) or 'full' (max-w-none).
   contentWidth: {
     type: String,
     default: 'default',
@@ -86,7 +86,7 @@ const props = defineProps({
 const emit = defineEmits(['click', 'close', 'update:currentPage']);
 
 const CONTENT_WIDTH_CLASSES = {
-  default: 'max-w-5xl',
+  default: 'max-w-none',
   form: 'max-w-3xl',
   full: 'max-w-none',
 };
@@ -113,26 +113,31 @@ const handlePageChange = event => {
 
 <template>
   <section class="flex flex-col w-full h-full overflow-hidden bg-n-surface-1">
-    <header class="sticky top-0 z-10 px-6">
+    <header
+      class="sticky top-0 z-10 border-b border-n-weak bg-n-surface-1 px-6"
+    >
       <div class="w-full mx-auto" :class="contentWidthClass">
         <slot v-if="$slots.header" name="header" :show-paywall="showPaywall" />
         <div
           v-else
-          class="flex items-start lg:items-center justify-between w-full py-3 lg:py-0 lg:h-14 gap-4 lg:gap-2 flex-col lg:flex-row"
+          class="flex min-h-14 w-full flex-col items-start justify-between gap-2 py-2 lg:flex-row lg:items-center lg:gap-4"
         >
           <div
-            class="flex w-full min-w-0 flex-wrap gap-3 items-center lg:w-auto"
+            class="flex w-full min-w-0 flex-wrap items-center gap-3 lg:w-auto"
           >
             <BackButton v-if="backUrl" :back-url="backUrl" />
-            <div class="flex items-center gap-4">
-              <span v-if="headerTitle" class="text-heading-2 text-n-slate-12">
+            <div class="flex min-w-0 items-center gap-4">
+              <h1
+                v-if="headerTitle"
+                class="m-0 truncate text-heading-1 text-n-slate-12"
+              >
                 {{ headerTitle }}
-              </span>
+              </h1>
               <div
                 v-if="!isEmpty && showKnowMore"
                 class="flex items-center gap-2"
               >
-                <div class="w-0.5 h-4 rounded-2xl bg-n-weak" />
+                <div class="w-0.5 h-4 rounded-full bg-n-weak" />
                 <slot name="knowMore" />
               </div>
             </div>
@@ -164,7 +169,7 @@ const handlePageChange = event => {
       </div>
     </header>
     <main
-      class="flex-1"
+      class="flex-1 min-h-0"
       :class="fullBleed ? 'p-0 overflow-hidden' : 'px-6 overflow-y-auto'"
     >
       <div
@@ -190,10 +195,11 @@ const handlePageChange = event => {
     </main>
     <footer v-if="showPaginationFooter" class="sticky bottom-0 z-10">
       <PaginationFooter
+        compact
         :current-page="currentPage"
         :total-items="totalCount"
         :items-per-page="itemsPerPage"
-        class="max-w-[67rem]"
+        class="w-full"
         @update:current-page="handlePageChange"
       />
     </footer>

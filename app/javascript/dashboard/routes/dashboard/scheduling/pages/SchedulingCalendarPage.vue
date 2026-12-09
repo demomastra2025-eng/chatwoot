@@ -12,10 +12,16 @@ import {
 } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useMediaQuery } from '@vueuse/core';
-import { useRoute, useRouter } from 'vue-router';
+import {
+  isNavigationFailure,
+  NavigationFailureType,
+  useRoute,
+  useRouter,
+} from 'vue-router';
 
 import { useAccount } from 'dashboard/composables/useAccount';
 import { useAlert } from 'dashboard/composables';
+import { usePolicy } from 'dashboard/composables/usePolicy';
 import { useUISettings } from 'dashboard/composables/useUISettings';
 import { useMapGetter, useStore } from 'dashboard/composables/store';
 import { PERSON_DIALOG_OPENER } from 'dashboard/composables/useOpenPersonDialog';
@@ -43,12 +49,15 @@ import SchedulingDateTimeField from 'dashboard/components-next/Scheduling/Schedu
 import SchedulingAppointmentTimeFields from 'dashboard/components-next/Scheduling/SchedulingAppointmentTimeFields.vue';
 import SchedulingRescheduleDialog from 'dashboard/components-next/Scheduling/SchedulingRescheduleDialog.vue';
 import AppointmentNotifications from 'dashboard/components-next/Scheduling/AppointmentNotifications.vue';
+import CrmEntityTasksSection from 'dashboard/components-next/CRM/CrmEntityTasksSection.vue';
 import SchedulingErrorState from 'dashboard/components-next/Scheduling/SchedulingErrorState.vue';
 import SchedulingFormFieldGroup from 'dashboard/components-next/Scheduling/SchedulingFormFieldGroup.vue';
 import SchedulingMoneyInput from 'dashboard/components-next/Scheduling/SchedulingMoneyInput.vue';
 import SchedulingMultiSelectFilter from 'dashboard/components-next/Scheduling/SchedulingMultiSelectFilter.vue';
 import SchedulingResourceFilter from 'dashboard/components-next/Scheduling/SchedulingResourceFilter.vue';
 import SchedulingSelectField from 'dashboard/components-next/Scheduling/SchedulingSelectField.vue';
+import SchedulingSpecialistsSidebar from 'dashboard/components-next/Scheduling/SchedulingSpecialistsSidebar.vue';
+import SchedulingSpecialistEditorDrawer from 'dashboard/components-next/Scheduling/SchedulingSpecialistEditorDrawer.vue';
 import {
   maskedPatientIin,
   patientAgeLabel,
@@ -145,13 +154,92 @@ const appointmentFormControlValues = computed(() => readonly(formStore.form));
 const providerCommandsStore = useSchedulingProviderCommandsStore();
 const { currentAccount } = useAccount();
 const route = useRoute();
+const isFeatureEnabledOnAccount = useMapGetter(
+  'accounts/isFeatureEnabledonAccount'
+);
+const crmTasksEnabled = computed(() => {
+  const accountId = Number(route.params.accountId);
+  if (typeof isFeatureEnabledOnAccount.value === 'function' && accountId > 0) {
+    return Boolean(isFeatureEnabledOnAccount.value(accountId, 'crm_tasks'));
+  }
+  return false;
+});
 const router = useRouter();
 const { updateUISettings } = useUISettings();
+const { checkPermissions } = usePolicy();
 const currentUser = useMapGetter('getCurrentUser');
+const canManageScheduling = computed(() => {
+  if (!Array.isArray(currentUser.value?.accounts)) return false;
+  return checkPermissions(['administrator']);
+});
+const specialistEditorOpen = ref(false);
+const specialistEditorResource = ref(null);
 let calendarDisposed = false;
 let calendarMounted = false;
 let calendarEntryGeneration = 0;
 let pageFetchGeneration = 0;
+let loadedCalendarIdentity = null;
+let loadedFetchGeneration = 0;
+let loadedResourceIds = null;
+let prefillActivationGeneration = 0;
+let activePrefillToken = null;
+let deferredPrefillCleanupToken = null;
+let latestNavigationGeneration = 0;
+let pendingNavigation = null;
+let pendingHistoryRevertPosition = null;
+let removeHistoryRevertListener = null;
+let teardownRouterNavigationTracking = null;
+const resolveRouterFullPath = location => {
+  if (typeof router?.resolve !== 'function') {
+    return typeof location === 'string' ? location : null;
+  }
+  try {
+    return router.resolve(location)?.fullPath ?? null;
+  } catch {
+    return typeof location === 'string' ? location : null;
+  }
+};
+const isRouterHistorySyncedWithCurrentRoute = () => {
+  const history = router?.options?.history;
+  if (!history || typeof history.location !== 'string') {
+    return true;
+  }
+  const expectedFullPath =
+    router.currentRoute?.value?.fullPath ?? route.fullPath;
+  if (!expectedFullPath) {
+    return true;
+  }
+  if (history.location === expectedFullPath) {
+    return true;
+  }
+  return resolveRouterFullPath(history.location) === expectedFullPath;
+};
+const isWaitingForHistoryRevert = () => {
+  if (pendingHistoryRevertPosition !== null) {
+    const currentPosition = router?.options?.history?.state?.position;
+    if (currentPosition === pendingHistoryRevertPosition) {
+      pendingHistoryRevertPosition = null;
+    } else {
+      return true;
+    }
+  }
+  return !isRouterHistorySyncedWithCurrentRoute();
+};
+const hasPendingRouterNavigation = () =>
+  pendingNavigation !== null || isWaitingForHistoryRevert();
+let ensureHistoryRevertListener = () => {};
+let flushDeferredPrefillCleanup = () => {};
+const clearHistoryRevertListener = () => {
+  removeHistoryRevertListener?.();
+  removeHistoryRevertListener = null;
+};
+const invalidateActivePrefill = () => {
+  prefillActivationGeneration += 1;
+  activePrefillToken = null;
+  deferredPrefillCleanupToken = null;
+  clearHistoryRevertListener();
+};
+let onCalendarFetchSucceeded = null;
 let activeCalendarIdentity = null;
 let appliedDateQuery;
 const calendarIdentity = () =>
@@ -216,6 +304,12 @@ const appointmentPageTab = ref('appointment');
 const isAppointmentLoading = ref(false);
 const appointmentPageError = ref(null);
 const isCalendarLoaded = ref(false);
+const invalidateLoadedCalendar = () => {
+  isCalendarLoaded.value = false;
+  loadedCalendarIdentity = null;
+  loadedFetchGeneration = 0;
+  loadedResourceIds = null;
+};
 let appointmentOpenGeneration = 0;
 // The person the appointment's chat is held with. Their dialog is opened by the panel itself, see CrmDealConversationPanel.
 const appointmentConversationDraft = reactive({
@@ -384,17 +478,30 @@ const filterableResources = computed(() =>
   )
 );
 
+const archivedResources = computed(() =>
+  referencesStore.resources.filter(
+    resource => !resource.active && !isDeletedFromScheduling(resource)
+  )
+);
+
 const selectableResources = computed(() => referencesStore.activeResources);
 
 const selectedCalendarResources = computed(() => {
   const payloadById = new Map(
     calendarStore.resources.map(resource => [Number(resource.id), resource])
   );
-  return filterableResources.value
-    .filter(resource =>
-      calendarStore.selectedResourceIds.includes(Number(resource.id))
-    )
-    .map(resource => payloadById.get(Number(resource.id)) || resource);
+  const allAvailableResources = [
+    ...filterableResources.value,
+    ...archivedResources.value,
+  ];
+  const visibleFilterable = calendarStore.selectedResourceIds.length
+    ? allAvailableResources.filter(resource =>
+        calendarStore.selectedResourceIds.includes(Number(resource.id))
+      )
+    : filterableResources.value;
+  return visibleFilterable.map(
+    resource => payloadById.get(Number(resource.id)) || resource
+  );
 });
 
 const selectedFormResource = computed(() => {
@@ -858,33 +965,39 @@ const advancedAppointmentFieldDefinitions = computed(() =>
     isAdvancedFilterableCustomFieldDefinition
   )
 );
-const calendarEmptyMessage = computed(() => {
-  if (filterableResources.value.length && !hasSelectedResources.value) {
-    return t('SCHEDULING.CALENDAR.SELECT_RESOURCES');
-  }
-
-  return t('SCHEDULING.CALENDAR.NO_RESOURCES');
-});
+const calendarEmptyMessage = computed(() =>
+  t('SCHEDULING.CALENDAR.NO_RESOURCES')
+);
 const visibleAppointments = computed(() => {
-  if (!hasSelectedResources.value) return [];
+  const activeResourceIds = new Set(
+    filterableResources.value.map(resource => Number(resource.id))
+  );
 
-  return calendarStore.appointments.filter(
-    appointment =>
-      calendarStore.selectedResourceIds.includes(
-        Number(appointment.resourceId)
-      ) &&
+  return calendarStore.appointments.filter(appointment => {
+    const resourceId = Number(appointment.resourceId);
+    const matchesResource = calendarStore.selectedResourceIds.length
+      ? calendarStore.selectedResourceIds.includes(resourceId)
+      : !activeResourceIds.size || activeResourceIds.has(resourceId);
+
+    return (
+      matchesResource &&
       appointmentMatchesCustomFieldFilters(
         appointment,
         filterableAppointmentFieldDefinitions.value,
         customFieldFilters.value
       )
-  );
+    );
+  });
 });
+
+const hasStoreFetchFreshness = () =>
+  typeof calendarStore.isCurrentContextLoaded === 'boolean';
 
 function fetchCalendar() {
   calendarStore.setWorkspaceTimezone(workspaceTimezone.value);
   const identity = calendarIdentity();
   const entryGeneration = calendarEntryGeneration;
+  const requestedResourceIds = calendarStore.selectedResourceIds.map(Number);
   pageFetchGeneration += 1;
   const generation = pageFetchGeneration;
   return calendarStore.fetchCalendar().then(payload => {
@@ -892,9 +1005,14 @@ function fetchCalendar() {
       !calendarDisposed &&
       identity === calendarIdentity() &&
       entryGeneration === calendarEntryGeneration &&
-      generation === pageFetchGeneration
+      generation === pageFetchGeneration &&
+      (!hasStoreFetchFreshness() || calendarStore.isCurrentContextLoaded)
     ) {
       isCalendarLoaded.value = true;
+      loadedCalendarIdentity = identity;
+      loadedFetchGeneration = generation;
+      loadedResourceIds = requestedResourceIds;
+      onCalendarFetchSucceeded?.();
     }
     return payload;
   });
@@ -1302,34 +1420,285 @@ const applyAppointmentFilters = async () => {
   await fetchCalendar();
 };
 
-const syncSelectedResources = () => {
-  const activeResourceIds = filterableResources.value.map(
-    resource => resource.id
+const normalizeSingleResourceIds = (resourceIds = []) => {
+  const uniquePositiveIds = [
+    ...new Set(
+      resourceIds.map(Number).filter(id => Number.isInteger(id) && id > 0)
+    ),
+  ];
+  return uniquePositiveIds.length === 1 ? uniquePositiveIds : [];
+};
+
+const areResourceSelectionsEqual = (left = [], right = []) =>
+  left.length === right.length &&
+  left.every((id, index) => Number(id) === Number(right[index]));
+
+const routeResourceIdQuery = () =>
+  numericQueryValue('resourceId') ||
+  numericQueryValue('resource_id') ||
+  numericQueryValue('specialistId') ||
+  numericQueryValue('specialist_id') ||
+  '';
+
+const isResourceQueryClean = targetIds => {
+  if (
+    Object.prototype.hasOwnProperty.call(route.query, 'resource_id') ||
+    Object.prototype.hasOwnProperty.call(route.query, 'specialistId') ||
+    Object.prototype.hasOwnProperty.call(route.query, 'specialist_id')
+  ) {
+    return false;
+  }
+  const hasCanonicalKey = Object.prototype.hasOwnProperty.call(
+    route.query,
+    'resourceId'
   );
-  const nextSelectedResourceIds = calendarStore.selectedResourceIds.filter(id =>
-    activeResourceIds.includes(id)
-  );
+  if (targetIds.length === 1) {
+    return hasCanonicalKey && route.query.resourceId === String(targetIds[0]);
+  }
+  return !hasCanonicalKey;
+};
+
+let resourceQuerySyncGeneration = 0;
+let inFlightResourceQueryCount = 0;
+let pendingResourceQueryTarget = null;
+let staleRouteObservedWhilePending = false;
+
+const syncResourceFilterQuery = resourceIds => {
+  if (isAppointmentPage.value) return;
+
+  const canonicalIds = normalizeSingleResourceIds(resourceIds);
+  const targetId = canonicalIds.length === 1 ? String(canonicalIds[0]) : '';
 
   if (
-    nextSelectedResourceIds.length === calendarStore.selectedResourceIds.length
+    inFlightResourceQueryCount > 0 &&
+    pendingResourceQueryTarget === targetId
   ) {
     return;
   }
 
-  calendarStore.setSelectedResources(nextSelectedResourceIds);
+  if (inFlightResourceQueryCount === 0 && isResourceQueryClean(canonicalIds)) {
+    return;
+  }
+
+  const nextQuery = { ...route.query };
+  delete nextQuery.resource_id;
+  delete nextQuery.specialistId;
+  delete nextQuery.specialist_id;
+
+  if (targetId) {
+    nextQuery.resourceId = targetId;
+  } else {
+    delete nextQuery.resourceId;
+  }
+
+  resourceQuerySyncGeneration += 1;
+  const syncGeneration = resourceQuerySyncGeneration;
+  const entryGeneration = calendarEntryGeneration;
+  const context = calendarIdentity();
+  inFlightResourceQueryCount += 1;
+  pendingResourceQueryTarget = targetId;
+  staleRouteObservedWhilePending = false;
+
+  Promise.resolve(router.replace({ query: nextQuery }))
+    .catch(() => {})
+    .finally(() => {
+      if (
+        calendarDisposed ||
+        entryGeneration !== calendarEntryGeneration ||
+        context !== calendarIdentity()
+      ) {
+        return;
+      }
+      inFlightResourceQueryCount = Math.max(0, inFlightResourceQueryCount - 1);
+      if (inFlightResourceQueryCount > 0) return;
+
+      const shouldReconcileStaleRoute = staleRouteObservedWhilePending;
+      staleRouteObservedWhilePending = false;
+      pendingResourceQueryTarget = null;
+      if (syncGeneration !== resourceQuerySyncGeneration) return;
+
+      if (shouldReconcileStaleRoute) {
+        const currentCanonical = normalizeSingleResourceIds(
+          calendarStore.selectedResourceIds
+        );
+        if (!isResourceQueryClean(currentCanonical)) {
+          syncResourceFilterQuery(currentCanonical);
+        }
+      }
+    });
+};
+
+const defaultFallbackResourceIds = () => {
+  if (filterableResources.value.length) {
+    return [Number(filterableResources.value[0].id)];
+  }
+  if (archivedResources.value.length) {
+    return [Number(archivedResources.value[0].id)];
+  }
+  return [];
+};
+
+const applySpecialistFilter = async resourceIds => {
+  const canonicalIds = normalizeSingleResourceIds(resourceIds);
+  const nextIds = canonicalIds.length
+    ? canonicalIds
+    : defaultFallbackResourceIds();
+  if (areResourceSelectionsEqual(calendarStore.selectedResourceIds, nextIds)) {
+    syncResourceFilterQuery(nextIds);
+    return;
+  }
+  calendarStore.setSelectedResources(nextIds);
+  syncResourceFilterQuery(nextIds);
+  await fetchCalendar();
+};
+
+const toggleSpecialistFilter = resourceId => {
+  const id = Number(resourceId);
+  if (!Number.isInteger(id) || id <= 0) return Promise.resolve();
+  if (
+    calendarStore.selectedResourceIds.length === 1 &&
+    Number(calendarStore.selectedResourceIds[0]) === id
+  ) {
+    return Promise.resolve();
+  }
+  return applySpecialistFilter([id]);
+};
+
+const closeSpecialistEditor = () => {
+  specialistEditorOpen.value = false;
+  specialistEditorResource.value = null;
+};
+
+const openCreateSpecialist = () => {
+  if (!canManageScheduling.value) return;
+  specialistEditorResource.value = null;
+  specialistEditorOpen.value = true;
+};
+
+const openEditSpecialist = resource => {
+  if (!canManageScheduling.value || !resource) return;
+  specialistEditorResource.value = resource;
+  specialistEditorOpen.value = true;
+};
+
+const openSchedulingSettings = () => {
+  if (!canManageScheduling.value) return;
+  router.push({
+    name: 'scheduling_settings_index',
+    params: { accountId: route.params.accountId },
+  });
+};
+
+const hasExplicitResourceQuery = () =>
+  ['resourceId', 'resource_id', 'specialistId', 'specialist_id'].some(
+    key =>
+      Object.prototype.hasOwnProperty.call(route.query, key) &&
+      route.query[key] !== undefined
+  );
+
+const allAvailableResourceIds = () => [
+  ...filterableResources.value.map(resource => Number(resource.id)),
+  ...archivedResources.value.map(resource => Number(resource.id)),
+];
+
+const resolveRouteResourceIds = () => {
+  const availableResourceIds = allAvailableResourceIds();
+  const requestedResourceId = Number(routeResourceIdQuery());
+  if (
+    Number.isInteger(requestedResourceId) &&
+    requestedResourceId > 0 &&
+    availableResourceIds.includes(requestedResourceId)
+  ) {
+    return [requestedResourceId];
+  }
+  return [];
+};
+
+const syncSelectedResources = ({ preferCurrentSelection = false } = {}) => {
+  const activeResourceIds = filterableResources.value.map(resource =>
+    Number(resource.id)
+  );
+  const preferredSelectionPool = activeResourceIds.length
+    ? activeResourceIds
+    : archivedResources.value.map(resource => Number(resource.id));
+
+  let canonicalIds;
+  if (preferCurrentSelection) {
+    const validCurrentIds = calendarStore.selectedResourceIds.filter(id =>
+      preferredSelectionPool.includes(Number(id))
+    );
+    canonicalIds = normalizeSingleResourceIds(validCurrentIds);
+  } else if (hasExplicitResourceQuery()) {
+    canonicalIds = resolveRouteResourceIds();
+  } else {
+    const validSavedIds = calendarStore.selectedResourceIds.filter(id =>
+      preferredSelectionPool.includes(Number(id))
+    );
+    canonicalIds = normalizeSingleResourceIds(validSavedIds);
+  }
+
+  if (!canonicalIds.length) {
+    canonicalIds = defaultFallbackResourceIds();
+  }
+
+  if (
+    !areResourceSelectionsEqual(calendarStore.selectedResourceIds, canonicalIds)
+  ) {
+    calendarStore.setSelectedResources(canonicalIds);
+  }
+
+  syncResourceFilterQuery(canonicalIds);
+};
+
+const refreshAfterSpecialistChange = async () => {
+  syncSelectedResources({ preferCurrentSelection: true });
+  await fetchCalendar();
+};
+
+const restoreSpecialist = async resource => {
+  if (!canManageScheduling.value || !resource?.id) return;
+  const context = calendarIdentity();
+  const entryGeneration = calendarEntryGeneration;
+  const workspaceId = route.params.accountId;
+  const isCurrent = () =>
+    !calendarDisposed &&
+    context === calendarIdentity() &&
+    entryGeneration === calendarEntryGeneration;
+  try {
+    const saved = await referencesStore.saveResource(
+      {
+        id: resource.id,
+        active: true,
+      },
+      { isCurrent, workspaceId }
+    );
+    if (!isCurrent() || saved === null) return;
+    useAlert(t('SCHEDULING.SIDEBAR.RESTORE_SUCCESS'));
+    await refreshAfterSpecialistChange();
+  } catch (error) {
+    if (!isCurrent()) return;
+    useAlert(formatErrorMessage(error));
+  }
 };
 
 const loadPage = async () => {
   const context = calendarIdentity();
   const entryGeneration = calendarEntryGeneration;
+  const workspaceId = route.params.accountId;
   const isCurrent = () =>
     !calendarDisposed &&
     context === calendarIdentity() &&
     entryGeneration === calendarEntryGeneration;
   await Promise.all([
     crmReferencesStore.loadFieldDefinitions('appointment'),
-    referencesStore.loadResources({ include_inactive: true }, { isCurrent }),
-    referencesStore.loadServices({ include_inactive: true }, { isCurrent }),
+    referencesStore.loadResources(
+      { include_inactive: true },
+      { isCurrent, workspaceId }
+    ),
+    referencesStore.loadServices(
+      { include_inactive: true },
+      { isCurrent, workspaceId }
+    ),
   ]);
   if (
     calendarDisposed ||
@@ -1379,6 +1748,7 @@ const handleAppointmentDialogCreated = async ({ contactId }) => {
 };
 
 const openCreateAppointment = (slot, defaults = {}) => {
+  invalidateActivePrefill();
   pendingCreateCustomFieldDefaultsHydration.value = true;
   showAppointmentConversationPanel.value = false;
   appointmentConversationContactCreateRequested.value = false;
@@ -1447,37 +1817,256 @@ const openNewAppointment = (defaults = {}) => {
   );
 };
 
-const clearAppointmentPrefillQuery = async () => {
+const calendarEntryDate = () => {
+  const value = queryValue('date');
+  if (typeof value !== 'string') return undefined;
+  // Reject invalid date-only values before they reach the range builders.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(year, month - 1, day, 12);
+    return date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+      ? calendarDayAnchor(date, workspaceTimezone.value).toISOString()
+      : undefined;
+  }
+  return Number.isNaN(new Date(value).getTime())
+    ? undefined
+    : calendarTodayAnchor(value, workspaceTimezone.value).toISOString();
+};
+
+const expectedRouteResourceIds = () => {
+  if (pendingResourceQueryTarget !== null) {
+    const pendingId = Number(pendingResourceQueryTarget);
+    return Number.isInteger(pendingId) && pendingId > 0 ? [pendingId] : [];
+  }
+  if (!hasExplicitResourceQuery()) {
+    return calendarStore.selectedResourceIds;
+  }
+  const resolvedRouteIds = resolveRouteResourceIds();
+  return resolvedRouteIds.length
+    ? resolvedRouteIds
+    : defaultFallbackResourceIds();
+};
+
+const createLinkQuerySignature = () => {
+  if (queryValue('action') !== 'new' || numericQueryValue('appointmentId')) {
+    return null;
+  }
+  return JSON.stringify({
+    action: 'new',
+    contactId: numericQueryValue('contactId'),
+    conversationId: numericQueryValue('conversationId'),
+    date: queryValue('date') || '',
+    resourceIds: expectedRouteResourceIds().map(Number),
+    source: queryValue('source') || '',
+  });
+};
+
+const isActivePrefillToken = token =>
+  Boolean(token) &&
+  !calendarDisposed &&
+  token.generation === prefillActivationGeneration &&
+  token.entryGeneration === calendarEntryGeneration &&
+  token.identity === calendarIdentity() &&
+  formStore.isOpen &&
+  formStore.mode === 'create';
+
+const isCalendarReadyForPrefill = () => {
+  const identity = calendarIdentity();
+  if (
+    calendarDisposed ||
+    !calendarMounted ||
+    activeCalendarIdentity !== identity ||
+    loadedCalendarIdentity !== identity ||
+    isAppointmentPage.value ||
+    queryValue('action') !== 'new' ||
+    numericQueryValue('appointmentId') ||
+    !isCalendarLoaded.value ||
+    calendarStore.ui?.isLoading ||
+    calendarStore.ui?.error
+  ) {
+    return false;
+  }
+  if (hasStoreFetchFreshness()) {
+    if (!calendarStore.isCurrentContextLoaded) {
+      return false;
+    }
+    if (
+      !areResourceSelectionsEqual(
+        calendarStore.selectedResourceIds,
+        expectedRouteResourceIds()
+      )
+    ) {
+      return false;
+    }
+  } else {
+    if (
+      loadedFetchGeneration === 0 ||
+      loadedFetchGeneration !== pageFetchGeneration
+    ) {
+      return false;
+    }
+    if (loadedResourceIds === null) {
+      return false;
+    }
+    if (
+      !areResourceSelectionsEqual(
+        loadedResourceIds,
+        calendarStore.selectedResourceIds
+      )
+    ) {
+      return false;
+    }
+    if (
+      !areResourceSelectionsEqual(loadedResourceIds, expectedRouteResourceIds())
+    ) {
+      return false;
+    }
+  }
+  if (calendarEntryDate() && queryValue('date') !== appliedDateQuery) {
+    return false;
+  }
+  return true;
+};
+
+const clearAppointmentPrefillQuery = async (expectedToken = null) => {
+  if (expectedToken && !isActivePrefillToken(expectedToken)) return false;
+  if (expectedToken && createLinkQuerySignature() !== expectedToken.signature) {
+    return false;
+  }
+  const hasPrefillParams = appointmentPrefillKeys.some(key =>
+    Object.prototype.hasOwnProperty.call(route.query, key)
+  );
+  if (!hasPrefillParams) return true;
+  if (hasPendingRouterNavigation()) {
+    if (expectedToken) {
+      deferredPrefillCleanupToken = expectedToken;
+      if (pendingNavigation === null && isWaitingForHistoryRevert()) {
+        ensureHistoryRevertListener();
+      }
+    }
+    return false;
+  }
+  if (deferredPrefillCleanupToken === expectedToken) {
+    deferredPrefillCleanupToken = null;
+  }
   const nextQuery = { ...route.query };
   appointmentPrefillKeys.forEach(key => {
     delete nextQuery[key];
   });
+  if (pendingResourceQueryTarget !== null) {
+    if (pendingResourceQueryTarget) {
+      nextQuery.resourceId = pendingResourceQueryTarget;
+    } else {
+      delete nextQuery.resourceId;
+    }
+    delete nextQuery.resource_id;
+    delete nextQuery.specialistId;
+    delete nextQuery.specialist_id;
+  }
 
-  await router.replace({ query: nextQuery });
+  try {
+    const failure = await router.replace({ query: nextQuery });
+    return !failure;
+  } catch {
+    return false;
+  }
+};
+
+flushDeferredPrefillCleanup = () => {
+  if (calendarDisposed || hasPendingRouterNavigation()) return;
+  const token = deferredPrefillCleanupToken;
+  if (!token) return;
+  deferredPrefillCleanupToken = null;
+  clearAppointmentPrefillQuery(token).then(cleaned => {
+    if (cleaned) {
+      token.queryCleaned = true;
+    }
+  });
 };
 
 const consumeAppointmentPrefillQuery = async () => {
-  if (queryValue('action') !== 'new') return;
+  const signature = createLinkQuerySignature();
+  if (!signature) return;
+  if (
+    activePrefillToken &&
+    isActivePrefillToken(activePrefillToken) &&
+    !activePrefillToken.queryCleaned &&
+    activePrefillToken.signature === signature
+  ) {
+    await activePrefillToken.promise;
+    return;
+  }
+  if (
+    deferredPrefillCleanupToken &&
+    isActivePrefillToken(deferredPrefillCleanupToken) &&
+    !deferredPrefillCleanupToken.queryCleaned &&
+    deferredPrefillCleanupToken.signature === signature
+  ) {
+    return;
+  }
+  invalidateActivePrefill();
+  if (!isCalendarReadyForPrefill()) return;
 
   const contactId = numericQueryValue('contactId');
+  const conversationId = numericQueryValue('conversationId');
 
   openNewAppointment({
     contactId,
-    conversationId: numericQueryValue('conversationId'),
+    conversationId,
   });
 
-  try {
-    if (contactId) {
-      await formStore.loadContact(contactId);
+  prefillActivationGeneration += 1;
+  const token = {
+    entryGeneration: calendarEntryGeneration,
+    generation: prefillActivationGeneration,
+    identity: calendarIdentity(),
+    promise: null,
+    queryCleaned: false,
+    signature,
+  };
+  activePrefillToken = token;
+
+  const run = async () => {
+    const cleanupPromise = clearAppointmentPrefillQuery(token).then(cleaned => {
+      if (cleaned) {
+        token.queryCleaned = true;
+      }
+    });
+
+    try {
+      if (contactId) {
+        await formStore.loadContact(contactId, {
+          isCurrent: () => isActivePrefillToken(token),
+        });
+      }
+    } catch (error) {
+      if (isActivePrefillToken(token)) {
+        useAlert(formatErrorMessage(error));
+      }
+    } finally {
+      await cleanupPromise;
     }
-  } catch (error) {
-    useAlert(formatErrorMessage(error));
-  } finally {
-    await clearAppointmentPrefillQuery();
+  };
+
+  const promise = run().finally(() => {
+    if (activePrefillToken === token) {
+      activePrefillToken = null;
+    }
+  });
+  token.promise = promise;
+  await promise;
+};
+
+onCalendarFetchSucceeded = () => {
+  if (!isAppointmentPage.value && queryValue('action') === 'new') {
+    consumeAppointmentPrefillQuery();
   }
 };
 
 const handleDrawerClose = () => {
+  invalidateActivePrefill();
   appointmentContactPanelOpen.value = false;
   appointmentDeleteDialogRef.value?.close();
   showAppointmentConversationPanel.value = false;
@@ -1639,20 +2228,19 @@ const syncCalendarContextToAppointment = appointment => {
       resource => Number(resource.id) === resourceId
     )
   ) {
-    calendarStore.setSelectedResources([
-      ...calendarStore.selectedResourceIds,
-      resourceId,
-    ]);
+    calendarStore.setSelectedResources([resourceId]);
+    syncResourceFilterQuery([resourceId]);
     calendarContextChanged = true;
   }
 
   if (calendarContextChanged) {
-    isCalendarLoaded.value = false;
+    invalidateLoadedCalendar();
     calendarStore.syncAppointment(appointment);
   }
 };
 
 const openEditAppointment = appointment => {
+  invalidateActivePrefill();
   formStore.openEdit(appointment);
   savedFormSnapshot.value = JSON.stringify(formStore.form);
   appointmentPageTab.value = 'appointment';
@@ -1684,6 +2272,7 @@ const handleSelectAppointment = appointment => {
 const consumeAppointmentOpenQuery = async () => {
   const appointmentId = numericQueryValue('appointmentId');
   if (!appointmentId) return false;
+  invalidateActivePrefill();
 
   const nextQuery = { ...route.query };
   delete nextQuery.appointmentId;
@@ -1700,6 +2289,7 @@ const consumeAppointmentOpenQuery = async () => {
 };
 
 const openAppointmentFromRoute = async () => {
+  invalidateActivePrefill();
   appointmentOpenGeneration += 1;
   const generation = appointmentOpenGeneration;
   const appointmentId = Number(route.params?.appointmentId);
@@ -2063,9 +2653,9 @@ const resetAppointmentFilters = async () => {
   calendarStore.resetFilters();
   customFieldFilters.value = {};
   calendarStore.setCustomAttributeFilters({});
-  calendarStore.setSelectedResources(
-    filterableResources.value.map(resource => resource.id)
-  );
+  const fallbackIds = defaultFallbackResourceIds();
+  calendarStore.setSelectedResources(fallbackIds);
+  syncResourceFilterQuery(fallbackIds);
   syncAppointmentFilterDraft();
   await fetchCalendar();
 };
@@ -2739,27 +3329,299 @@ watch(
   { immediate: true }
 );
 
+const setupRouterNavigationTracking = () => {
+  if (
+    typeof router?.beforeEach !== 'function' ||
+    typeof router?.afterEach !== 'function'
+  ) {
+    return;
+  }
+
+  const routeNavigationGenerations = new WeakMap();
+
+  const matchesPendingHistoryTarget = to => {
+    if (!pendingNavigation || pendingNavigation.source !== 'history') {
+      return false;
+    }
+    if (!to) return true;
+    const knownGeneration =
+      routeNavigationGenerations.get(to) ??
+      (to.redirectedFrom
+        ? routeNavigationGenerations.get(to.redirectedFrom)
+        : undefined);
+    if (knownGeneration !== undefined) {
+      return knownGeneration === pendingNavigation.generation;
+    }
+    if (pendingNavigation.targetRoute !== null) {
+      return (
+        to === pendingNavigation.targetRoute ||
+        to.redirectedFrom === pendingNavigation.targetRoute
+      );
+    }
+    if (pendingNavigation.targetFullPath === null) return true;
+    return (
+      to.fullPath === pendingNavigation.targetFullPath ||
+      to.redirectedFrom?.fullPath === pendingNavigation.targetFullPath
+    );
+  };
+
+  const trackHistoryRevertIfNeeded = (nav, failure) => {
+    if (
+      !nav ||
+      nav.source !== 'history' ||
+      !nav.historyDelta ||
+      nav.historyPoppedPosition === null ||
+      isNavigationFailure(failure, NavigationFailureType.cancelled)
+    ) {
+      return;
+    }
+    const expectedPosition = nav.historyPoppedPosition - nav.historyDelta;
+    if (router.options?.history?.state?.position !== expectedPosition) {
+      pendingHistoryRevertPosition = expectedPosition;
+    }
+  };
+
+  const handleNavigationSettled = () => {
+    if (calendarDisposed || pendingNavigation !== null) return;
+    if (isWaitingForHistoryRevert()) {
+      if (deferredPrefillCleanupToken) {
+        ensureHistoryRevertListener();
+      }
+      return;
+    }
+    clearHistoryRevertListener();
+    flushDeferredPrefillCleanup();
+  };
+
+  ensureHistoryRevertListener = () => {
+    if (
+      calendarDisposed ||
+      removeHistoryRevertListener ||
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    const onPopstate = () => {
+      if (calendarDisposed || !deferredPrefillCleanupToken) {
+        clearHistoryRevertListener();
+        return;
+      }
+      if (pendingNavigation !== null || isWaitingForHistoryRevert()) {
+        return;
+      }
+      clearHistoryRevertListener();
+      flushDeferredPrefillCleanup();
+    };
+    window.addEventListener('popstate', onPopstate);
+    removeHistoryRevertListener = () => {
+      window.removeEventListener('popstate', onPopstate);
+    };
+  };
+
+  const removeBeforeEach = router.beforeEach(to => {
+    if (calendarDisposed || !to || !pendingNavigation) return;
+    if (routeNavigationGenerations.has(to)) return;
+    if (pendingNavigation.source === 'programmatic') {
+      routeNavigationGenerations.set(to, pendingNavigation.generation);
+      return;
+    }
+    if (
+      pendingNavigation.source === 'history' &&
+      pendingNavigation.targetRoute === null &&
+      (pendingNavigation.targetFullPath === null ||
+        to.fullPath === pendingNavigation.targetFullPath ||
+        to.redirectedFrom?.fullPath === pendingNavigation.targetFullPath)
+    ) {
+      pendingNavigation.targetRoute = to.redirectedFrom || to;
+      routeNavigationGenerations.set(to, pendingNavigation.generation);
+      if (to.redirectedFrom) {
+        routeNavigationGenerations.set(
+          to.redirectedFrom,
+          pendingNavigation.generation
+        );
+      }
+    }
+  });
+
+  const removeAfterEach = router.afterEach((to, _from, failure) => {
+    if (!failure) {
+      pendingNavigation = null;
+      pendingHistoryRevertPosition = null;
+      clearHistoryRevertListener();
+      handleNavigationSettled();
+      return;
+    }
+    if (isNavigationFailure(failure, NavigationFailureType.cancelled)) {
+      if (
+        pendingNavigation?.source === 'history' &&
+        to &&
+        (pendingNavigation.targetRoute === to ||
+          pendingNavigation.targetRoute === to.redirectedFrom)
+      ) {
+        pendingNavigation.targetRoute = null;
+      }
+      return;
+    }
+    if (matchesPendingHistoryTarget(to)) {
+      const settledNav = pendingNavigation;
+      pendingNavigation = null;
+      trackHistoryRevertIfNeeded(settledNav, failure);
+    }
+    handleNavigationSettled();
+  });
+
+  const removeOnError =
+    typeof router.onError === 'function'
+      ? router.onError((_error, to) => {
+          if (matchesPendingHistoryTarget(to)) {
+            const settledNav = pendingNavigation;
+            pendingNavigation = null;
+            trackHistoryRevertIfNeeded(settledNav, null);
+          }
+          handleNavigationSettled();
+        })
+      : null;
+
+  const removeHistoryListener =
+    typeof router.options?.history?.listen === 'function'
+      ? router.options.history.listen((to, _from, info) => {
+          if (calendarDisposed || router.listening === false) return;
+          const historyState = router.options?.history?.state;
+          const poppedPosition =
+            typeof historyState?.position === 'number'
+              ? historyState.position
+              : null;
+          const delta = typeof info?.delta === 'number' ? info.delta : 0;
+          latestNavigationGeneration += 1;
+          pendingHistoryRevertPosition = null;
+          clearHistoryRevertListener();
+          pendingNavigation = {
+            generation: latestNavigationGeneration,
+            source: 'history',
+            targetRoute: null,
+            targetFullPath: resolveRouterFullPath(to) ?? String(to ?? ''),
+            historyDelta: delta,
+            historyPoppedPosition: poppedPosition,
+          };
+        })
+      : null;
+
+  const wrapRouterMethod = methodName => {
+    const original = router[methodName];
+    if (typeof original !== 'function') return null;
+
+    const wrapped = function wrappedRouterNavigation(...args) {
+      if (calendarDisposed) {
+        return original.apply(this, args);
+      }
+      latestNavigationGeneration += 1;
+      const generation = latestNavigationGeneration;
+      pendingHistoryRevertPosition = null;
+      clearHistoryRevertListener();
+      pendingNavigation = {
+        generation,
+        source: 'programmatic',
+        targetRoute: null,
+        targetFullPath: null,
+        historyDelta: 0,
+        historyPoppedPosition: null,
+      };
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        if (pendingNavigation?.generation === generation) {
+          pendingNavigation = null;
+        }
+        handleNavigationSettled();
+      };
+      try {
+        const result = original.apply(this, args);
+        if (result && typeof result.finally === 'function') {
+          return result.finally(settle);
+        }
+        settle();
+        return result;
+      } catch (error) {
+        settle();
+        throw error;
+      }
+    };
+
+    router[methodName] = wrapped;
+    return () => {
+      if (router[methodName] === wrapped) {
+        router[methodName] = original;
+      }
+    };
+  };
+
+  const restorePush = wrapRouterMethod('push');
+  const restoreReplace = wrapRouterMethod('replace');
+
+  teardownRouterNavigationTracking = () => {
+    removeBeforeEach?.();
+    removeAfterEach?.();
+    removeOnError?.();
+    removeHistoryListener?.();
+    restorePush?.();
+    restoreReplace?.();
+    clearHistoryRevertListener();
+    ensureHistoryRevertListener = () => {};
+    pendingNavigation = null;
+    pendingHistoryRevertPosition = null;
+    deferredPrefillCleanupToken = null;
+  };
+};
+
 onBeforeUnmount(() => {
   calendarDisposed = true;
+  teardownRouterNavigationTracking?.();
+  teardownRouterNavigationTracking = null;
+  invalidateActivePrefill();
   providerActionGeneration += 1;
   activeProviderAction = null;
   providerCommandsStore.ui.operationId += 1;
   providerCommandsStore.ui.isExecuting = false;
   providerCommandsStore.ui.error = null;
   handleDrawerClose();
+  closeSpecialistEditor();
+  referencesStore.invalidateContext?.();
 });
 
 const handleAppointmentRouteState = async () => {
+  if (
+    calendarDisposed ||
+    !calendarMounted ||
+    activeCalendarIdentity !== calendarIdentity()
+  ) {
+    return;
+  }
   if (isAppointmentPage.value) {
     await openAppointmentFromRoute();
     return;
   }
 
-  if (await consumeAppointmentOpenQuery()) return;
+  if (numericQueryValue('appointmentId')) {
+    await consumeAppointmentOpenQuery();
+    return;
+  }
   if (formStore.isOpen && formStore.mode === 'edit') {
     handleDrawerClose();
   }
   await consumeAppointmentPrefillQuery();
+};
+
+const retryCalendarPage = async () => {
+  try {
+    await loadPage();
+    if (!calendarDisposed && !isAppointmentPage.value) {
+      await handleAppointmentRouteState();
+    }
+  } catch {
+    // calendarStore.ui.error already exposes the failure state to SchedulingErrorState.
+  }
 };
 
 const retryAppointmentPage = async () => {
@@ -2772,24 +3634,6 @@ const retryAppointmentPage = async () => {
       appointmentPageError.value = formatErrorMessage(error);
     }
   }
-};
-
-const calendarEntryDate = () => {
-  const value = queryValue('date');
-  if (typeof value !== 'string') return undefined;
-  // Reject invalid date-only values before they reach the range builders.
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const [year, month, day] = value.split('-').map(Number);
-    const date = new Date(year, month - 1, day, 12);
-    return date.getFullYear() === year &&
-      date.getMonth() === month - 1 &&
-      date.getDate() === day
-      ? calendarDayAnchor(date, workspaceTimezone.value).toISOString()
-      : undefined;
-  }
-  return Number.isNaN(new Date(value).getTime())
-    ? undefined
-    : calendarTodayAnchor(value, workspaceTimezone.value).toISOString();
 };
 
 watch(
@@ -2810,7 +3654,7 @@ watch(
       if (date && queryValue('date') !== appliedDateQuery) {
         calendarStore.setAnchorDate(date);
         appliedDateQuery = queryValue('date');
-        isCalendarLoaded.value = false;
+        invalidateLoadedCalendar();
       }
       if (!isCalendarLoaded.value || calendarStore.ui.error)
         await fetchCalendar();
@@ -2820,15 +3664,65 @@ watch(
 
 watch(
   () => [
-    route.query?.appointmentId,
-    route.query?.action,
-    route.query?.contactId,
-    route.query?.conversationId,
+    calendarStore.lastSucceededRequestId,
+    calendarStore.isCurrentContextLoaded,
+  ],
+  ([lastSucceededRequestId, isCurrentContextLoaded]) => {
+    if (
+      calendarDisposed ||
+      !calendarMounted ||
+      activeCalendarIdentity !== calendarIdentity() ||
+      !hasStoreFetchFreshness() ||
+      !isCurrentContextLoaded ||
+      !lastSucceededRequestId
+    ) {
+      return;
+    }
+    isCalendarLoaded.value = true;
+    loadedCalendarIdentity = activeCalendarIdentity;
+    onCalendarFetchSucceeded?.();
+  }
+);
+
+watch(
+  [
+    () => route.query?.resourceId,
+    () => route.query?.resource_id,
+    () => route.query?.specialistId,
+    () => route.query?.specialist_id,
   ],
   async () => {
-    if (!isAppointmentPage.value) {
-      await handleAppointmentRouteState();
+    if (
+      !calendarMounted ||
+      activeCalendarIdentity !== calendarIdentity() ||
+      isAppointmentPage.value ||
+      numericQueryValue('appointmentId')
+    )
+      return;
+
+    const currentRouteId = String(routeResourceIdQuery() || '');
+    if (
+      pendingResourceQueryTarget !== null &&
+      currentRouteId !== pendingResourceQueryTarget
+    ) {
+      staleRouteObservedWhilePending = true;
+      return;
     }
+
+    const resolvedRouteIds = resolveRouteResourceIds();
+    const targetIds = resolvedRouteIds.length
+      ? resolvedRouteIds
+      : defaultFallbackResourceIds();
+    if (!isResourceQueryClean(targetIds)) {
+      syncResourceFilterQuery(targetIds);
+    }
+
+    if (
+      areResourceSelectionsEqual(calendarStore.selectedResourceIds, targetIds)
+    )
+      return;
+    calendarStore.setSelectedResources(targetIds);
+    await fetchCalendar();
   }
 );
 
@@ -2843,10 +3737,37 @@ watch(
     )
       return;
     const date = calendarEntryDate();
-    if (!date) return;
+    if (!date) {
+      appliedDateQuery = undefined;
+      return;
+    }
     appliedDateQuery = queryValue('date');
     calendarStore.setAnchorDate(date);
     await fetchCalendar();
+  }
+);
+
+watch(
+  [
+    () => queryValue('appointmentId'),
+    () => queryValue('action'),
+    () => queryValue('contactId'),
+    () => queryValue('conversationId'),
+    () => queryValue('date'),
+    () => queryValue('source'),
+  ],
+  async (nextValues, previousValues = []) => {
+    if (nextValues.every((value, index) => value === previousValues[index])) {
+      return;
+    }
+    if (
+      !calendarMounted ||
+      activeCalendarIdentity !== calendarIdentity() ||
+      isAppointmentPage.value
+    ) {
+      return;
+    }
+    await handleAppointmentRouteState();
   }
 );
 
@@ -2865,9 +3786,16 @@ const enterCalendarPage = async () => {
   }
   activeCalendarIdentity = identity;
   appliedDateQuery = queryValue('date');
+  resourceQuerySyncGeneration += 1;
+  inFlightResourceQueryCount = 0;
+  pendingResourceQueryTarget = null;
+  staleRouteObservedWhilePending = false;
   handleDrawerClose();
-  isCalendarLoaded.value = false;
-  referencesStore.clearCalendarReferences();
+  closeSpecialistEditor();
+  pageFetchGeneration += 1;
+  invalidateActivePrefill();
+  invalidateLoadedCalendar();
+  referencesStore.clearCalendarReferences(route.params.accountId);
   calendarStore.setWorkspaceTimezone(workspaceTimezone.value);
   calendarStore.enterCalendar({
     accountId: route.params.accountId,
@@ -2902,12 +3830,25 @@ watch([() => route.params.accountId, () => currentUser.value?.id], () => {
 
 onMounted(() => {
   calendarMounted = true;
+  setupRouterNavigationTracking();
   return enterCalendarPage();
 });
 </script>
 
 <template>
   <section class="relative flex flex-1 min-h-0 overflow-hidden bg-n-surface-1">
+    <SchedulingSpecialistsSidebar
+      v-if="!isAppointmentPage"
+      :active-resources="filterableResources"
+      :archived-resources="archivedResources"
+      :selected-resource-ids="calendarStore.selectedResourceIds"
+      :is-loading="Boolean(referencesStore.ui?.isLoadingResources)"
+      :can-manage="canManageScheduling"
+      @toggle-specialist="toggleSpecialistFilter"
+      @create-specialist="openCreateSpecialist"
+      @edit-specialist="openEditSpecialist"
+      @restore-specialist="restoreSpecialist"
+    />
     <div
       v-show="!isAppointmentPage"
       class="flex min-w-0 flex-1 flex-col overflow-hidden"
@@ -2968,12 +3909,15 @@ onMounted(() => {
           <div class="min-w-0 flex-1">
             <SchedulingResourceFilter
               compact
+              single-select
+              :can-manage="canManageScheduling"
               :resources="filterableResources"
+              :archived-resources="archivedResources"
               :model-value="calendarStore.selectedResourceIds"
-              @update:model-value="
-                calendarStore.setSelectedResources($event);
-                fetchCalendar();
-              "
+              @update:model-value="applySpecialistFilter($event)"
+              @create-specialist="openCreateSpecialist"
+              @edit-specialist="openEditSpecialist"
+              @restore-specialist="restoreSpecialist"
             />
           </div>
           <Button
@@ -2984,6 +3928,17 @@ onMounted(() => {
             :aria-label="$t('SCHEDULING.TOOLBAR.FILTERS')"
             @click="openAppointmentFilterDialog"
           />
+          <Button
+            v-if="canManageScheduling"
+            size="sm"
+            color="slate"
+            variant="ghost"
+            icon="i-lucide-settings"
+            data-testid="mobile-scheduling-settings-button"
+            :aria-label="$t('SCHEDULING.SIDEBAR.SETTINGS_BUTTON')"
+            :title="$t('SCHEDULING.SIDEBAR.SETTINGS_BUTTON')"
+            @click="openSchedulingSettings"
+          />
         </template>
         <template #leading>
           <SchedulingViewSwitcher
@@ -2993,15 +3948,6 @@ onMounted(() => {
           />
         </template>
         <template #actions>
-          <SchedulingResourceFilter
-            compact
-            :resources="filterableResources"
-            :model-value="calendarStore.selectedResourceIds"
-            @update:model-value="
-              calendarStore.setSelectedResources($event);
-              fetchCalendar();
-            "
-          />
           <Button
             size="sm"
             color="slate"
@@ -3015,6 +3961,18 @@ onMounted(() => {
             :label="$t('SCHEDULING.CALENDAR.NEW_APPOINTMENT')"
             icon="i-lucide-plus"
             @click="openNewAppointment"
+          />
+          <Button
+            v-if="canManageScheduling"
+            size="sm"
+            color="slate"
+            variant="ghost"
+            icon="i-lucide-settings"
+            data-testid="scheduling-settings-button"
+            class="!size-8 !text-n-slate-11 hover:!text-n-slate-12"
+            :aria-label="$t('SCHEDULING.SIDEBAR.SETTINGS_BUTTON')"
+            :title="$t('SCHEDULING.SIDEBAR.SETTINGS_BUTTON')"
+            @click="openSchedulingSettings"
           />
         </template>
       </SchedulingToolbar>
@@ -3047,7 +4005,7 @@ onMounted(() => {
             v-else-if="calendarStore.ui.error"
             :title="$t('SCHEDULING.GENERAL.ERROR_TITLE')"
             :description="calendarErrorDescription"
-            @retry="loadPage"
+            @retry="retryCalendarPage"
           />
 
           <SchedulingCalendarGrid
@@ -3132,7 +4090,7 @@ onMounted(() => {
         :class="
           isAppointmentPage
             ? 'flex min-h-0 min-w-0 flex-1'
-            : 'modal-mask fixed inset-0 z-[110] bg-black/35 p-3 backdrop-blur-[4px]'
+            : 'modal-mask fixed inset-0 z-[110] bg-n-black/35 p-3 backdrop-blur-[4px]'
         "
       >
         <div :class="appointmentDrawerModalClass">
@@ -4206,6 +5164,16 @@ onMounted(() => {
                   :appointment-id="formStore.selectedAppointment.id"
                 />
               </fieldset>
+              <CrmEntityTasksSection
+                v-if="
+                  crmTasksEnabled &&
+                  formStore.mode === 'edit' &&
+                  formStore.selectedAppointment?.id
+                "
+                :appointment="formStore.selectedAppointment"
+                :timezone="workspaceTimezone"
+                compact
+              />
             </div>
           </aside>
 
@@ -4448,6 +5416,13 @@ onMounted(() => {
       "
       :is-loading="formStore.ui.isSaving"
       @confirm="handleLocalOnlyCancelConfirm"
+    />
+
+    <SchedulingSpecialistEditorDrawer
+      v-model="specialistEditorOpen"
+      :resource="specialistEditorResource"
+      @saved="refreshAfterSpecialistChange"
+      @deleted="refreshAfterSpecialistChange"
     />
   </section>
 </template>

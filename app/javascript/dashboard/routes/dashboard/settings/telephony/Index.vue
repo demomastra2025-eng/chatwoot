@@ -797,7 +797,7 @@ onMounted(async () => {
       <div
         v-if="!telephonyInboxes.length && !isVoiceFeatureEnabled"
         data-testid="telephony-empty-state"
-        class="rounded-2xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
+        class="rounded-xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
       >
         <p class="mb-1 font-medium text-n-slate-12">
           {{ $t('TELEPHONY_SETTINGS.EMPTY_TITLE') }}
@@ -867,7 +867,7 @@ onMounted(async () => {
         <div
           v-if="!telephonyInboxes.length && activeMainTab !== 'autodialer'"
           data-testid="telephony-empty-state"
-          class="rounded-2xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
+          class="rounded-xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
         >
           <p class="mb-1 font-medium text-n-slate-12">
             {{ $t('TELEPHONY_SETTINGS.EMPTY_TITLE') }}
@@ -880,7 +880,7 @@ onMounted(async () => {
         <section
           v-show="activeMainTab === 'routing' && telephonyInboxes.length > 0"
           data-testid="telephony-unified-routing"
-          class="rounded-2xl border border-n-weak bg-n-solid-1 p-5 flex flex-col gap-5"
+          class="rounded-xl border border-n-weak bg-n-solid-1 p-5 flex flex-col gap-5"
         >
           <div
             class="flex flex-col gap-3 border-b border-n-weak pb-4 md:flex-row md:items-center md:justify-between"
@@ -1603,7 +1603,7 @@ onMounted(async () => {
             v-for="inbox in voiceInboxes"
             :key="inbox.id"
             data-testid="telephony-phone-card"
-            class="rounded-2xl border border-n-weak bg-n-solid-1 p-5 flex flex-col gap-4"
+            class="rounded-xl border border-n-weak bg-n-solid-1 p-5 flex flex-col gap-4"
           >
             <div
               class="flex flex-col gap-1 border-b border-n-weak pb-3 sm:flex-row sm:items-center sm:justify-between"
@@ -1723,7 +1723,7 @@ onMounted(async () => {
                   >
                     {{
                       $t(
-                        'INBOX_MGMT.ADD.VOICE.VIRTUAL_PBX.EMPLOYEE_EXTENSION.LABEL'
+                        'INBOX_MGMT.ADD.VOICE.VIRTUAL_PBX.INTERNAL_EXTENSION.LABEL'
                       )
                     }}
                     <input
@@ -1734,7 +1734,7 @@ onMounted(async () => {
                       type="text"
                       :placeholder="
                         $t(
-                          'INBOX_MGMT.ADD.VOICE.VIRTUAL_PBX.EMPLOYEE_EXTENSION.PLACEHOLDER'
+                          'INBOX_MGMT.ADD.VOICE.VIRTUAL_PBX.INTERNAL_EXTENSION.PLACEHOLDER'
                         )
                       "
                     />

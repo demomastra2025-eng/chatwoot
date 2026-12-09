@@ -614,4 +614,29 @@ describe('sidebarVisibility', () => {
         SIDEBAR_VISIBILITY_CURRENT_VERSION,
     });
   });
+
+  it('hides flat Catalog:Products and Catalog:Services when Catalog is hidden', () => {
+    const items = [
+      {
+        name: 'Contacts',
+        children: [
+          { name: 'Companies' },
+          { name: 'All Contacts', visibilityKey: 'Contacts:All' },
+          { name: 'Catalog Products', visibilityKey: 'Catalog:Products' },
+          { name: 'Catalog Services', visibilityKey: 'Catalog:Services' },
+          { name: 'Duplicates', visibilityKey: 'Contacts:Duplicates' },
+        ],
+      },
+    ];
+
+    const filtered = filterSidebarMenuItems(
+      items,
+      currentSettings(['Catalog'])
+    );
+    expect(filtered[0].children.map(child => child.name)).toEqual([
+      'Companies',
+      'All Contacts',
+      'Duplicates',
+    ]);
+  });
 });

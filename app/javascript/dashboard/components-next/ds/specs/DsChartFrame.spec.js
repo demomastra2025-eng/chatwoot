@@ -311,6 +311,105 @@ describe('DsChartFrame', () => {
         'Share of the first stage',
       ]);
     });
+
+    it('renders step-to-step conversion % on funnel bars, tooltip and table when stepConversion is enabled', async () => {
+      const wrapper = mount(DsChartFrame, {
+        props: {
+          kind: 'bars',
+          labels: ['Leads', 'Booked', 'Visited'],
+          series: [{ key: 'funnel', label: 'Count', values: [100, 40, 30] }],
+          stepConversion: true,
+        },
+      });
+
+      const metas = wrapper
+        .findAll('[data-test-id="ds-chart-bar-meta"]')
+        .map(node => node.text());
+      expect(metas).toEqual(['· 100%', '→ 40% · 40%', '→ 75% · 30%']);
+
+      await wrapper
+        .findAll('[data-test-id="ds-chart-bars"] > div')[2]
+        .trigger('focus');
+      const tooltipText = wrapper
+        .find('[data-test-id="ds-chart-tooltip"]')
+        .text();
+      expect(tooltipText).toContain('Conversion from previous stage');
+      expect(tooltipText).toContain('75%');
+
+      await wrapper
+        .find('[data-test-id="ds-chart-table-toggle"]')
+        .trigger('click');
+      const header = wrapper.findAll('[data-test-id="ds-chart-table"] th');
+      expect(header.map(th => th.text())).toEqual([
+        'Stage',
+        'Count',
+        'Conversion from previous stage',
+        'Share of the first stage',
+      ]);
+    });
+    it('reserves identical fixed 192px outer frame height across loading, empty, and error states', () => {
+      const loading = mount(DsChartFrame, {
+        props: { kind: 'bars', loading: true },
+      });
+      const empty = mount(DsChartFrame, {
+        props: { kind: 'bars', labels: [], series: [] },
+      });
+      const error = mount(DsChartFrame, {
+        props: { kind: 'bars', error: true, labels: stages, series: [funnel] },
+      });
+
+      expect(
+        loading.get('[data-test-id="ds-chart-state-frame"]').attributes('style')
+      ).toContain('height: 192px');
+      expect(
+        empty.get('[data-test-id="ds-chart-state-frame"]').attributes('style')
+      ).toContain('height: 192px');
+      expect(
+        error.get('[data-test-id="ds-chart-state-frame"]').attributes('style')
+      ).toContain('height: 192px');
+    });
+
+    it.each([1, 8, 20])(
+      'reserves fixed 192px outer frame height in data and table views for %i bars (CLS = 0)',
+      async barCount => {
+        const barLabels = Array.from(
+          { length: barCount },
+          (_, index) => `Agent ${index + 1}`
+        );
+        const barValues = Array.from(
+          { length: barCount },
+          (_, index) => (barCount - index) * 10
+        );
+        const dataWrapper = mount(DsChartFrame, {
+          props: {
+            kind: 'bars',
+            labels: barLabels,
+            series: [{ key: 'sla', label: 'SLA', values: barValues }],
+          },
+        });
+
+        expect(
+          dataWrapper
+            .get('[data-test-id="ds-chart-data-frame"]')
+            .attributes('style')
+        ).toContain('height: 192px');
+        expect(
+          dataWrapper.get('[data-test-id="ds-chart-bars-viewport"]').classes()
+        ).toContain('overflow-y-auto');
+        expect(
+          dataWrapper.findAll('[data-test-id="ds-chart-bar"]')
+        ).toHaveLength(barCount);
+
+        await dataWrapper
+          .get('[data-test-id="ds-chart-table-toggle"]')
+          .trigger('click');
+        expect(
+          dataWrapper
+            .get('[data-test-id="ds-chart-data-frame"]')
+            .attributes('style')
+        ).toContain('height: 192px');
+      }
+    );
   });
 
   describe('states', () => {
@@ -339,5 +438,226 @@ describe('DsChartFrame', () => {
         'opacity-60'
       );
     });
+  });
+});
+
+describe('async chart layout reservations', () => {
+  it('keeps the table action in the header before data arrives', async () => {
+    const wrapper = mount(DsChartFrame, { props: { loading: true } });
+    const toggle = wrapper.get('[data-test-id="ds-chart-table-toggle"]');
+    expect(toggle.attributes('disabled')).toBeDefined();
+    const text = toggle.text();
+    await wrapper.setProps({
+      labels: ['Day'],
+      series: [{ key: 'a', label: 'A', values: [1] }],
+      loading: false,
+    });
+    expect(wrapper.get('[data-test-id="ds-chart-table-toggle"]').text()).toBe(
+      text
+    );
+    expect(
+      wrapper
+        .get('[data-test-id="ds-chart-table-toggle"]')
+        .attributes('disabled')
+    ).toBeUndefined();
+  });
+
+  it.each([null, { key: 'b', label: 'Messages', values: [] }])(
+    'reserves the exact SVG pixel height while loading',
+    async secondary => {
+      const wrapper = mount(DsChartFrame, {
+        props: { loading: true, secondary },
+      });
+      const reservation = wrapper.get('[data-test-id="ds-chart-reservation"]');
+      const reservedMainHeight =
+        reservation.element.firstElementChild.style.height;
+      await wrapper.setProps({
+        labels: ['Day'],
+        series: [{ key: 'a', label: 'A', values: [1] }],
+        loading: false,
+      });
+      const svgMainHeight = wrapper.get('[data-test-id="ds-chart-main"]')
+        .element.style.height;
+      expect(reservedMainHeight).toBe(svgMainHeight);
+    }
+  );
+});
+
+it('keeps initial zero-valued bars behind the loading reservation until all data arrives', async () => {
+  const wrapper = mount(DsChartFrame, {
+    props: {
+      kind: 'bars',
+      labels: ['Inquiries'],
+      series: [{ key: 'a', label: 'A', values: [0] }],
+      loading: true,
+      initialLoading: true,
+    },
+  });
+  expect(wrapper.find('[data-test-id="ds-chart-data-frame"]').exists()).toBe(
+    false
+  );
+  expect(wrapper.find('[data-state="loading"]').exists()).toBe(true);
+  await wrapper.setProps({
+    initialLoading: false,
+    loading: false,
+    series: [{ key: 'a', label: 'A', values: [6] }],
+  });
+  expect(wrapper.find('[data-test-id="ds-chart-data-frame"]').exists()).toBe(
+    true
+  );
+});
+
+describe('normalized chart scale and strict integer ticks', () => {
+  it('never renders duplicate 1 / 1 Y-axis ticks when all values are zero', () => {
+    const wrapper = mount(DsChartFrame, {
+      props: {
+        labels: ['20.11', '21.11', '22.11'],
+        series: [
+          { key: 'resolved', label: 'Закрыто ИИ', values: [0, 0, 0] },
+          { key: 'handoff', label: 'Передано оператору', values: [0, 0, 0] },
+        ],
+      },
+    });
+    const yLabels = wrapper
+      .get('[data-test-id="ds-chart-main"]')
+      .findAll('text[text-anchor="end"]')
+      .map(node => node.text());
+
+    expect(yLabels).toEqual(['0', '1', '2']);
+    expect(new Set(yLabels).size).toBe(yLabels.length);
+  });
+
+  it('keeps crisp 1:1 CSS pixel height and proportional 11px labels on both desktop (1440px) and mobile (390px)', async () => {
+    let resizeCallback = null;
+    const OriginalResizeObserver = global.ResizeObserver;
+    global.ResizeObserver = function MockResizeObserver(cb) {
+      resizeCallback = cb;
+      this.observe = () => {};
+      this.disconnect = () => {};
+    };
+
+    try {
+      const dayLabels = Array.from({ length: 14 }, (_, idx) => `Д${idx + 1}`);
+      const wrapper = mount(DsChartFrame, {
+        props: {
+          labels: dayLabels,
+          series: [{ key: 'a', label: 'A', values: dayLabels.map(() => 0) }],
+        },
+      });
+
+      resizeCallback?.([{ contentRect: { width: 1080 } }]);
+      await wrapper.vm.$nextTick();
+
+      const desktopSvg = wrapper.get('[data-test-id="ds-chart-main"]');
+      expect(desktopSvg.attributes('viewBox')).toBe('0 0 1080 200');
+      expect(desktopSvg.element.style.height).toBe('200px');
+      const desktopAxisLabel = desktopSvg.get('text[text-anchor="end"]');
+      expect(desktopAxisLabel.classes()).toContain('text-[11px]');
+      const desktopXTicks = desktopSvg.findAll('text[text-anchor="middle"]');
+      expect(desktopXTicks.length).toBe(5);
+
+      resizeCallback?.([{ contentRect: { width: 342 } }]);
+      await wrapper.vm.$nextTick();
+
+      const mobileSvg = wrapper.get('[data-test-id="ds-chart-main"]');
+      expect(mobileSvg.attributes('viewBox')).toBe('0 0 342 200');
+      expect(mobileSvg.element.style.height).toBe('200px');
+      const mobileXTicks = mobileSvg.findAll('text[text-anchor="middle"]');
+      expect(mobileXTicks.length).toBe(4);
+    } finally {
+      global.ResizeObserver = OriginalResizeObserver;
+    }
+  });
+
+  it('renders kind="executive-bars" with dashed baseline, overlay bars, dark hover tooltip, and hides table toggle when showTableToggle=false', async () => {
+    const wrapper = mountLine({
+      title: 'Динамика обращений',
+      kind: 'executive-bars',
+      showTableToggle: false,
+      labels: ['1 мая', '2 мая', '3 мая'],
+      series: [{ key: 'cur', label: 'Обращения', values: [10, 20, 15] }],
+      overlay: { key: 'ov', label: 'Записи', values: [4, 8, 6] },
+      baseline: { key: 'prev', label: 'Прошлый период', values: [8, 16, 12] },
+    });
+
+    expect(
+      wrapper.find('[data-test-id="ds-chart-table-toggle"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-test-id="ds-chart-baseline"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.findAll('[data-test-id="ds-chart-bar"]')).toHaveLength(3);
+
+    const execGroup = wrapper.get('[data-test-id="ds-chart-executive-bars"]');
+    await execGroup.trigger('focus');
+    const tooltip = wrapper.get('[data-test-id="ds-chart-tooltip"]');
+    expect(tooltip.text()).toContain('3 мая');
+    expect(tooltip.text()).toContain('15');
+  });
+
+  it('renders kind="funnel" with unclipped full labels, clamped step conversions <= 100%, and bottom summary', () => {
+    const wrapper = mountLine({
+      title: 'Воронка записей',
+      kind: 'funnel',
+      stepConversion: true,
+      showTableToggle: false,
+      labels: ['Обращения', 'Записи', 'Состоявшиеся визиты'],
+      series: [{ key: 'funnel', label: 'Этап', values: [10, 80, 5] }],
+      summaryLabel: 'Итоговая конверсия',
+      summaryValue: '50%',
+    });
+
+    expect(
+      wrapper.find('[data-test-id="ds-chart-table-toggle"]').exists()
+    ).toBe(false);
+    const funnel = wrapper.get('[data-test-id="ds-chart-funnel"]');
+    expect(funnel.text()).toContain('Состоявшиеся визиты');
+    expect(funnel.text()).not.toContain('800%');
+    expect(funnel.text()).toContain('Итоговая конверсия');
+    expect(funnel.text()).toContain('50%');
+    const pcts = funnel
+      .findAll(
+        '[data-test-id="ds-funnel-step-conv"], [data-test-id="ds-funnel-pct"], [data-test-id="ds-funnel-summary"] strong'
+      )
+      .flatMap(node =>
+        [...node.text().matchAll(/(\d+(?:[.,]\d+)?)%/g)].map(m =>
+          Number(m[1].replace(',', '.'))
+        )
+      );
+    expect(pcts.length).toBeGreaterThan(0);
+    pcts.forEach(p => {
+      expect(p).toBeLessThanOrEqual(100);
+      expect(p).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  it('QA R2 #13: resets hover index when data shrinks and normalizes non-finite inputs without NaN', async () => {
+    const wrapper = mountLine({
+      kind: 'executive-bars',
+      labels: ['Day 1', 'Day 2'],
+      series: [{ key: 'count', label: 'Count', values: [10, 20] }],
+    });
+
+    const execGroup = wrapper.get('[data-test-id="ds-chart-executive-bars"]');
+    await execGroup.trigger('focus');
+    expect(wrapper.get('[data-test-id="ds-chart-tooltip"]').text()).toContain(
+      '20'
+    );
+
+    await wrapper.setProps({
+      labels: ['Day 1'],
+      series: [{ key: 'count', label: 'Count', values: [10] }],
+    });
+    expect(wrapper.find('[data-test-id="ds-chart-tooltip"]').exists()).toBe(
+      false
+    );
+
+    const badFunnel = mountLine({
+      kind: 'funnel',
+      stepConversion: true,
+      labels: ['A', 'B', 'C'],
+      series: [{ key: 'f', label: 'Stage', values: [10, 'bad', 3] }],
+    });
+    expect(badFunnel.text()).not.toContain('NaN');
   });
 });

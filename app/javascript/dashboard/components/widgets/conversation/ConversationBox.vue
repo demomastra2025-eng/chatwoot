@@ -5,6 +5,10 @@ import DashboardAppFrame from '../DashboardApp/Frame.vue';
 import EmptyState from './EmptyState/EmptyState.vue';
 import MessagesView from './MessagesView.vue';
 import { getCommunicationReplyInboxId } from 'dashboard/helper/communicationThreadHelper';
+import {
+  resetInChatSearch,
+  useInChatSearch,
+} from 'dashboard/composables/useInChatSearch';
 
 export default {
   components: {
@@ -31,6 +35,10 @@ export default {
       type: Boolean,
       default: true,
     },
+  },
+  setup() {
+    const { isInChatSearchOpen } = useInChatSearch();
+    return { isInChatSearchOpen };
   },
   data() {
     return { activeIndex: 0 };
@@ -101,7 +109,16 @@ export default {
     currentChatLabelTarget() {
       this.fetchLabels();
       this.activeIndex = 0;
+      resetInChatSearch();
     },
+    isInChatSearchOpen(isOpen) {
+      if (isOpen && this.activeIndex !== 0) {
+        this.activeIndex = 0;
+      }
+    },
+  },
+  beforeUnmount() {
+    resetInChatSearch();
   },
   mounted() {
     this.fetchLabels();

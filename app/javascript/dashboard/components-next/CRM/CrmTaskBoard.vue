@@ -4,7 +4,8 @@ import { useI18n } from 'vue-i18n';
 import { useMediaQuery } from '@vueuse/core';
 import Draggable from 'vuedraggable';
 
-import CrmCustomFieldsSummary from './CrmCustomFieldsSummary.vue';
+import Avatar from 'dashboard/components-next/avatar/Avatar.vue';
+import Button from 'dashboard/components-next/button/Button.vue';
 import { buildTaskTypeResolver } from './taskTypeMetadata';
 import {
   groupTasksByTime,
@@ -40,10 +41,6 @@ const props = defineProps({
   dealNames: {
     type: Object,
     default: () => ({}),
-  },
-  fieldDefinitions: {
-    type: Array,
-    default: () => [],
   },
   filtered: {
     type: Boolean,
@@ -161,37 +158,37 @@ const activityTypeMeta = task =>
 
 <template>
   <div class="flex h-full min-h-0 flex-col overflow-auto px-1 pb-2">
-    <div class="mx-auto flex w-max min-h-full items-stretch gap-0 py-1">
+    <div class="mx-auto flex w-max min-h-full items-stretch gap-3 py-1">
       <section
         v-for="column in boardColumns"
         :key="column.key"
         :aria-label="column.label"
-        class="crm-task-board-column flex min-h-full w-[18rem] shrink-0 self-stretch flex-col overflow-visible"
+        class="crm-task-board-column rounded-xl bg-n-slate-3/40 flex min-h-full w-[18rem] shrink-0 self-stretch flex-col overflow-visible"
       >
         <header
-          class="sticky top-0 z-10 bg-n-slate-2/95 px-3 pt-3 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-slate-2/80"
+          class="sticky top-0 z-10 bg-n-background/95 px-3 pt-3 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-background/80"
         >
           <div class="flex items-center justify-between gap-3">
             <h3 class="mb-0 truncate text-sm font-semibold text-n-slate-12">
+              <span
+                class="crm-task-board-bucket-dot mr-1.5 inline-block size-2 rounded-full"
+                :class="column.colorClass"
+              />
               {{ column.label }}
             </h3>
             <span
-              class="rounded-full bg-n-alpha-black2 px-2 py-0.5 text-xs font-medium text-n-slate-11"
+              class="rounded-full bg-n-alpha-black2 px-2 py-0.5 text-xs font-medium tabular-nums text-n-slate-11"
             >
               {{ column.totalCount }}
             </span>
           </div>
-          <div
-            class="crm-task-board-bucket-color mt-3 h-1 overflow-hidden rounded-full"
-            :class="column.colorClass"
-          />
         </header>
 
         <Draggable
           :list="groupedTasks[column.key]"
           :disabled="!canManage"
           :animation="prefersReducedMotion ? 0 : 180"
-          class="flex min-h-[5rem] flex-col gap-3 px-3 pb-3 pt-1.5"
+          class="flex min-w-0 min-h-[5rem] flex-col gap-3 px-3 pb-3 pt-1.5"
           ghost-class="crm-task-board-card-ghost"
           group="crm-task-time-buckets"
           item-key="id"
@@ -199,77 +196,92 @@ const activityTypeMeta = task =>
         >
           <template #item="{ element: task }">
             <article
-              class="cursor-grab rounded-xl bg-n-solid-2 px-2.5 py-2 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-strong active:cursor-grabbing motion-reduce:transition-none"
+              class="min-w-0 max-w-full overflow-hidden cursor-grab rounded-xl bg-n-solid-2 px-2.5 py-2 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-strong active:cursor-grabbing motion-reduce:transition-none"
               @click="emit('selectTask', task)"
             >
-              <div class="flex items-start justify-between gap-2">
-                <button
-                  type="button"
-                  data-test="open-task"
-                  class="min-w-0 rounded-none p-0 text-left focus-visible:rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-n-brand"
-                >
+              <div class="flex min-w-0 overflow-hidden items-start gap-2">
+                <div class="min-w-0 flex-1">
                   <h4
-                    class="mb-0 truncate text-xs font-semibold text-n-slate-12"
+                    class="mb-0 flex min-w-0 overflow-hidden text-xs font-semibold text-n-slate-12"
                   >
-                    {{ task.title }}
+                    <Button
+                      type="button"
+                      variant="link"
+                      color="slate"
+                      size="xs"
+                      data-test="open-task"
+                      @click.stop="emit('selectTask', task)"
+                    >
+                      <span
+                        class="min-w-0 line-clamp-2 whitespace-normal [overflow-wrap:anywhere]"
+                      >
+                        {{ task.title }}
+                      </span>
+                    </Button>
                   </h4>
                   <p
                     v-if="dealNames[task.dealId]"
-                    class="mb-0 mt-0.5 text-[10px] text-n-slate-11"
+                    class="mb-0 mt-1 truncate text-xs text-n-slate-11"
                   >
                     {{ dealNames[task.dealId] }}
                   </p>
-                </button>
-
-                <span
-                  class="max-w-[8.5rem] truncate rounded-full bg-n-alpha-black2 px-2 py-1 text-[9px] font-medium text-n-slate-12"
-                >
-                  {{
-                    assigneeNameById[task.assigneeId] ||
-                    $t('CRM.GENERAL.EMPTY_VALUE')
-                  }}
-                </span>
+                </div>
               </div>
-
-              <div class="mt-2 flex items-center justify-between gap-2">
-                <span
-                  class="inline-flex items-center gap-1 rounded-full border border-n-weak bg-n-surface-1 px-2 py-0.5 text-[10px] font-medium text-n-slate-11"
+              <div
+                class="mt-2 flex min-w-0 overflow-hidden items-center gap-2 text-xs text-n-slate-11"
+              >
+                <div
+                  v-if="taskDueDate(task)"
+                  class="min-w-0 truncate tabular-nums"
+                  :class="column.key === 'overdue' ? 'text-n-ruby-11' : ''"
                 >
-                  <span
-                    class="size-3.5"
-                    :class="[
-                      activityTypeMeta(task).icon,
-                      activityTypeMeta(task).colorClass,
-                    ]"
-                    aria-hidden="true"
-                  />
-                  {{ activityTypeMeta(task).label }}
-                </span>
-                <span
-                  v-if="column.key === 'overdue'"
-                  class="rounded-full bg-n-ruby-9/10 px-2 py-0.5 text-[10px] font-semibold text-n-ruby-11"
-                >
-                  {{ $t('CRM.TASKS.BOARD.OVERDUE_BADGE') }}
-                </span>
-                <span v-else class="text-[9px] text-n-slate-10/90">
                   {{ formatDateLabel(task) }}
+                </div>
+                <div
+                  v-if="task.activityType"
+                  class="inline-flex min-w-0 items-center gap-1 overflow-hidden"
+                >
+                  <div
+                    class="shrink-0"
+                    :class="activityTypeMeta(task).icon"
+                    :style="{ color: activityTypeMeta(task).color }"
+                  />
+                  <span class="truncate">{{
+                    activityTypeMeta(task).label
+                  }}</span>
+                </div>
+                <span
+                  v-if="assigneeNameById[task.assigneeId]"
+                  v-tooltip.top="{
+                    content: assigneeNameById[task.assigneeId],
+                    triggers: ['hover', 'focus', 'click'],
+                  }"
+                  tabindex="0"
+                  :aria-label="assigneeNameById[task.assigneeId]"
+                  class="ml-auto shrink-0"
+                  @click.stop
+                >
+                  <Avatar
+                    :name="assigneeNameById[task.assigneeId]"
+                    :size="20"
+                  />
                 </span>
               </div>
-
-              <CrmCustomFieldsSummary
-                class="mt-2"
-                :definitions="fieldDefinitions"
-                :values="task.customAttributes"
-              />
             </article>
           </template>
         </Draggable>
         <p
-          v-if="column.totalCount === 0 && filtered"
+          v-if="column.totalCount === 0"
           class="mx-3 mb-3 rounded-md border border-dashed border-n-weak px-3 py-4 text-center text-xs text-n-slate-10"
           data-test="empty-task-bucket"
         >
-          {{ $t('CRM.TASKS.LIST.EMPTY_FILTERED') }}
+          {{
+            $t(
+              filtered
+                ? 'CRM.TASKS.LIST.EMPTY_FILTERED'
+                : 'CRM.TASKS.BOARD.EMPTY'
+            )
+          }}
         </p>
         <button
           v-if="column.hasMore"

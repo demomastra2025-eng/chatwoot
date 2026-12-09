@@ -296,7 +296,7 @@ watch(
         class="inline-flex items-center rounded-full px-3 py-1.5 text-sm font-medium transition-colors"
         :class="
           activeStatusFilter === filter.id
-            ? 'bg-n-brand text-white'
+            ? 'bg-n-brand-solid text-n-brand-contrast'
             : 'bg-n-solid-2 text-n-slate-11 outline outline-1 outline-n-container hover:bg-n-alpha-2'
         "
         @click="setStatusFilter(filter.id)"

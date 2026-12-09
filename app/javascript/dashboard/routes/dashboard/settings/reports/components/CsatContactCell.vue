@@ -34,7 +34,7 @@ defineProps({
         {{ contact?.name || '—' }}
       </span>
       <div
-        class="flex items-center gap-1 text-xs text-n-slate-10 whitespace-nowrap"
+        class="flex items-center gap-1 text-xs tabular-nums text-n-slate-10 whitespace-nowrap"
       >
         <a
           :href="`/app/accounts/${$route.params.accountId}/conversations/${conversationId}`"

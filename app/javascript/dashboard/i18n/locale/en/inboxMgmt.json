@@ -149,7 +149,11 @@
         "ERROR_MESSAGE": "There was an error connecting to Instagram, please try again",
         "ERROR_AUTH": "There was an error connecting to Instagram, please try again",
         "NEW_INBOX_SUGGESTION": "This Instagram account was previously linked to a different inbox and has now been migrated here. All new messages will appear here. The old inbox will no longer be able to send or receive messages for this account.",
-        "DUPLICATE_INBOX_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. You won’t be able to send/receive Instagram messages from this inbox anymore."
+        "DUPLICATE_INBOX_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. You won’t be able to send/receive Instagram messages from this inbox anymore.",
+        "POPUP_WAITING": "Complete authorization in the opened Instagram window…",
+        "POPUP_CANCEL": "Cancel",
+        "POPUP_TIMEOUT": "Instagram authorization timed out. Please try again.",
+        "REAUTH_SUCCESS": "Instagram inbox reauthorized successfully."
       },
       "TIKTOK": {
         "CONTINUE_WITH_TIKTOK": "Continue with TikTok",
@@ -1473,7 +1477,7 @@
         "ACCESS_SECTION": "Account sign-in",
         "ACCESS_SECTION_SUBTITLE": "Use code login, QR login, or the 2FA password depending on the current auth step.",
         "IMPORT_SECTION": "Data imports",
-        "IMPORT_SECTION_SUBTITLE": "Run a recent history import, a full re-import, or a contact import as separate actions.",
+        "IMPORT_SECTION_SUBTITLE": "History and contacts load automatically. Sync progress is shown here.",
         "SYNC_GROUPS": "Sync group chats",
         "SYNC_GROUPS_HINT": "Disabled by default so large Telegram groups do not flood the inbox. Each group maps to a unified conversation with per-message sender attribution.",
         "SYNC_GROUPS_SUCCESS": "Telegram group chat setting saved",
@@ -1492,7 +1496,7 @@
         "DIAGNOSTICS_SECTION": "Service diagnostics",
         "DIAGNOSTICS_SECTION_SUBTITLE": "A compact set of technical signals for quick health checks.",
         "RAW_DIAGNOSTICS": "Raw diagnostics JSON",
-        "RAW_DIAGNOSTICS_TOGGLE": "Show or hide raw diagnostics JSON",
+        "RAW_DIAGNOSTICS_TOGGLE": "Diagnostics JSON",
         "REFRESH_DIAGNOSTICS": "Refresh diagnostics",
         "REQUEST_CODE": "Request code",
         "REQUEST_CODE_SUCCESS": "Telegram login code requested",
@@ -2325,7 +2329,7 @@
       "UNKNOWN": "Channel"
     },
     "COUNT": "{n} channel | {n} channels",
-    "SEARCH_PLACEHOLDER": "Search channels...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No channels found matching your search",
     "CHANNEL_PREFERENCES": "Channel Preferences",
     "WIDGET_FEATURES": "Widget features",
@@ -2352,7 +2356,7 @@
       "PAGE_DESCRIPTION": "Manage interactive WhatsApp Cloud Flows, endpoint encryption, and 1-click online booking forms connected to OneLink Scheduling.",
       "NOT_SYNCED_YET": "Not synced yet",
       "LAST_SYNC": "Last sync: {timestamp}",
-      "SEARCH_PLACEHOLDER": "Search Flows by name, ID, status, or category",
+      "SEARCH_PLACEHOLDER": "Search",
       "SYNC_BUTTON": "Sync Flows",
       "SYNC_SUCCESS": "WhatsApp Flows synced successfully.",
       "EMPTY_TITLE": "No WhatsApp Flows yet",
@@ -2389,11 +2393,12 @@
         "SETUP_BUTTON": "Configure encryption",
         "REUPLOAD_BUTTON": "Re-upload public key",
         "ROTATE_BUTTON": "Rotate keys",
-        "SETUP_SUCCESS": "WhatsApp Flows encryption configured successfully."
+        "SETUP_SUCCESS": "WhatsApp Flows encryption configured successfully.",
+        "SHORT_LABEL": "Encryption"
       },
       "BOOKING": {
         "TITLE": "1-Click Online Booking Flow",
-        "DESCRIPTION": "Creates and links an interactive booking form connected to your workspace schedule (services, specialists, available slots, and client details).",
+        "DESCRIPTION": "Creates and links an interactive booking form connected to your workspace schedule (branches, specialists, available slots, and client details; optional services).",
         "PROVISION_BUTTON": "Create booking Flow",
         "PROVISION_SUCCESS": "Online booking Flow provisioned successfully.",
         "PROVISION_DRAFT_WARNING": "Flow was created as a draft and could not be published automatically: {reason}",
@@ -2409,7 +2414,17 @@
         "SPECIALIST_PLACEHOLDER": "Specialist",
         "SERVICE_LABEL": "Service field label (optional)",
         "SERVICE_PLACEHOLDER": "Service",
-        "PUBLISH_LABEL": "Publish immediately after creation"
+        "PUBLISH_LABEL": "Publish immediately after creation",
+        "SHOW_SERVICES_LABEL": "Show service selector (optional)",
+        "CLINIC_PRESET_LABEL": "Clinic workflow profile"
+      },
+      "CREATE_BUTTON": "Create form",
+      "COLUMNS": {
+        "NAME": "Form",
+        "STATUS": "Status",
+        "CATEGORIES": "Category",
+        "NOTES": "Notes",
+        "ACTIONS": "Actions"
       }
     }
   }

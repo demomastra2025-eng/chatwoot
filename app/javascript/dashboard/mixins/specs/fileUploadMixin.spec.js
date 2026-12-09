@@ -6,6 +6,7 @@ import {
   isFileTypeAllowedForChannel,
 } from 'shared/helpers/FileHelper';
 import { reactive } from 'vue';
+import { DirectUpload } from 'activestorage';
 
 vi.mock('shared/helpers/FileHelper', () => ({
   checkFileSizeLimit: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock('dashboard/composables', () => ({
 
 describe('FileUploadMixin', () => {
   let wrapper;
+  let attachFileSpy;
   let mockGlobalConfig;
   let mockCurrentChat;
   let mockCurrentUser;
@@ -45,24 +47,38 @@ describe('FileUploadMixin', () => {
     mockCurrentUser = reactive({
       access_token: 'token',
     });
+    attachFileSpy = vi.fn();
 
-    wrapper = shallowMount({
-      mixins: [fileUploadMixin],
-      data() {
-        return {
-          globalConfig: mockGlobalConfig,
-          currentChat: mockCurrentChat,
-          currentUser: mockCurrentUser,
-          isATwilioSMSChannel: false,
-        };
+    wrapper = shallowMount(
+      {
+        mixins: [fileUploadMixin],
+        data() {
+          return {
+            globalConfig: mockGlobalConfig,
+            currentChat: mockCurrentChat,
+            currentUser: mockCurrentUser,
+            isATwilioSMSChannel: false,
+          };
+        },
+        methods: {
+          attachFile: (...args) => attachFileSpy(...args),
+          showAlert: vi.fn(),
+          $t: msg => msg,
+        },
+        template: '<div />',
       },
-      methods: {
-        attachFile: vi.fn(),
-        showAlert: vi.fn(),
-        $t: msg => msg,
-      },
-      template: '<div />',
-    });
+      {
+        global: {
+          mocks: {
+            $store: {
+              getters: {
+                getCurrentAccountId: 1,
+              },
+            },
+          },
+        },
+      }
+    );
     checkFileSizeLimit.mockReturnValue(true);
     isFileTypeAllowedForChannel.mockReturnValue(true);
   });
@@ -93,6 +109,49 @@ describe('FileUploadMixin', () => {
       expect(useAlert).toHaveBeenCalledWith(expect.any(String));
     });
 
+    it('captures uploadContext at selection time and passes it to attachFile when direct upload finishes', () => {
+      let createCallback;
+      DirectUpload.mockImplementationOnce(() => ({
+        create: cb => {
+          createCallback = cb;
+        },
+      }));
+      const capturedContext = {
+        conversationId: 456,
+        replyType: 'NOTE',
+        isPrivate: true,
+        draftKey: 'draft-456-NOTE',
+      };
+      wrapper.vm.captureAttachmentUploadContext = vi
+        .fn()
+        .mockReturnValue(capturedContext);
+
+      const fakeFile = {
+        name: 'secret.pdf',
+        type: 'application/pdf',
+        size: 1000,
+        file: new File(['secret'], 'secret.pdf', { type: 'application/pdf' }),
+      };
+      wrapper.vm.onDirectFileUpload(fakeFile);
+
+      // Simulate switching context before DirectUpload finishes
+      wrapper.vm.captureAttachmentUploadContext.mockReturnValue({
+        conversationId: 456,
+        replyType: 'REPLY',
+        isPrivate: false,
+        draftKey: 'draft-456-REPLY',
+      });
+
+      const blob = { signed_id: 'signed-secret-123' };
+      createCallback(null, blob);
+
+      expect(attachFileSpy).toHaveBeenCalledWith({
+        file: fakeFile,
+        blob,
+        uploadContext: capturedContext,
+      });
+    });
+
     it('blocks unsupported file types before direct upload', () => {
       const fakeFile = {
         name: 'company-signing.pfx',
@@ -107,6 +166,43 @@ describe('FileUploadMixin', () => {
         'CONVERSATION.FILE_TYPE_NOT_SUPPORTED'
       );
       expect(checkFileSizeLimit).not.toHaveBeenCalled();
+    });
+
+    it('uses resolveDirectUploadConversationId instead of currentChat.id when provided', () => {
+      DirectUpload.mockImplementationOnce(() => ({ create: vi.fn() }));
+      wrapper.vm.resolveDirectUploadConversationId = vi.fn(() => 88);
+      const fakeFile = {
+        name: 'note.pdf',
+        type: 'application/pdf',
+        size: 1000,
+        file: new File(['pdf'], 'note.pdf', { type: 'application/pdf' }),
+      };
+
+      wrapper.vm.onDirectFileUpload(fakeFile);
+
+      expect(DirectUpload).toHaveBeenCalledWith(
+        fakeFile.file,
+        '/api/v1/accounts/1/conversations/88/direct_uploads',
+        expect.any(Object)
+      );
+    });
+
+    it('does not start DirectUpload with thread id when resolveDirectUploadConversationId returns null', () => {
+      wrapper.vm.resolveDirectUploadConversationId = vi.fn(() => null);
+      wrapper.vm.isPrivateNoteUnavailable = true;
+      const fakeFile = {
+        name: 'note.pdf',
+        type: 'application/pdf',
+        size: 1000,
+        file: new File(['pdf'], 'note.pdf', { type: 'application/pdf' }),
+      };
+
+      wrapper.vm.onDirectFileUpload(fakeFile);
+
+      expect(DirectUpload).not.toHaveBeenCalled();
+      expect(useAlert).toHaveBeenCalledWith(
+        'CONVERSATION.COMPOSER_STATE.PRIVATE_NOTE_UNAVAILABLE'
+      );
     });
   });
 

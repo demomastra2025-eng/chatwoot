@@ -276,4 +276,96 @@ describe('legacy Modal focus and semantics', () => {
     expect(document.getElementById(labelId).textContent).toBe('Parent title');
     expect(document.activeElement.textContent).toBe('Child action');
   });
+
+  it.each([
+    ['ComboBox', ComboBox, { modelValue: '' }],
+    ['TagMultiSelectComboBox', TagMultiSelectComboBox, { modelValue: [] }],
+  ])(
+    'closes only an open %s on 1st Escape preserving draft and restoring trigger focus, then closes Modal on 2nd Escape (R4-M-01)',
+    async (_name, ComboComponent, extraProps) => {
+      const draft = ref('Unsaved draft message');
+      const show = ref(true);
+
+      wrapper = mount(Modal, {
+        attachTo: document.body,
+        props: {
+          show: show.value,
+          showCloseButton: false,
+          'onUpdate:show': value => {
+            show.value = value;
+            wrapper.setProps({ show: value });
+          },
+        },
+        attrs: { 'aria-label': 'Send flow' },
+        slots: {
+          default: () => [
+            h('textarea', {
+              value: draft.value,
+              onInput: e => {
+                draft.value = e.target.value;
+              },
+            }),
+            h(ComboComponent, {
+              ...extraProps,
+              options: [
+                { value: 'flow-1', label: 'Booking Flow' },
+                { value: 'flow-2', label: 'Feedback Flow' },
+              ],
+            }),
+          ],
+        },
+        global: {
+          stubs: { OnClickOutside: { template: '<div><slot /></div>' } },
+        },
+      });
+
+      await nextTick();
+      const triggerButton = wrapper.get('button');
+      await triggerButton.trigger('click');
+      await nextTick();
+
+      const searchInput = document.querySelector(
+        '.dashboard-combobox-dropdown input'
+      );
+      expect(searchInput).not.toBeNull();
+      searchInput.focus();
+      expect(document.activeElement).toBe(searchInput);
+      expect(
+        document.querySelector('[data-ds-overlay-menu="true"]')
+      ).not.toBeNull();
+
+      // 1st Escape from ComboBox search input closes ONLY the dropdown, keeping Modal open and draft intact
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      await nextTick();
+
+      expect(
+        document.querySelector('[data-ds-overlay-menu="true"]')
+      ).toBeNull();
+      expect(show.value).toBe(true);
+      expect(wrapper.emitted('close')).toBeUndefined();
+      expect(wrapper.get('textarea').element.value).toBe(
+        'Unsaved draft message'
+      );
+      expect(document.activeElement).toBe(triggerButton.element);
+
+      // 2nd Escape from the focused trigger button closes the Modal
+      triggerButton.element.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      await nextTick();
+
+      expect(show.value).toBe(false);
+      expect(wrapper.emitted('close')).toHaveLength(1);
+    }
+  );
 });

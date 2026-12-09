@@ -32,7 +32,7 @@ const checkedMinutesAgo = computed(() => {
     >
       {{ t('SCHEDULING.RESOURCES.PROVIDER_NOT_LOADED') }}
     </span>
-    <span v-else class="truncate text-right text-n-slate-11">
+    <span v-else class="truncate text-right tabular-nums text-n-slate-11">
       {{
         t('SCHEDULING.RESOURCES.PROVIDER_UPDATED', {
           count: checkedMinutesAgo,

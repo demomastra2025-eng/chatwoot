@@ -68,6 +68,19 @@ describe('#InboxesAPI', () => {
       );
     });
 
+    it('#updateWhatsAppTemplate', () => {
+      const template = {
+        id: 'meta_123',
+        display_name: 'Order Update',
+        display_name_only: true,
+      };
+      inboxesAPI.updateWhatsAppTemplate(2, 'order update', template);
+      expect(axiosMock.patch).toHaveBeenCalledWith(
+        '/api/v1/inboxes/2/whatsapp_templates/order%20update',
+        { template }
+      );
+    });
+
     it('#updateWhatsAppTemplateVisibility', () => {
       inboxesAPI.updateWhatsAppTemplateVisibility(2, 'order update', false);
       expect(axiosMock.patch).toHaveBeenCalledWith(

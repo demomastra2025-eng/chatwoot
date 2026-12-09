@@ -1,12 +1,12 @@
 {
   "WHATSAPP_TEMPLATES": {
     "MODAL": {
-      "TITLE": "Whatsapp Templates",
+      "TITLE": "WhatsApp Templates",
       "SUBTITLE": "Select the whatsapp template you want to send",
       "TEMPLATE_SELECTED_SUBTITLE": "Configure template: {templateName}"
     },
     "PICKER": {
-      "SEARCH_PLACEHOLDER": "Search Templates",
+      "SEARCH_PLACEHOLDER": "Search",
       "NO_TEMPLATES_FOUND": "No templates found for",
       "SELECT_LANGUAGE": "Choose a language version before continuing.",
       "HEADER": "Header",
@@ -27,6 +27,11 @@
         "LANGUAGE": "Language",
         "TEMPLATE_BODY": "Template Body",
         "CATEGORY": "Category"
+      },
+      "CATEGORY_LABELS": {
+        "MARKETING": "Marketing",
+        "UTILITY": "Utility",
+        "AUTHENTICATION": "Authentication"
       }
     },
     "PARSER": {
@@ -59,7 +64,7 @@
       "INSERT_ATTRIBUTE": "Insert attribute",
       "CHANGE_ATTRIBUTE": "Change attribute",
       "CLEAR_ATTRIBUTE": "Clear attribute",
-      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Search attributes",
+      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Search",
       "FIELD_PICKER_EMPTY": "No matching attributes found",
       "FIELD_PICKER_LOADING": "Loading attributes...",
       "FIELD_PICKER_DEFAULT": "Attributes"
@@ -72,7 +77,7 @@
       "PARAMETERS_TITLE": "Parameters",
       "LAST_SYNC": "Last sync: {timestamp}",
       "NOT_SYNCED_YET": "Not synced yet",
-      "SEARCH_PLACEHOLDER": "Search templates by name, status, language, or text",
+      "SEARCH_PLACEHOLDER": "Search",
       "EMPTY_TITLE": "No templates yet",
       "EMPTY_DESCRIPTION": "Create your first template or sync from WhatsApp to load the existing library.",
       "NO_RESULTS_TITLE": "No templates match this search",
@@ -245,7 +250,35 @@
         "FLOW_BUTTON_TEXT_LENGTH": "Flow button {index} text can be up to 25 characters.",
         "FLOW_SINGLE_BUTTON": "Only one Flow button is allowed per template.",
         "FLOW_SCREEN_REQUIRED": "Flow button {index} needs an initial screen ID for navigate actions."
-      }
+      },
+      "COLUMNS": {
+        "NAME": "Name",
+        "CATEGORY": "Category",
+        "LANGUAGE": "Language",
+        "STATUS": "Status",
+        "PREVIEW": "Preview",
+        "ACTIONS": "Actions",
+        "IN_CONVERSATIONS": "In conversations"
+      },
+      "DISPLAY_NAME": {
+        "LABEL": "Display name",
+        "PLACEHOLDER": "e.g. Appointment reminder",
+        "HINT": "Shown in the template list and conversations. Meta always receives the system name.",
+        "SAVE": "Save",
+        "SAVE_SUCCESS": "Display name saved.",
+        "SYSTEM_NAME": "System name"
+      },
+      "EDIT_ACTION": "Edit",
+      "EDIT_TITLE": "Edit WhatsApp template",
+      "EDIT_DESCRIPTION": "Changes will be submitted to Meta for re-review.",
+      "EDIT_SUBMIT": "Save changes",
+      "EDIT_SUCCESS": "Template updated and submitted to Meta for review.",
+      "EDIT_APPROVED_NOTICE": "Meta allows editing an approved template at most once per 24 hours and up to 10 times per 30 days. Category cannot be changed, and saving sends the template back to Meta review.",
+      "EDIT_REJECTED_NOTICE": "Saving sends this template back to Meta for review.",
+      "EDIT_DISABLED_REVIEW": "Template is under Meta review; editing is currently unavailable.",
+      "EDIT_DISABLED_STATUS": "Editing is unavailable for this template status in Meta.",
+      "EDIT_DISABLED_CSAT": "System CSAT templates cannot be edited from the template library.",
+      "EDIT_VARIANT_LABEL": "Language variant"
     }
   }
 }

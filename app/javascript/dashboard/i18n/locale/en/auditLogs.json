@@ -72,6 +72,36 @@
     },
     "CONVERSATION": {
       "DELETE": "{agentName} deleted conversation #{id}"
+    },
+    "SEARCH_PLACEHOLDER": "Search",
+    "FILTERS": {
+      "ALL_ACTIONS": "All actions",
+      "ALL_ENTITIES": "All entities",
+      "DATE_FROM": "From date",
+      "DATE_TO": "To date",
+      "RESET": "Reset",
+      "ACTIONS": {
+        "create": "Created",
+        "update": "Updated",
+        "destroy": "Deleted",
+        "sign_in": "Signed in",
+        "sign_out": "Signed out"
+      },
+      "ENTITIES": {
+        "Account": "Account",
+        "AccountUser": "Account users",
+        "AutomationRule": "Automation rules",
+        "Conversation": "Conversations",
+        "Inbox": "Inboxes",
+        "InboxMember": "Inbox members",
+        "Macro": "Macros",
+        "Team": "Teams",
+        "TeamMember": "Team members",
+        "User": "User",
+        "Webhook": "Webhooks"
+      },
+      "PERIOD": "Period",
+      "CLEAR_PERIOD": "Clear period"
     }
   }
 }

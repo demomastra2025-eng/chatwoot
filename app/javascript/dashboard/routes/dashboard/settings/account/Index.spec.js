@@ -245,24 +245,35 @@ describe('Account settings', () => {
     expect(context.confirmWorkspaceNavigation).toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith(false);
   });
-  it('persists client_languages and bilingual_templates_enabled in account settings', async () => {
-    const { wrapper, updateAction } = buildWrapper();
+  it('omits client_languages and bilingual_templates_enabled from account updates to preserve DB values', async () => {
+    const { wrapper, updateAction } = buildWrapper({
+      accountRecord: {
+        ...account,
+        settings: {
+          client_languages: ['ru', 'kk'],
+          bilingual_templates_enabled: true,
+        },
+      },
+    });
     await wrapper.vm.hydrateAccountForm();
-
-    wrapper.vm.toggleClientLanguage('en');
-    await wrapper.setData({ bilingualTemplatesEnabled: true });
+    await wrapper.setData({ name: 'Clinic Updated' });
     await nextTick();
 
-    expect(wrapper.vm.hasWorkspaceChanges).toBe(true);
     await wrapper.vm.updateAccount();
 
-    expect(updateAction).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.objectContaining({
-        id: 530,
-        client_languages: expect.arrayContaining(['ru', 'kk', 'en']),
-        bilingual_templates_enabled: true,
-      })
-    );
+    expect(updateAction).toHaveBeenCalledTimes(1);
+    const payload = updateAction.mock.calls[0][1];
+    expect(payload).toMatchObject({ id: 530, name: 'Clinic Updated' });
+    expect(payload).not.toHaveProperty('client_languages');
+    expect(payload).not.toHaveProperty('bilingual_templates_enabled');
+  });
+
+  it('embeds WorkspaceWorkingHours directly inside Company Profile', async () => {
+    const { wrapper } = buildWrapper();
+    await wrapper.vm.hydrateAccountForm();
+
+    const workingHours = wrapper.find('workspace-working-hours-stub');
+    expect(workingHours.exists()).toBe(true);
+    expect(workingHours.attributes('embedded')).toBeDefined();
   });
 });

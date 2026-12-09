@@ -1,5 +1,12 @@
 <script setup>
-import { useTemplateRef, onBeforeUnmount, computed, ref } from 'vue';
+import {
+  useTemplateRef,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  computed,
+  ref,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useTrack } from 'dashboard/composables';
 import { useStore } from 'dashboard/composables/store';
@@ -11,6 +18,11 @@ import { useSnakeCase } from 'dashboard/composables/useTransformKeys';
 import Button from 'next/button/Button.vue';
 import Input from 'dashboard/components-next/input/Input.vue';
 import ConditionRow from './ConditionRow.vue';
+import {
+  hasBlockingModalDialog,
+  hasOpenNestedOverlay,
+  isFocusLost,
+} from 'dashboard/components-next/ds/overlayLayer';
 
 const props = defineProps({
   isSegmentView: { type: Boolean, default: false },
@@ -94,7 +106,77 @@ const filterModalHeaderTitle = computed(() => {
     : t('CONTACTS_LAYOUT.FILTER.EDIT_SEGMENT');
 });
 
-onBeforeUnmount(() => emit('close'));
+const rootRef = ref(null);
+let triggerElement = null;
+
+const resolveTriggerElement = () => {
+  if (triggerElement instanceof HTMLElement && triggerElement.isConnected) {
+    return triggerElement;
+  }
+  const toggleButton = document.getElementById('toggleContactsFilterButton');
+  return toggleButton instanceof HTMLElement ? toggleButton : null;
+};
+
+const handleEscape = event => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (
+    hasBlockingModalDialog(rootRef.value) ||
+    hasOpenNestedOverlay(rootRef.value)
+  ) {
+    return;
+  }
+  const returnTarget = resolveTriggerElement();
+  const isEventFromOutsideControl =
+    event.target instanceof HTMLElement &&
+    event.target !== document.body &&
+    event.target !== document.documentElement &&
+    event.target !== returnTarget &&
+    !rootRef.value?.contains(event.target);
+  const activeElement = document.activeElement;
+  const shouldRestoreFocus =
+    !isEventFromOutsideControl &&
+    Boolean(
+      isFocusLost(activeElement) ||
+        rootRef.value?.contains(activeElement) ||
+        activeElement === returnTarget
+    );
+  event.preventDefault();
+  event.stopPropagation();
+  emit('close');
+  if (shouldRestoreFocus && returnTarget) {
+    nextTick(() => {
+      const currentActive = document.activeElement;
+      if (
+        (isFocusLost(currentActive) ||
+          rootRef.value?.contains(currentActive)) &&
+        returnTarget.isConnected
+      ) {
+        returnTarget.focus?.();
+      }
+    });
+  }
+};
+
+onMounted(() => {
+  const toggleButton = document.getElementById('toggleContactsFilterButton');
+  const activeElement = document.activeElement;
+  if (toggleButton instanceof HTMLElement) {
+    triggerElement = toggleButton;
+  } else if (
+    activeElement instanceof HTMLElement &&
+    !isFocusLost(activeElement) &&
+    !rootRef.value?.contains(activeElement)
+  ) {
+    triggerElement = activeElement;
+  }
+  window.addEventListener('keydown', handleEscape);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleEscape);
+  triggerElement = null;
+  emit('close');
+});
 const outsideClickHandler = [
   () => emit('close'),
   { ignore: ['#toggleContactsFilterButton'] },
@@ -103,7 +185,9 @@ const outsideClickHandler = [
 
 <template>
   <div
+    ref="rootRef"
     v-on-click-outside="outsideClickHandler"
+    data-ds-overlay-menu="true"
     class="z-40 max-w-3xl min-w-96 lg:w-[750px] overflow-visible w-full border border-n-weak bg-n-alpha-3 backdrop-blur-[100px] shadow-lg rounded-xl p-6 grid gap-6"
   >
     <h3 class="text-base font-medium leading-6 text-n-slate-12">

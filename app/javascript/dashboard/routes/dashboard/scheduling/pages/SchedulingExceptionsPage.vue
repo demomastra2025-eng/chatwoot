@@ -1,6 +1,15 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
+import { routeLocationKey } from 'vue-router';
 
 import { useAlert } from 'dashboard/composables';
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -32,6 +41,25 @@ const SCHEDULING_TIMEZONE = DEFAULT_WORKSPACE_TIMEZONE;
 
 const { t, locale } = useI18n();
 const referencesStore = useSchedulingReferencesStore();
+const route = routeLocationKey ? inject(routeLocationKey, null) : null;
+const currentAccountId = computed(() => route?.params?.accountId ?? null);
+let pageDisposed = false;
+let workspaceGeneration = 0;
+
+const createPageContextGuard = () => {
+  const accountId = currentAccountId.value;
+  const pageGeneration = workspaceGeneration;
+  const storeGuard = referencesStore.createContextGuard?.({
+    workspaceId: accountId,
+  });
+
+  return () =>
+    !pageDisposed &&
+    pageGeneration === workspaceGeneration &&
+    currentAccountId.value === accountId &&
+    (storeGuard ? storeGuard() : true);
+};
+
 const localeCode = computed(
   () => locale.value?.replace(/_/g, '-') || undefined
 );
@@ -341,9 +369,11 @@ const closeDrawer = () => {
 };
 
 const saveCurrentForm = async () => {
+  const isActive = createPageContextGuard();
   try {
+    let saved;
     if (drawerType.value === 'holiday') {
-      await referencesStore.saveHoliday({
+      saved = await referencesStore.saveHoliday({
         date: holidayForm.date,
         id: holidayForm.id,
         recurring_yearly: holidayForm.recurringYearly,
@@ -351,7 +381,7 @@ const saveCurrentForm = async () => {
         working_day_override: holidayForm.workingDayOverride,
       });
     } else if (drawerType.value === 'override') {
-      await referencesStore.saveWorkdayOverride({
+      saved = await referencesStore.saveWorkdayOverride({
         break_end_minute: timeToMinute(overrideForm.breakEndMinute),
         break_start_minute: timeToMinute(overrideForm.breakStartMinute),
         break_title: overrideForm.breakTitle,
@@ -362,7 +392,7 @@ const saveCurrentForm = async () => {
         start_minute: timeToMinute(overrideForm.startMinute),
       });
     } else {
-      await referencesStore.saveTimeOff({
+      saved = await referencesStore.saveTimeOff({
         ends_at: timeOffForm.endsAt
           ? fromDateTimeInputValue(timeOffForm.endsAt, SCHEDULING_TIMEZONE)
           : '',
@@ -377,25 +407,29 @@ const saveCurrentForm = async () => {
       });
     }
 
+    if (!isActive() || saved === null) return;
     closeDrawer();
     useAlert(t('SCHEDULING.EXCEPTIONS.SUCCESS_SAVE'));
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    if (isActive()) useAlert(formatErrorMessage(error));
   }
 };
 
 const deleteCurrentRow = async row => {
+  const isActive = createPageContextGuard();
   try {
+    let deleted;
     if (activeTab.value === 'holidays') {
-      await referencesStore.deleteHoliday(row.id);
+      deleted = await referencesStore.deleteHoliday(row.id);
     } else if (activeTab.value === 'workday_overrides') {
-      await referencesStore.deleteWorkdayOverride(row.id);
+      deleted = await referencesStore.deleteWorkdayOverride(row.id);
     } else {
-      await referencesStore.deleteTimeOff(row.id);
+      deleted = await referencesStore.deleteTimeOff(row.id);
     }
+    if (!isActive() || deleted === false) return;
     useAlert(t('SCHEDULING.EXCEPTIONS.SUCCESS_DELETE'));
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    if (isActive()) useAlert(formatErrorMessage(error));
   }
 };
 
@@ -417,11 +451,29 @@ const drawerTitle = computed(() => {
     : t('SCHEDULING.EXCEPTIONS.ADD_TIME_OFF');
 });
 
-onMounted(async () => {
+const loadPageData = async () => {
+  referencesStore.syncWorkspaceContext?.(currentAccountId.value);
   await Promise.all([
     referencesStore.loadResources({ include_inactive: true }),
     referencesStore.loadExceptions(),
   ]);
+};
+
+watch(currentAccountId, (nextAccountId, previousAccountId) => {
+  if (nextAccountId !== previousAccountId) {
+    workspaceGeneration += 1;
+    closeDrawer();
+    loadPageData();
+  }
+});
+
+onMounted(loadPageData);
+
+onBeforeUnmount(() => {
+  pageDisposed = true;
+  workspaceGeneration += 1;
+  closeDrawer();
+  referencesStore.invalidateContext?.();
 });
 </script>
 

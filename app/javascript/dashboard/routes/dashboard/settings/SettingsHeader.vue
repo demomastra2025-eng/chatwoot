@@ -1,10 +1,12 @@
 <script>
 import { useAdmin } from 'dashboard/composables/useAdmin';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 import BackButton from '../../../components/widgets/BackButton.vue';
 
 export default {
   components: {
     BackButton,
+    DsPageHeader,
   },
   props: {
     headerTitle: {
@@ -40,21 +42,12 @@ export default {
 </script>
 
 <template>
-  <div
-    class="flex justify-between items-center h-20 min-h-[3.5rem] px-6 py-2 bg-n-surface-1"
-  >
-    <h1 class="flex items-center mb-0 text-2xl text-n-slate-12">
-      <BackButton
-        v-if="showBackButton"
-        :button-label="backButtonLabel"
-        :back-url="backUrl"
-        class="ltr:mr-4 rtl:ml-4"
-      />
-
+  <DsPageHeader :title="headerTitle" :sticky="false">
+    <template v-if="showBackButton" #back>
+      <BackButton compact :button-label="backButtonLabel" :back-url="backUrl" />
+    </template>
+    <template v-if="$slots.default" #title-actions>
       <slot />
-      <span class="text-xl font-medium text-n-slate-12">
-        {{ headerTitle }}
-      </span>
-    </h1>
-  </div>
+    </template>
+  </DsPageHeader>
 </template>

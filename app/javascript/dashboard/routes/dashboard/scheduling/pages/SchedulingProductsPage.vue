@@ -1,10 +1,25 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
+import { routeLocationKey } from 'vue-router';
+import { OnClickOutside } from '@vueuse/components';
 
 import { useAlert } from 'dashboard/composables';
 import Button from 'dashboard/components-next/button/Button.vue';
+import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
+import DropdownMenu from 'dashboard/components-next/dropdown-menu/DropdownMenu.vue';
+import Icon from 'dashboard/components-next/icon/Icon.vue';
 import Input from 'dashboard/components-next/input/Input.vue';
+import PaginationFooter from 'dashboard/components-next/pagination/PaginationFooter.vue';
+import SelectMenu from 'dashboard/components-next/selectmenu/SelectMenu.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 import Switch from 'dashboard/components-next/switch/Switch.vue';
 import TextArea from 'dashboard/components-next/textarea/TextArea.vue';
@@ -13,8 +28,9 @@ import SchedulingEmptyState from 'dashboard/components-next/Scheduling/Schedulin
 import SchedulingErrorState from 'dashboard/components-next/Scheduling/SchedulingErrorState.vue';
 import SchedulingFormFieldGroup from 'dashboard/components-next/Scheduling/SchedulingFormFieldGroup.vue';
 import SchedulingMoneyInput from 'dashboard/components-next/Scheduling/SchedulingMoneyInput.vue';
+import CatalogSortMenu from 'dashboard/components-next/Scheduling/CatalogSortMenu.vue';
 import SchedulingPageHeader from 'dashboard/components-next/Scheduling/SchedulingPageHeader.vue';
-import SchedulingRecordTable from 'dashboard/components-next/Scheduling/SchedulingRecordTable.vue';
+import DsTable from 'dashboard/components-next/ds/DsTable.vue';
 import {
   formatSchedulingErrorMessage,
   toIntegerNumeric,
@@ -22,14 +38,42 @@ import {
 import { formatCurrency } from '../helpers';
 import { useSchedulingReferencesStore } from 'dashboard/stores/scheduling/references';
 
+const LIST_PAGE_SIZE = 25;
+const ALL_CATEGORIES_VALUE = '';
+
 const { t } = useI18n();
 const referencesStore = useSchedulingReferencesStore();
+const route = routeLocationKey ? inject(routeLocationKey, null) : null;
+const currentAccountId = computed(() => route?.params?.accountId ?? null);
+let pageDisposed = false;
+let workspaceGeneration = 0;
+
+const createPageContextGuard = () => {
+  const accountId = currentAccountId.value;
+  const pageGeneration = workspaceGeneration;
+  const storeGuard = referencesStore.createContextGuard?.({
+    workspaceId: accountId,
+  });
+
+  return () =>
+    !pageDisposed &&
+    pageGeneration === workspaceGeneration &&
+    currentAccountId.value === accountId &&
+    (storeGuard ? storeGuard() : true);
+};
 
 const productDrawerOpen = ref(false);
 const searchQuery = ref('');
-const selectedCategory = ref('all');
+const selectedCategory = ref(ALL_CATEGORIES_VALUE);
 const selectedItemType = ref('all');
 const showInactive = ref(false);
+const filterPopoverOpen = ref(false);
+const activeSort = ref('name');
+const activeOrdering = ref('');
+const hasExplicitSort = ref(false);
+const listCurrentPage = ref(1);
+const actionProductId = ref(null);
+const actionMenuStyle = ref({});
 
 const productForm = reactive({
   id: null,
@@ -67,13 +111,77 @@ const categories = computed(() => {
   return Array.from(unique).sort((a, b) => a.localeCompare(b, 'ru'));
 });
 
+const categoryMenuOptions = computed(() => [
+  {
+    value: ALL_CATEGORIES_VALUE,
+    label: t('SCHEDULING.PRODUCTS.FILTERS.ALL_CATEGORIES'),
+  },
+  ...categories.value.map(cat => ({
+    value: cat,
+    label: cat,
+  })),
+]);
+
+const selectedCategoryLabel = computed(() =>
+  selectedCategory.value === ALL_CATEGORIES_VALUE
+    ? t('SCHEDULING.PRODUCTS.FILTERS.CATEGORIES')
+    : selectedCategory.value
+);
+
+const itemTypeFilterOptions = computed(() => [
+  { value: 'all', label: t('SCHEDULING.PRODUCTS.FILTERS.ALL_TYPES') },
+  { value: 'product', label: t('SCHEDULING.PRODUCTS.FILTERS.PRODUCTS') },
+  { value: 'variant', label: t('SCHEDULING.PRODUCTS.FILTERS.VARIANTS') },
+  { value: 'bundle', label: t('SCHEDULING.PRODUCTS.FILTERS.BUNDLES') },
+]);
+
+const activeFilterChips = computed(() => {
+  const chips = [];
+  if (selectedItemType.value !== 'all') {
+    const match = itemTypeFilterOptions.value.find(
+      option => option.value === selectedItemType.value
+    );
+    chips.push({
+      key: 'itemType',
+      label: match?.label || selectedItemType.value,
+    });
+  }
+  if (showInactive.value) {
+    chips.push({
+      key: 'showInactive',
+      label: t('SCHEDULING.PRODUCTS.FILTERS.SHOW_INACTIVE'),
+    });
+  }
+  return chips;
+});
+
+const hasActiveSearchOrFilters = computed(
+  () =>
+    Boolean(searchQuery.value.trim()) ||
+    selectedCategory.value !== ALL_CATEGORIES_VALUE ||
+    selectedItemType.value !== 'all' ||
+    showInactive.value
+);
+
+const productSortOptions = computed(() => [
+  { value: 'name', label: t('SCHEDULING.PRODUCTS.TABLE.NAME') },
+  { value: 'price', label: t('SCHEDULING.PRODUCTS.TABLE.PRICE') },
+  { value: 'stock', label: t('SCHEDULING.PRODUCTS.TABLE.STOCK') },
+]);
+
+const handleSortChange = ({ sort, order }) => {
+  activeSort.value = sort;
+  activeOrdering.value = order;
+  hasExplicitSort.value = true;
+};
+
 const filteredProducts = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
 
-  return products.value.filter(product => {
+  const matching = products.value.filter(product => {
     if (!showInactive.value && !product.active) return false;
     if (
-      selectedCategory.value !== 'all' &&
+      selectedCategory.value !== ALL_CATEGORIES_VALUE &&
       product.category !== selectedCategory.value
     ) {
       return false;
@@ -99,56 +207,159 @@ const filteredProducts = computed(() => {
 
     return haystack.includes(query);
   });
+
+  if (!hasExplicitSort.value) return matching;
+  const direction = activeOrdering.value === '-' ? -1 : 1;
+  return [...matching].sort((a, b) => {
+    if (activeSort.value === 'price') {
+      return (Number(a.price || 0) - Number(b.price || 0)) * direction;
+    }
+    if (activeSort.value === 'stock') {
+      const stockA = Number(a.availableNow ?? a.stock ?? 0);
+      const stockB = Number(b.availableNow ?? b.stock ?? 0);
+      return (stockA - stockB) * direction;
+    }
+    return (
+      String(a.name || '').localeCompare(String(b.name || ''), 'ru') * direction
+    );
+  });
 });
 
-const summaryCounts = computed(() => {
-  const activeList = products.value.filter(item => item.active);
-  const inStock = activeList.filter(
-    item => Number(item.availableNow ?? item.stock ?? 0) > 0
-  ).length;
+const showPaginationFooter = computed(
+  () =>
+    !referencesStore.ui.isLoadingProducts &&
+    !referencesStore.ui.error &&
+    filteredProducts.value.length > 0
+);
 
-  return {
-    total: activeList.length,
-    inStock,
-  };
+const paginatedProducts = computed(() => {
+  const startIndex = (listCurrentPage.value - 1) * LIST_PAGE_SIZE;
+  return filteredProducts.value.slice(startIndex, startIndex + LIST_PAGE_SIZE);
 });
+
+watch(
+  [
+    searchQuery,
+    selectedCategory,
+    selectedItemType,
+    showInactive,
+    activeSort,
+    activeOrdering,
+  ],
+  () => {
+    listCurrentPage.value = 1;
+  }
+);
+
+watch(
+  () => filteredProducts.value.length,
+  total => {
+    const maxPage = Math.max(1, Math.ceil(total / LIST_PAGE_SIZE));
+    if (listCurrentPage.value > maxPage) {
+      listCurrentPage.value = maxPage;
+    }
+  }
+);
 
 const productColumns = computed(() => [
-  { key: 'name', label: t('SCHEDULING.PRODUCTS.TABLE.NAME'), width: '1.8fr' },
+  {
+    key: 'name',
+    label: t('SCHEDULING.PRODUCTS.TABLE.NAME'),
+    headerClass: 'w-[42%]',
+    cellClass: 'py-1.5',
+  },
   {
     key: 'category',
     label: t('SCHEDULING.PRODUCTS.TABLE.CATEGORY'),
-    width: '1fr',
+    headerClass: 'w-[22%]',
   },
   {
     key: 'price',
     label: t('SCHEDULING.PRODUCTS.TABLE.PRICE'),
-    width: '150px',
+    numeric: true,
+    align: 'end',
+    headerClass: 'w-[17%]',
+    cellClass: 'py-1.5',
   },
   {
     key: 'stock',
     label: t('SCHEDULING.PRODUCTS.TABLE.STOCK'),
-    width: '170px',
+    numeric: true,
+    align: 'end',
+    headerClass: 'w-[15%]',
+    cellClass: 'py-1.5',
   },
-  { key: 'status', label: t('SCHEDULING.GENERAL.STATUS'), width: '100px' },
-  { key: 'actions', label: '', width: '112px', align: 'end' },
+  {
+    key: 'actions',
+    label: '',
+    align: 'end',
+    headerClass: 'w-12',
+    cellClass: 'w-12',
+  },
 ]);
 
-const itemTypeLabel = itemType => {
+const closeFilterPopover = () => {
+  filterPopoverOpen.value = false;
+};
+
+const toggleFilterPopover = () => {
+  filterPopoverOpen.value = !filterPopoverOpen.value;
+};
+
+const removeActiveFilter = key => {
+  if (key === 'itemType') selectedItemType.value = 'all';
+  if (key === 'showInactive') showInactive.value = false;
+};
+
+const resetPopoverFilters = () => {
+  selectedItemType.value = 'all';
+  showInactive.value = false;
+};
+
+const resetAllFilters = () => {
+  searchQuery.value = '';
+  selectedCategory.value = ALL_CATEGORIES_VALUE;
+  selectedItemType.value = 'all';
+  showInactive.value = false;
+  filterPopoverOpen.value = false;
+};
+
+const closeProductMenuForRow = rowId => {
+  if (actionProductId.value === rowId) {
+    actionProductId.value = null;
+  }
+};
+
+const toggleProductMenu = (row, event) => {
+  const rect = event.currentTarget.getBoundingClientRect();
+  actionMenuStyle.value = {
+    top: `${Math.min(rect.bottom + 4, window.innerHeight - 140)}px`,
+    left: `${Math.max(8, rect.right - 180)}px`,
+    width: '180px',
+    position: 'fixed',
+    zIndex: 240,
+  };
+  actionProductId.value = actionProductId.value === row.id ? null : row.id;
+};
+
+const productActions = row => [
+  { action: 'edit', value: row.id, label: t('SCHEDULING.GENERAL.EDIT') },
+  {
+    action: 'toggle',
+    value: row.id,
+    label: t(
+      row.active
+        ? 'SCHEDULING.GENERAL.DEACTIVATE'
+        : 'SCHEDULING.GENERAL.ACTIVATE'
+    ),
+  },
+  { action: 'delete', value: row.id, label: t('SCHEDULING.GENERAL.DELETE') },
+];
+
+const itemTypeSubtitleLabel = itemType => {
   if (itemType === 'variant') return t('SCHEDULING.PRODUCTS.TYPES.VARIANT');
   if (itemType === 'bundle') return t('SCHEDULING.PRODUCTS.TYPES.BUNDLE');
-  return t('SCHEDULING.PRODUCTS.TYPES.PRODUCT');
-};
-
-const itemTypeBadgeClass = itemType => {
-  if (itemType === 'variant') return 'bg-n-violet-3 text-n-violet-11';
-  if (itemType === 'bundle') return 'bg-n-amber-3 text-n-amber-11';
-  return 'bg-n-slate-3 text-n-slate-11';
-};
-
-const formatQuantity = value => {
-  const num = Number(value || 0);
-  return Number.isInteger(num) ? String(num) : num.toFixed(2);
+  return '';
 };
 
 const characteristicsSummary = product => {
@@ -157,26 +368,53 @@ const characteristicsSummary = product => {
     : [];
   if (!list.length) return '';
 
-  return list.map(ch => `${ch.name}: ${ch.value}`).join(' · ');
+  return list.map(ch => ch.value).join(' · ');
 };
 
-const formatCustomAttributeText = (key, val) => {
-  if (typeof val === 'boolean') {
-    return val ? key : '';
+const productSubtitle = row => {
+  const parts = [];
+  if (row.code) parts.push(row.code);
+  const typeLabel = itemTypeSubtitleLabel(row.itemType);
+  if (typeLabel) parts.push(typeLabel);
+  if (row.article && row.article !== row.code) parts.push(row.article);
+  const chars = characteristicsSummary(row);
+  if (chars) parts.push(chars);
+  return parts.join(' · ');
+};
+
+const hasWholesalePrice = row =>
+  row.wholesalePrice !== null &&
+  row.wholesalePrice !== undefined &&
+  String(row.wholesalePrice).trim() !== '' &&
+  Number.isFinite(Number(row.wholesalePrice));
+
+const wholesalePriceLabel = row =>
+  `${t('SCHEDULING.PRODUCTS.WHOLESALE_SHORT')} ${formatCurrency(
+    row.wholesalePrice
+  )} ${t('SCHEDULING.PRODUCTS.CURRENCY_SYMBOL')}`;
+
+const formatQuantity = value => {
+  const num = Number(value || 0);
+  return Number.isInteger(num) ? String(num) : num.toFixed(2);
+};
+
+const availableStock = row => Number(row.availableNow ?? row.stock ?? 0);
+
+const stockSecondaryText = row => {
+  const parts = [];
+  if (Number(row.reserve) > 0) {
+    parts.push(
+      `${t('SCHEDULING.PRODUCTS.RESERVE_SHORT')} ${formatQuantity(row.reserve)}`
+    );
   }
-  return `${key}: ${val}`;
-};
-
-const customAttributesBadges = product => {
-  const attrs = product.customAttributes || {};
-  return Object.entries(attrs)
-    .filter(([, val]) => val !== null && val !== undefined && val !== '')
-    .slice(0, 3)
-    .map(([key, val]) => ({
-      key,
-      text: formatCustomAttributeText(key, val),
-    }))
-    .filter(item => item.text);
+  if (Number(row.inTransit) > 0) {
+    parts.push(
+      `${t('SCHEDULING.PRODUCTS.IN_TRANSIT_SHORT')} ${formatQuantity(
+        row.inTransit
+      )}`
+    );
+  }
+  return parts.join(' · ');
 };
 
 const resetProductForm = () => {
@@ -235,12 +473,13 @@ const closeProductDrawer = () => {
 };
 
 const saveProduct = async () => {
+  const isActive = createPageContextGuard();
   try {
     const stock = Number(productForm.stock || 0);
     const reserve = Number(productForm.reserve || 0);
     const inTransit = Number(productForm.inTransit || 0);
 
-    await referencesStore.saveProduct({
+    const saved = await referencesStore.saveProduct({
       id: productForm.id,
       name: productForm.name.trim(),
       item_type: productForm.itemType,
@@ -266,337 +505,449 @@ const saveProduct = async () => {
       description: productForm.description.trim() || null,
       active: productForm.active,
     });
+    if (!isActive() || saved === null) return;
 
     useAlert(t('SCHEDULING.PRODUCTS.SUCCESS_SAVE'));
     closeProductDrawer();
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    if (isActive()) useAlert(formatErrorMessage(error));
   }
 };
 
 const toggleProductActive = async product => {
+  const isActive = createPageContextGuard();
   try {
-    await referencesStore.saveProduct({
+    const saved = await referencesStore.saveProduct({
       id: product.id,
       name: product.name,
       active: !product.active,
     });
+    if (!isActive() || saved === null) return;
     useAlert(t('SCHEDULING.PRODUCTS.SUCCESS_SAVE'));
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    if (isActive()) useAlert(formatErrorMessage(error));
   }
 };
 
 const deleteProduct = async product => {
+  const isActive = createPageContextGuard();
   try {
-    await referencesStore.deleteProduct(product.id);
+    const deleted = await referencesStore.deleteProduct(product.id);
+    if (!isActive() || deleted === false) return;
     useAlert(t('SCHEDULING.PRODUCTS.SUCCESS_DELETE'));
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    if (isActive()) useAlert(formatErrorMessage(error));
   }
 };
 
-onMounted(async () => {
+const loadPageData = async () => {
+  referencesStore.syncWorkspaceContext?.(currentAccountId.value);
   await referencesStore.loadProducts({ include_inactive: true });
+};
+
+watch(currentAccountId, (nextAccountId, previousAccountId) => {
+  if (nextAccountId !== previousAccountId) {
+    workspaceGeneration += 1;
+    actionProductId.value = null;
+    filterPopoverOpen.value = false;
+    closeProductDrawer();
+    loadPageData();
+  }
 });
+
+onMounted(loadPageData);
+
+onBeforeUnmount(() => {
+  pageDisposed = true;
+  workspaceGeneration += 1;
+  actionProductId.value = null;
+  filterPopoverOpen.value = false;
+  closeProductDrawer();
+  referencesStore.invalidateContext?.();
+});
+
+const handleProductAction = (item, row) => {
+  actionProductId.value = null;
+  if (item.action === 'edit') openEditProduct(row);
+  if (item.action === 'toggle') toggleProductActive(row);
+  if (item.action === 'delete') deleteProduct(row);
+};
 </script>
 
 <template>
-  <section class="flex flex-col flex-1 min-h-0 overflow-y-auto bg-n-surface-1">
+  <section
+    class="relative flex h-full w-full flex-col overflow-hidden bg-n-surface-1"
+  >
     <SchedulingPageHeader :title="$t('SCHEDULING.PRODUCTS.TITLE')">
-      <template v-if="summaryCounts.total > 0" #left>
-        <span
-          data-test="products-summary-pill"
-          class="inline-flex items-center gap-1.5 rounded-full bg-n-alpha-2 px-2.5 py-0.5 text-xs font-medium text-n-slate-11"
-        >
-          <span>
-            {{ $t('SCHEDULING.PRODUCTS.SUMMARY.TOTAL') }}:
-            <strong class="text-n-slate-12">{{ summaryCounts.total }}</strong>
-          </span>
-          <template v-if="summaryCounts.inStock > 0">
-            <span class="text-n-slate-8">·</span>
-            <span class="text-n-teal-11">
-              {{ $t('SCHEDULING.PRODUCTS.SUMMARY.IN_STOCK') }}:
-              <strong>{{ summaryCounts.inStock }}</strong>
-            </span>
-          </template>
-        </span>
-      </template>
       <template #actions>
-        <Button
-          size="sm"
-          icon="i-lucide-plus"
-          :label="$t('SCHEDULING.PRODUCTS.ADD')"
-          data-test="add-product-button"
-          @click="openCreateProduct"
-        />
+        <div class="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
+          <SelectMenu
+            v-if="categories.length"
+            :model-value="selectedCategory"
+            :options="categoryMenuOptions"
+            :label="selectedCategoryLabel"
+            size="sm"
+            variant="solid"
+            sub-menu-align="end"
+            sub-menu-position="bottom"
+            data-test="products-category-filter"
+            @update:model-value="selectedCategory = $event"
+          />
+          <Input
+            :model-value="searchQuery"
+            type="search"
+            size="sm"
+            :placeholder="$t('SCHEDULING.PRODUCTS.SEARCH_PLACEHOLDER')"
+            :custom-input-class="[
+              '!h-8 bg-n-solid-1 ltr:!pl-3 ltr:!pr-8 !py-1 rtl:!pr-3 rtl:!pl-8',
+            ]"
+            class="w-56 min-w-0"
+            data-test="products-search-input"
+            @update:model-value="searchQuery = $event"
+          >
+            <template #suffix>
+              <Icon
+                icon="i-lucide-search"
+                class="pointer-events-none absolute top-1/2 size-4 -translate-y-1/2 text-n-slate-10 dark:text-n-slate-11 ltr:right-2 rtl:left-2"
+              />
+            </template>
+          </Input>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2">
+          <OnClickOutside class="relative" @trigger="closeFilterPopover">
+            <Button
+              icon="i-lucide-list-filter"
+              color="slate"
+              size="sm"
+              variant="ghost"
+              class="relative w-8"
+              :class="filterPopoverOpen ? 'bg-n-alpha-2' : ''"
+              :aria-label="$t('SCHEDULING.PRODUCTS.FILTERS.BUTTON')"
+              :aria-expanded="filterPopoverOpen"
+              data-test="products-filter-trigger"
+              @click.stop="toggleFilterPopover"
+            >
+              <div
+                v-if="activeFilterChips.length"
+                class="absolute top-0 right-0 size-2 rounded-full bg-n-brand-solid"
+              />
+            </Button>
+
+            <Transition
+              enter-active-class="transition duration-150 ease-out origin-top-right"
+              enter-from-class="scale-95 opacity-0"
+              enter-to-class="scale-100 opacity-100"
+              leave-active-class="transition duration-100 ease-in origin-top-right"
+              leave-from-class="scale-100 opacity-100"
+              leave-to-class="scale-95 opacity-0"
+            >
+              <div
+                v-if="filterPopoverOpen"
+                data-test="products-filter-popover"
+                class="absolute ltr:right-0 rtl:left-0 top-full z-40 mt-2 w-80 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 shadow-lg"
+                @click.stop
+              >
+                <div class="flex flex-col gap-4 p-4">
+                  <div class="flex flex-col gap-2">
+                    <span class="text-xs font-medium text-n-slate-10">
+                      {{ $t('SCHEDULING.PRODUCTS.ITEM_TYPE') }}
+                    </span>
+                    <div
+                      class="flex flex-wrap gap-1.5"
+                      role="radiogroup"
+                      :aria-label="$t('SCHEDULING.PRODUCTS.ITEM_TYPE')"
+                    >
+                      <button
+                        v-for="option in itemTypeFilterOptions"
+                        :key="option.value"
+                        type="button"
+                        role="radio"
+                        :aria-checked="selectedItemType === option.value"
+                        :data-test="`products-type-option-${option.value}`"
+                        class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+                        :class="
+                          selectedItemType === option.value
+                            ? 'border-n-brand/40 bg-n-brand/10 text-n-brand'
+                            : 'border-n-weak bg-n-surface-1 text-n-slate-11 hover:border-n-slate-6 hover:text-n-slate-12'
+                        "
+                        @click="selectedItemType = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label
+                    class="!mb-0 flex cursor-pointer select-none items-center gap-2"
+                  >
+                    <Checkbox
+                      v-model="showInactive"
+                      data-test="products-show-inactive-checkbox"
+                    />
+                    <span class="text-sm text-n-slate-12">
+                      {{ $t('SCHEDULING.PRODUCTS.FILTERS.SHOW_INACTIVE') }}
+                    </span>
+                  </label>
+                </div>
+
+                <div
+                  class="flex items-center justify-between border-t border-n-weak px-4 py-2.5"
+                >
+                  <Button
+                    size="xs"
+                    color="slate"
+                    variant="ghost"
+                    :disabled="!activeFilterChips.length"
+                    :label="$t('SCHEDULING.PRODUCTS.FILTERS.RESET')"
+                    data-test="products-popover-reset"
+                    @click="resetPopoverFilters"
+                  />
+                  <Button
+                    size="xs"
+                    color="slate"
+                    variant="faded"
+                    :label="$t('SCHEDULING.PRODUCTS.FILTERS.DONE')"
+                    data-test="products-popover-done"
+                    @click="closeFilterPopover"
+                  />
+                </div>
+              </div>
+            </Transition>
+          </OnClickOutside>
+
+          <CatalogSortMenu
+            :active-sort="activeSort"
+            :active-ordering="activeOrdering"
+            :options="productSortOptions"
+            data-test="products-sort-menu"
+            @update:sort="handleSortChange"
+          />
+
+          <div class="h-4 w-px bg-n-weak" />
+
+          <Button
+            size="sm"
+            icon="i-lucide-plus"
+            :label="$t('SCHEDULING.PRODUCTS.ADD')"
+            data-test="add-product-button"
+            @click="openCreateProduct"
+          />
+        </div>
       </template>
     </SchedulingPageHeader>
 
-    <div class="flex flex-col gap-3 px-6 pb-8 pt-2">
-      <!-- Compact single-line filter toolbar (shown only when catalog has items) -->
-      <div
-        v-if="products.length > 0"
-        data-test="products-toolbar"
-        class="flex flex-wrap items-center justify-between gap-2.5"
+    <div
+      v-if="activeFilterChips.length"
+      data-test="products-active-filters"
+      class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-n-weak bg-n-surface-1 px-6 py-2"
+    >
+      <button
+        v-for="chip in activeFilterChips"
+        :key="chip.key"
+        type="button"
+        :data-test="`products-filter-chip-${chip.key}`"
+        class="inline-flex max-w-56 items-center gap-1 rounded-md bg-n-brand/10 px-2 py-0.5 text-xs font-medium text-n-brand transition-colors hover:bg-n-brand/15"
+        :aria-label="`${$t('SCHEDULING.PRODUCTS.FILTERS.REMOVE')}: ${chip.label}`"
+        @click="removeActiveFilter(chip.key)"
       >
-        <div
-          class="inline-flex items-center gap-0.5 rounded-lg border border-n-weak bg-n-solid-1 p-0.5"
-          role="tablist"
-        >
-          <button
-            v-for="tab in [
-              { value: 'all', label: $t('SCHEDULING.PRODUCTS.FILTERS.ALL_TYPES') },
-              { value: 'product', label: $t('SCHEDULING.PRODUCTS.TYPES.PRODUCT') },
-              { value: 'variant', label: $t('SCHEDULING.PRODUCTS.TYPES.VARIANT') },
-              { value: 'bundle', label: $t('SCHEDULING.PRODUCTS.TYPES.BUNDLE') },
-            ]"
-            :key="tab.value"
-            type="button"
-            :data-test="`products-type-tab-${tab.value}`"
-            class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
-            :class="
-              selectedItemType === tab.value
-                ? 'bg-n-brand text-white shadow-sm'
-                : 'text-n-slate-11 hover:text-n-slate-12'
-            "
-            @click="selectedItemType = tab.value"
-          >
-            {{ tab.label }}
-          </button>
-          <select
-            v-model="selectedItemType"
-            data-test="products-type-filter"
-            class="sr-only"
-            aria-hidden="true"
-            tabindex="-1"
-          >
-            <option value="all">
-              {{ $t('SCHEDULING.PRODUCTS.FILTERS.ALL_TYPES') }}
-            </option>
-            <option value="product">
-              {{ $t('SCHEDULING.PRODUCTS.TYPES.PRODUCT') }}
-            </option>
-            <option value="variant">
-              {{ $t('SCHEDULING.PRODUCTS.TYPES.VARIANT') }}
-            </option>
-            <option value="bundle">
-              {{ $t('SCHEDULING.PRODUCTS.TYPES.BUNDLE') }}
-            </option>
-          </select>
-        </div>
+        <span class="truncate">{{ chip.label }}</span>
+        <span class="i-lucide-x size-3 shrink-0" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        data-test="products-reset-filters"
+        class="px-1 py-0.5 text-xs font-medium text-n-slate-11 hover:text-n-slate-12"
+        @click="resetPopoverFilters"
+      >
+        {{ $t('SCHEDULING.PRODUCTS.FILTERS.RESET') }}
+      </button>
+    </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative flex items-center">
-            <span
-              class="i-lucide-search pointer-events-none absolute left-2.5 size-3.5 text-n-slate-10"
-            />
-            <input
-              v-model="searchQuery"
-              type="text"
-              :placeholder="$t('SCHEDULING.PRODUCTS.SEARCH_PLACEHOLDER')"
-              data-test="products-search-input"
-              class="!mb-0 !h-8 !w-64 rounded-lg border border-n-weak bg-n-solid-1 py-0 pl-8 pr-2.5 text-xs text-n-slate-12 placeholder:text-n-slate-10 focus:border-n-brand focus:outline-none"
-            />
-          </div>
-
-          <select
-            v-if="categories.length"
-            v-model="selectedCategory"
-            data-test="products-category-filter"
-            class="!mb-0 !h-8 !w-auto min-w-[140px] rounded-lg border border-n-weak bg-n-solid-1 py-0 pl-2.5 pr-7 text-xs text-n-slate-12 focus:border-n-brand focus:outline-none"
-          >
-            <option value="all">
-              {{ $t('SCHEDULING.PRODUCTS.FILTERS.ALL_CATEGORIES') }}
-            </option>
-            <option v-for="cat in categories" :key="cat" :value="cat">
-              {{ cat }}
-            </option>
-          </select>
-
-          <label
-            class="!mb-0 inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg border border-n-weak bg-n-solid-1 px-2.5 text-xs text-n-slate-11 hover:text-n-slate-12"
-          >
-            <input
-              v-model="showInactive"
-              type="checkbox"
-              data-test="products-show-inactive-checkbox"
-              class="!mb-0 rounded border-n-weak"
-            />
-            <span>{{ $t('SCHEDULING.PRODUCTS.FILTERS.SHOW_INACTIVE') }}</span>
-          </label>
-        </div>
-      </div>
-
+    <main class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
       <div
         v-if="referencesStore.ui.isLoadingProducts"
-        class="flex justify-center py-16"
+        class="flex justify-center px-6 py-16"
       >
         <Spinner class="!w-8 !h-8" />
       </div>
 
-      <SchedulingErrorState
-        v-else-if="referencesStore.ui.error"
-        :title="$t('SCHEDULING.GENERAL.ERROR_TITLE')"
-        :description="pageErrorDescription"
-        @retry="referencesStore.loadProducts({ include_inactive: true })"
-      />
+      <div v-else-if="referencesStore.ui.error" class="px-6 py-6">
+        <SchedulingErrorState
+          :title="$t('SCHEDULING.GENERAL.ERROR_TITLE')"
+          :description="pageErrorDescription"
+          @retry="referencesStore.loadProducts({ include_inactive: true })"
+        />
+      </div>
 
-      <SchedulingEmptyState
-        v-else-if="filteredProducts.length === 0"
-        :title="$t('SCHEDULING.PRODUCTS.EMPTY_TITLE')"
-        :description="$t('SCHEDULING.PRODUCTS.EMPTY_DESCRIPTION')"
-        :action-label="$t('SCHEDULING.PRODUCTS.ADD')"
-        @action="openCreateProduct"
-      />
+      <div v-else-if="filteredProducts.length === 0" class="px-6 py-6">
+        <SchedulingEmptyState
+          :title="
+            hasActiveSearchOrFilters
+              ? $t('SCHEDULING.PRODUCTS.FILTERS.EMPTY_FILTERED_TITLE')
+              : $t('SCHEDULING.PRODUCTS.EMPTY_TITLE')
+          "
+          :description="
+            hasActiveSearchOrFilters
+              ? $t('SCHEDULING.PRODUCTS.FILTERS.EMPTY_FILTERED_DESCRIPTION')
+              : $t('SCHEDULING.PRODUCTS.EMPTY_DESCRIPTION')
+          "
+          :action-label="
+            hasActiveSearchOrFilters
+              ? $t('SCHEDULING.PRODUCTS.FILTERS.RESET')
+              : $t('SCHEDULING.PRODUCTS.ADD')
+          "
+          @action="
+            hasActiveSearchOrFilters ? resetAllFilters() : openCreateProduct()
+          "
+        />
+      </div>
 
-      <SchedulingRecordTable
-        v-else
-        :columns="productColumns"
-        :rows="filteredProducts"
-      >
-        <template #cell-name="{ row }">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="truncate font-medium text-n-slate-12">
-                {{ row.name }}
-              </span>
-              <span
-                class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium"
-                :class="itemTypeBadgeClass(row.itemType)"
+      <div v-else class="w-full">
+        <DsTable
+          variant="workspace"
+          data-test="products-table"
+          :columns="productColumns"
+          :rows="paginatedProducts"
+          :show-empty-state="false"
+          clickable-rows
+          :caption="$t('SCHEDULING.PRODUCTS.TITLE')"
+          @row-click="({ row }) => openEditProduct(row)"
+        >
+          <template #cell-name="{ row }">
+            <div class="flex min-w-0 max-w-[26rem] flex-col">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span
+                  :title="row.name"
+                  class="truncate text-heading-3 leading-tight text-n-slate-12"
+                >
+                  {{ row.name }}
+                </span>
+                <span
+                  v-if="!row.active"
+                  data-test="product-hidden-badge"
+                  class="shrink-0 rounded-md bg-n-alpha-2 px-1.5 py-0.5 text-[10px] font-medium text-n-slate-11"
+                >
+                  {{ $t('SCHEDULING.PRODUCTS.HIDDEN_BADGE') }}
+                </span>
+              </div>
+
+              <p
+                v-if="productSubtitle(row)"
+                data-test="product-subtitle"
+                :title="productSubtitle(row)"
+                class="mb-0 mt-0.5 truncate text-label-small leading-tight text-n-slate-11"
               >
-                {{ itemTypeLabel(row.itemType) }}
-              </span>
+                {{ productSubtitle(row) }}
+              </p>
             </div>
+          </template>
 
-            <div
-              class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-n-slate-11"
-            >
-              <span v-if="row.code">
-                {{ $t('SCHEDULING.PRODUCTS.CODE') }}: {{ row.code }}
-              </span>
-              <span v-if="row.article">
-                {{ $t('SCHEDULING.PRODUCTS.ARTICLE') }}: {{ row.article }}
-              </span>
-              <span v-if="characteristicsSummary(row)" class="text-n-violet-11">
-                {{ characteristicsSummary(row) }}
-              </span>
-            </div>
-
-            <div
-              v-if="customAttributesBadges(row).length"
-              class="mt-1 flex flex-wrap gap-1"
-            >
-              <span
-                v-for="badge in customAttributesBadges(row)"
-                :key="badge.key"
-                class="inline-flex items-center rounded bg-n-alpha-2 px-1.5 py-0.5 text-[10px] text-n-slate-11"
-              >
-                {{ badge.text }}
-              </span>
-            </div>
-          </div>
-        </template>
-
-        <template #cell-category="{ row }">
-          <span class="text-xs text-n-slate-11">
-            {{ row.category || '—' }}
-          </span>
-        </template>
-
-        <template #cell-price="{ row }">
-          <div class="flex flex-col">
-            <span class="font-medium text-n-slate-12">
-              {{ formatCurrency(row.price) }}
-            </span>
-            <span v-if="row.wholesalePrice" class="text-[11px] text-n-slate-11">
-              {{ $t('SCHEDULING.PRODUCTS.WHOLESALE_PRICE') }}:
-              {{ formatCurrency(row.wholesalePrice) }}
-            </span>
-            <span v-if="row.kaspiPrice" class="text-[11px] text-n-slate-11">
-              {{ $t('SCHEDULING.PRODUCTS.KASPI_PRICE') }}:
-              {{ formatCurrency(row.kaspiPrice) }}
-            </span>
-          </div>
-        </template>
-
-        <template #cell-stock="{ row }">
-          <div class="flex flex-col text-xs">
+          <template #cell-category="{ row }">
             <span
-              class="font-medium"
-              :class="
-                Number(row.availableNow ?? row.stock ?? 0) > 0
-                  ? 'text-n-teal-11'
-                  : 'text-n-slate-10'
-              "
+              class="block max-w-[16rem] truncate text-body-main text-n-slate-11"
+              :title="row.category || ''"
             >
-              {{ $t('SCHEDULING.PRODUCTS.AVAILABLE_NOW') }}:
-              {{ formatQuantity(row.availableNow ?? row.stock) }}
-              {{ row.uom || 'шт' }}
+              {{ row.category || '—' }}
             </span>
-            <span class="text-[11px] text-n-slate-11">
-              {{ $t('SCHEDULING.PRODUCTS.STOCK_SHORT') }}:
-              {{ formatQuantity(row.stock) }}
-              <template v-if="Number(row.reserve) > 0">
-                · {{ $t('SCHEDULING.PRODUCTS.RESERVE_SHORT') }}:
-                {{ formatQuantity(row.reserve) }}
-              </template>
-              <template v-if="Number(row.inTransit) > 0">
-                · {{ $t('SCHEDULING.PRODUCTS.IN_TRANSIT_SHORT') }}:
-                {{ formatQuantity(row.inTransit) }}
-              </template>
-            </span>
-          </div>
-        </template>
+          </template>
 
-        <template #cell-status="{ row }">
-          <span
-            class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium"
-            :class="
-              row.active
-                ? 'bg-n-teal-3 text-n-teal-11'
-                : 'bg-n-slate-3 text-n-slate-11'
-            "
-          >
-            {{
-              row.active
-                ? $t('SCHEDULING.GENERAL.ACTIVE')
-                : $t('SCHEDULING.GENERAL.INACTIVE')
-            }}
-          </span>
-        </template>
+          <template #cell-price="{ row }">
+            <div
+              class="flex min-w-0 flex-col items-end whitespace-nowrap tabular-nums"
+            >
+              <span
+                data-test="product-main-price"
+                class="text-body-main font-medium leading-tight text-n-slate-12"
+              >
+                {{
+                  `${formatCurrency(row.price)} ${$t('SCHEDULING.PRODUCTS.CURRENCY_SYMBOL')}`
+                }}
+              </span>
+              <span
+                v-if="hasWholesalePrice(row)"
+                data-test="product-wholesale-price"
+                class="mt-0.5 text-label-small leading-tight text-n-slate-11"
+              >
+                {{ wholesalePriceLabel(row) }}
+              </span>
+            </div>
+          </template>
 
-        <template #cell-actions="{ row }">
-          <div class="flex items-center justify-end gap-1 whitespace-nowrap">
-            <Button
-              size="xs"
-              variant="ghost"
-              color="slate"
-              :label="$t('SCHEDULING.GENERAL.EDIT')"
-              @click="openEditProduct(row)"
-            />
-            <Button
-              size="xs"
-              variant="ghost"
-              color="slate"
-              :label="
-                row.active
-                  ? $t('SCHEDULING.GENERAL.DEACTIVATE')
-                  : $t('SCHEDULING.GENERAL.ACTIVATE')
-              "
-              @click="toggleProductActive(row)"
-            />
-            <Button
-              size="xs"
-              variant="ghost"
-              color="ruby"
-              :label="$t('SCHEDULING.GENERAL.DELETE')"
-              @click="deleteProduct(row)"
-            />
-          </div>
-        </template>
-      </SchedulingRecordTable>
-    </div>
+          <template #cell-stock="{ row }">
+            <div
+              class="flex min-w-0 flex-col items-end whitespace-nowrap tabular-nums"
+            >
+              <span
+                data-test="product-stock-count"
+                class="text-body-main font-medium leading-tight"
+                :class="
+                  availableStock(row) === 0
+                    ? 'text-n-amber-11'
+                    : 'text-n-slate-12'
+                "
+              >
+                {{ formatQuantity(availableStock(row)) }}
+                {{ row.uom || 'шт' }}
+              </span>
+              <span
+                v-if="stockSecondaryText(row)"
+                data-test="product-stock-secondary"
+                class="mt-0.5 text-label-small leading-tight text-n-slate-11"
+              >
+                {{ stockSecondaryText(row) }}
+              </span>
+            </div>
+          </template>
+
+          <template #cell-actions="{ row }">
+            <OnClickOutside
+              class="relative flex justify-end"
+              :options="{ ignore: ['.product-action-menu'] }"
+              @click.stop
+              @trigger="closeProductMenuForRow(row.id)"
+            >
+              <Button
+                size="xs"
+                variant="ghost"
+                color="slate"
+                icon="i-lucide-ellipsis"
+                data-test="product-row-actions-trigger"
+                class="transition-opacity duration-150"
+                :class="
+                  actionProductId === row.id
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                "
+                :aria-label="$t('SCHEDULING.GENERAL.EDIT')"
+                @click.stop="toggleProductMenu(row, $event)"
+              />
+              <Teleport to="body">
+                <DropdownMenu
+                  v-if="actionProductId === row.id"
+                  class="product-action-menu"
+                  :style="actionMenuStyle"
+                  :menu-items="productActions(row)"
+                  @action="handleProductAction($event, row)"
+                />
+              </Teleport>
+            </OnClickOutside>
+          </template>
+        </DsTable>
+      </div>
+    </main>
+
+    <footer v-if="showPaginationFooter" class="shrink-0">
+      <PaginationFooter
+        compact
+        data-test="products-pagination-footer"
+        class="w-full"
+        :current-page="listCurrentPage"
+        :total-items="filteredProducts.length"
+        :items-per-page="LIST_PAGE_SIZE"
+        @update:current-page="listCurrentPage = $event"
+      />
+    </footer>
 
     <!-- Product Create / Edit Drawer -->
     <SchedulingDrawer

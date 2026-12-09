@@ -57,8 +57,12 @@ export default {
       type: Boolean,
       default: true,
     },
+    showCollapseButton: {
+      type: Boolean,
+      default: false,
+    },
   },
-  emits: ['setReplyMode', 'toggleEditorSize', 'executeCopilotAction'],
+  emits: ['setReplyMode', 'executeCopilotAction', 'collapseComposer'],
   setup(props, { emit }) {
     const setReplyMode = mode => {
       emit('setReplyMode', mode);
@@ -166,37 +170,48 @@ export default {
         </span>
       </div>
     </div>
-    <div v-if="captainTasksEnabled" class="flex items-center gap-2">
-      <div
-        v-if="showCopilotActions && captainTextImprovementEnabled"
-        class="relative"
-      >
-        <NextButton
-          ghost
-          slate
-          :disabled="disabled || isEditorDisabled"
-          :aria-label="$t('CONVERSATION.SIDEBAR.COPILOT')"
-          :aria-expanded="showCopilotMenu"
-          sm
-          icon="i-ph-sparkle-fill"
-          @click="toggleCopilotMenu"
-        />
-        <CopilotMenuBar
-          v-if="showCopilotMenu"
-          v-on-click-outside="handleClickOutside"
-          :has-selection="false"
-          :editor-content="editorContent"
-          :conversation-id="conversationId"
-          class="ltr:right-0 rtl:left-0 bottom-full mb-2"
-          @execute-copilot-action="handleCopilotAction"
-        />
-      </div>
+    <div
+      v-if="captainTasksEnabled || showCollapseButton"
+      class="flex items-center"
+      :class="showCollapseButton ? 'gap-1.5' : 'gap-2'"
+    >
+      <template v-if="captainTasksEnabled">
+        <div
+          v-if="showCopilotActions && captainTextImprovementEnabled"
+          class="relative"
+        >
+          <NextButton
+            ghost
+            :disabled="disabled || (isEditorDisabled && !conversationId)"
+            :aria-label="$t('CONVERSATION.SIDEBAR.COPILOT')"
+            :aria-expanded="showCopilotMenu"
+            sm
+            class="!text-n-iris-10 hover:enabled:!text-n-iris-11 hover:enabled:!bg-n-iris-3/60 focus-visible:!bg-n-iris-3/60"
+            icon="i-ph-sparkle-fill"
+            @click="toggleCopilotMenu"
+          />
+          <CopilotMenuBar
+            v-if="showCopilotMenu"
+            v-on-click-outside="handleClickOutside"
+            :has-selection="false"
+            :editor-content="editorContent"
+            :conversation-id="conversationId"
+            :is-private="isReplyRestricted || mode === REPLY_EDITOR_MODES.NOTE"
+            class="ltr:right-0 rtl:left-0 bottom-full mb-2"
+            @execute-copilot-action="handleCopilotAction"
+          />
+        </div>
+      </template>
       <NextButton
+        v-if="showCollapseButton"
+        v-tooltip.top="$t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.COLLAPSE')"
         ghost
         class="text-n-slate-11"
         sm
-        icon="i-lucide-maximize-2"
-        @click="$emit('toggleEditorSize')"
+        icon="i-lucide-chevron-down"
+        :aria-label="$t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.COLLAPSE')"
+        data-test-id="email-reply-collapse-button"
+        @click="$emit('collapseComposer')"
       />
     </div>
   </div>

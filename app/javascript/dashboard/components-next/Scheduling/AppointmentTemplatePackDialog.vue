@@ -54,6 +54,12 @@ const props = defineProps({
 const emit = defineEmits(['generated']);
 
 const { t } = useI18n();
+
+const LANGUAGE_SECTION_COPY = {
+  templateLanguage: 'Язык шаблона (все языки WhatsApp)',
+  bilingualTitle: 'Два языка в одном сообщении',
+  bilingualSubtitle: 'Қазақша + Русский через разделитель в одном шаблоне',
+};
 const store = useStore();
 
 const dialogRef = ref(null);
@@ -187,7 +193,13 @@ const isDraftAlreadyExisting = draft => {
   return existingNameSet.value.has(name);
 };
 
-const validateDraftFields = ({ name, bodyText, serialized, buttons, language }) => {
+const validateDraftFields = ({
+  name,
+  bodyText,
+  serialized,
+  buttons,
+  language,
+}) => {
   const trimmedName = String(name || '').trim();
   if (!trimmedName) {
     return t('SCHEDULING.REMINDERS.ERRORS.TEMPLATE_NAME_REQUIRED');
@@ -245,7 +257,7 @@ const drafts = computed(() =>
       : aiDraft.name || baseDraft.name;
     const bodyText = hasBodyOverride
       ? override.bodyText
-      : aiDraft.bodyText ?? baseDraft.bodyText;
+      : (aiDraft.bodyText ?? baseDraft.bodyText);
     const sourceButtons = aiDraft.buttons?.length
       ? aiDraft.buttons
       : baseDraft.buttons;
@@ -598,7 +610,7 @@ defineExpose({
           class="grid grid-cols-1 gap-3 rounded-xl border border-n-weak bg-n-alpha-black2 p-3 sm:grid-cols-2"
         >
           <label class="block text-xs font-medium text-n-slate-12">
-            Язык шаблона (все языки WhatsApp)
+            {{ LANGUAGE_SECTION_COPY.templateLanguage }}
             <select
               data-testid="pack-language-select"
               :value="options.selectedLanguage"
@@ -618,10 +630,10 @@ defineExpose({
           <div class="flex items-center justify-between gap-3 pt-2 sm:pt-4">
             <div>
               <p class="mb-0 text-xs font-medium text-n-slate-12">
-                Два языка в одном сообщении
+                {{ LANGUAGE_SECTION_COPY.bilingualTitle }}
               </p>
               <p class="mb-0 text-[11px] text-n-slate-11">
-                Қазақша + Русский через разделитель в одном шаблоне
+                {{ LANGUAGE_SECTION_COPY.bilingualSubtitle }}
               </p>
             </div>
             <Switch
@@ -797,7 +809,7 @@ defineExpose({
 
         <div
           v-if="activePreviewDraft"
-          class="grid grid-cols-1 gap-4 rounded-2xl border border-n-weak bg-n-alpha-black2 p-4 lg:grid-cols-12"
+          class="grid grid-cols-1 gap-4 rounded-xl border border-n-weak bg-n-alpha-black2 p-4 lg:grid-cols-12"
         >
           <div class="space-y-3 lg:col-span-7">
             <div class="flex items-center justify-between gap-2">
@@ -903,7 +915,7 @@ defineExpose({
           </div>
 
           <div
-            class="flex flex-col justify-between rounded-2xl border border-n-weak bg-[#efeae2] dark:bg-n-solid-3 p-4 lg:col-span-5"
+            class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-alpha-black2 dark:bg-n-solid-3 p-4 lg:col-span-5"
           >
             <div>
               <div
@@ -917,7 +929,7 @@ defineExpose({
                 }}</span>
               </div>
               <div
-                class="rounded-2xl rounded-tl-sm bg-white dark:bg-n-solid-2 p-3.5 shadow-sm"
+                class="rounded-xl rounded-tl-sm border border-n-weak bg-n-solid-1 dark:bg-n-solid-2 p-3.5 shadow-sm"
               >
                 <p
                   data-testid="pack-template-live-preview"

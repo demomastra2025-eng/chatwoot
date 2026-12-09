@@ -523,12 +523,14 @@ describe('ReplyBottomPanel', () => {
 
     expect(wrapper.find('.reply-channel-menu').exists()).toBe(true);
     const channelItems = wrapper.findAll('.reply-channel-menu__item');
-    expect(channelItems).toHaveLength(2);
+    expect(channelItems).toHaveLength(3);
     expect(channelItems[0].text()).toContain('Voice');
-    expect(channelItems[1].text()).toContain('WhatsApp');
-    expect(channelItems.map(item => item.text()).join(' ')).not.toContain(
-      'Telegram'
+    expect(channelItems[1].text()).toContain('Telegram');
+    expect(channelItems[1].text()).toContain('(reply restricted)');
+    expect(channelItems[1].classes()).toContain(
+      'reply-channel-menu__item--restricted'
     );
+    expect(channelItems[2].text()).toContain('WhatsApp');
     expect(channelItems[0].find('.reply-channel-menu__icon').classes()).toEqual(
       expect.arrayContaining(['i-woot-voice', 'channel-icon-neutral'])
     );
@@ -843,6 +845,130 @@ describe('ReplyBottomPanel', () => {
 
       await smallTemplateButton.trigger('click');
       expect(wrapper.emitted('selectWhatsappTemplate')).toHaveLength(1);
+    });
+  });
+
+  describe('private note mode channel switcher hiding', () => {
+    it('hides the reply channel switcher icon on the submit button when writing a private note', () => {
+      const wrapper = mountComponent({
+        isNote: true,
+        isOnPrivateNote: true,
+        isCommunicationThread: true,
+        showCommunicationChannelSelector: true,
+        activeReplyChannel: whatsappChannel,
+        communicationChannels: [whatsappChannel],
+      });
+
+      expect(wrapper.find('.reply-channel-menu__toggle').exists()).toBe(false);
+      expect(wrapper.find('.reply-channel-menu').exists()).toBe(false);
+    });
+  });
+
+  describe('Layer 1 unavailable state primary actions', () => {
+    it('renders edit-contact action for no_channel state and emits editContact', async () => {
+      const wrapper = mountComponent({
+        isEditorDisabled: true,
+        unavailableStateType: 'no_channel',
+      });
+
+      const editBtn = wrapper.find(
+        '[data-testid="composer-edit-contact-action"]'
+      );
+      expect(editBtn.exists()).toBe(true);
+      expect(wrapper.find('button[type="submit"]').exists()).toBe(false);
+
+      await editBtn.trigger('click');
+      expect(wrapper.emitted('editContact')).toHaveLength(1);
+    });
+
+    it('renders switch-channel action when restricted and other channels exist', async () => {
+      const wrapper = mountComponent({
+        isEditorDisabled: true,
+        unavailableStateType: 'restricted',
+        isCommunicationThread: true,
+        showCommunicationChannelSelector: true,
+        activeReplyChannel: telegramChannel,
+        communicationChannels: [telegramChannel, whatsappChannel],
+      });
+
+      const switchBtn = wrapper.find(
+        '[data-testid="composer-switch-channel-action"]'
+      );
+      expect(switchBtn.exists()).toBe(true);
+      expect(wrapper.find('button[type="submit"]').exists()).toBe(false);
+
+      await switchBtn.trigger('click');
+      expect(wrapper.find('.reply-channel-menu').exists()).toBe(true);
+    });
+
+    it('renders private-note action when window is closed without other channels', async () => {
+      const wrapper = mountComponent({
+        isEditorDisabled: true,
+        unavailableStateType: 'instagram_human_agent_expired',
+        showCommunicationChannelSelector: false,
+      });
+
+      const noteBtn = wrapper.find(
+        '[data-testid="composer-private-note-action"]'
+      );
+      expect(noteBtn.exists()).toBe(true);
+      expect(wrapper.find('button[type="submit"]').exists()).toBe(false);
+
+      await noteBtn.trigger('click');
+      expect(wrapper.emitted('switchToPrivateNote')).toHaveLength(1);
+    });
+
+    it('never renders template picker button for reauthorization_required state', () => {
+      const wrapper = mountComponent({
+        isEditorDisabled: true,
+        isTemplateOnly: true,
+        unavailableStateType: 'reauthorization_required',
+        showCommunicationChannelSelector: false,
+      });
+
+      expect(
+        wrapper.find('[data-test-id="reply-template-button"]').exists()
+      ).toBe(false);
+      expect(
+        wrapper.find('[data-testid="composer-private-note-action"]').exists()
+      ).toBe(true);
+    });
+
+    it('does not render switch-channel action when the only replyable channel is the active voice channel without phone', () => {
+      const activeVoiceChannel = {
+        conversation_id: 501,
+        inbox_id: 601,
+        channel: 'Channel::Voice',
+        channel_key: 'conversation:501',
+        can_reply: true,
+        can_send_text: false,
+        disabled: false,
+      };
+      const closedInstagram = {
+        conversation_id: 502,
+        inbox_id: 602,
+        channel: 'Channel::Instagram',
+        channel_key: 'conversation:502',
+        can_reply: false,
+        can_send_text: false,
+        disabled: true,
+      };
+      const wrapper = mountComponent({
+        isEditorDisabled: true,
+        unavailableStateType: 'voice_call',
+        contactPhone: '',
+        isCommunicationThread: true,
+        showCommunicationChannelSelector: true,
+        activeReplyChannel: activeVoiceChannel,
+        communicationChannels: [activeVoiceChannel, closedInstagram],
+      });
+
+      expect(
+        wrapper.find('[data-testid="composer-switch-channel-action"]').exists()
+      ).toBe(false);
+      expect(
+        wrapper.find('[data-testid="composer-edit-contact-action"]').exists()
+      ).toBe(true);
     });
   });
 });

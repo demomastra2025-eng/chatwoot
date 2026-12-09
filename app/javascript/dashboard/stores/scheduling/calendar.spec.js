@@ -53,7 +53,7 @@ describe('useSchedulingCalendarStore', () => {
   it('isolates account and actor preferences including an explicitly empty selection', () => {
     const store = useSchedulingCalendarStore();
     store.enterCalendar({ accountId: 74, userId: 9 });
-    store.setSelectedResources([3, 4]);
+    store.setSelectedResources([3]);
     store.enterCalendar({ accountId: 75, userId: 9, mobile: true });
     expect(store.selectedResourceIds).toEqual([]);
     expect(store.currentPresentation).toBe('list');
@@ -61,7 +61,7 @@ describe('useSchedulingCalendarStore', () => {
     store.enterCalendar({ accountId: 74, userId: 10 });
     expect(store.selectedResourceIds).toEqual([]);
     store.enterCalendar({ accountId: 74, userId: 9 });
-    expect(store.selectedResourceIds).toEqual([3, 4]);
+    expect(store.selectedResourceIds).toEqual([3]);
     store.setSelectedResources([]);
     store.enterCalendar({ accountId: 74, userId: 9 });
     expect(store.selectedResourceIds).toEqual([]);
@@ -133,13 +133,13 @@ describe('useSchedulingCalendarStore', () => {
     expect(store.ui.isLoading).toBe(false);
   });
 
-  it('hydrates saved preferences and requests the calendar payload with filters', async () => {
+  it('hydrates saved single-select preference and requests the calendar payload with filters', async () => {
     window.localStorage.setItem(
       `${CALENDAR_STORAGE_KEY}:74:9`,
       JSON.stringify({
         anchorDate: '2026-03-09T00:00:00.000Z',
         currentView: 'day',
-        selectedResourceIds: ['5', '8'],
+        selectedResourceIds: ['5'],
       })
     );
 
@@ -175,18 +175,37 @@ describe('useSchedulingCalendarStore', () => {
     const payload = await store.fetchCalendar();
 
     expect(store.currentView).toBe('day');
-    expect(store.anchorDate).toBe('2026-11-03T12:00:00.000Z');
-    expect(store.selectedResourceIds).toEqual([5, 8]);
+    expect(store.anchorDate).toBe(new Date(2026, 10, 3, 12).toISOString());
+    expect(store.selectedResourceIds).toEqual([5]);
     expect(showMock).toHaveBeenCalledWith(
       expect.objectContaining({
         include_slots: true,
-        resource_ids: '5,8',
+        resource_ids: '5',
         status: 'confirmed',
         view: 'day',
       })
     );
     expect(payload.resources).toEqual([{ id: 5, name: 'Dr. Sam' }]);
     expect(store.visibleResources).toEqual([{ id: 5, name: 'Dr. Sam' }]);
+  });
+
+  it('normalizes legacy multi-select saved preferences into the single-select model', () => {
+    window.localStorage.setItem(
+      `${CALENDAR_STORAGE_KEY}:74:9`,
+      JSON.stringify({
+        currentView: 'week',
+        selectedResourceIds: ['5', '8'],
+      })
+    );
+
+    const store = useSchedulingCalendarStore();
+    store.enterCalendar({ accountId: 74, userId: 9 });
+
+    expect(store.selectedResourceIds).toEqual([]);
+    expect(
+      JSON.parse(window.localStorage.getItem(`${CALENDAR_STORAGE_KEY}:74:9`))
+        .selectedResourceIds
+    ).toEqual([]);
   });
 
   it('requests Workspace-timezone day boundaries once a timezone is set', async () => {
@@ -346,7 +365,7 @@ describe('useSchedulingCalendarStore', () => {
     expect(store.currentView).toBe('month');
   });
 
-  it('does not expose all specialists when no resource is selected', () => {
+  it('exposes all loaded specialists when no specialist filter is selected (All specialists)', () => {
     const store = useSchedulingCalendarStore();
 
     store.payload = {
@@ -367,7 +386,10 @@ describe('useSchedulingCalendarStore', () => {
     };
 
     expect(store.selectedResourceIds).toEqual([]);
-    expect(store.visibleResources).toEqual([]);
+    expect(store.visibleResources).toEqual([
+      { id: 5, name: 'Dr. Sam' },
+      { id: 8, name: 'Dr. Lee' },
+    ]);
   });
 
   it('merges updated appointment finance snapshots into the calendar payload', () => {
@@ -706,5 +728,97 @@ describe('useSchedulingCalendarStore', () => {
         startsAt: '2026-03-11T09:00:00.000Z',
       },
     ]);
+  });
+
+  it('tracks authoritative fetch freshness across overlapping fetchCalendar and refresh calls', async () => {
+    const store = useSchedulingCalendarStore();
+    store.setSelectedResources([101]);
+
+    let resolveFirst;
+    let resolveSecond;
+    showMock
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveSecond = resolve;
+        })
+      );
+
+    expect(store.isCurrentContextLoaded).toBe(false);
+
+    store.setSelectedResources([102]);
+    const firstFetch = store.fetchCalendar();
+    expect(store.ui.isLoading).toBe(true);
+    expect(store.isCurrentContextLoaded).toBe(false);
+
+    // Direct store refresh starts a newer request for the same specialist 102.
+    const refreshFetch = store.refresh();
+    expect(store.ui.isLoading).toBe(true);
+    expect(store.isCurrentContextLoaded).toBe(false);
+
+    // Stale first response resolves while refresh is still in flight.
+    resolveFirst({
+      data: {
+        payload: {
+          appointments: [],
+          break_rules: [],
+          expenses: [],
+          holidays: [],
+          payments: [],
+          range: {
+            from: '2026-03-09T00:00:00.000Z',
+            to: '2026-03-16T00:00:00.000Z',
+          },
+          resources: [{ id: 102, name: 'Stale Dr. 102' }],
+          slots: [],
+          time_offs: [],
+          work_rules: [],
+          workday_overrides: [],
+        },
+      },
+    });
+    await firstFetch;
+
+    expect(store.ui.isLoading).toBe(true);
+    expect(store.isCurrentContextLoaded).toBe(false);
+    expect(store.payload.resources).toEqual([]);
+
+    // Latest refresh response resolves -> context becomes fresh.
+    resolveSecond({
+      data: {
+        payload: {
+          appointments: [],
+          break_rules: [],
+          expenses: [],
+          holidays: [],
+          payments: [],
+          range: {
+            from: '2026-03-09T00:00:00.000Z',
+            to: '2026-03-16T00:00:00.000Z',
+          },
+          resources: [{ id: 102, name: 'Fresh Dr. 102' }],
+          slots: [],
+          time_offs: [],
+          work_rules: [],
+          workday_overrides: [],
+        },
+      },
+    });
+    await refreshFetch;
+
+    expect(store.ui.isLoading).toBe(false);
+    expect(store.isCurrentContextLoaded).toBe(true);
+    expect(store.lastSucceededRequestId).toBe(store.activeRequestId);
+    expect(store.payload.resources).toEqual([
+      { id: 102, name: 'Fresh Dr. 102' },
+    ]);
+
+    // Switching specialist invalidates freshness immediately until fetched.
+    store.setSelectedResources([103]);
+    expect(store.isCurrentContextLoaded).toBe(false);
   });
 });

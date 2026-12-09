@@ -31,5 +31,20 @@
   "CHOICE_TOGGLE": {
     "YES": "Yes",
     "NO": "No"
+  },
+  "REPORT_GROUPS": {
+    "OVERVIEW": "Overview",
+    "SALES": "Sales and advertising",
+    "CHATS": "Conversations and calls",
+    "TEAM": "Team",
+    "AI": "AI impact",
+    "DEALS": "Deals (funnel)",
+    "LEADS": "Meta advertising / Leads",
+    "CONVERSATIONS": "Conversations",
+    "CALLS": "Calls",
+    "INBOXES": "Channels",
+    "LABELS": "Labels",
+    "CSAT": "Customer satisfaction",
+    "TEMPLATE_COSTS": "Template costs"
   }
 }

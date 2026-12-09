@@ -1,4 +1,128 @@
-import { isCommunicationChannelReplyable } from './communicationThreadHelper';
+import {
+  isCommunicationChannelReplyable,
+  isCommunicationThread,
+} from './communicationThreadHelper';
+import { INBOX_TYPES, TWILIO_CHANNEL_MEDIUM } from './inbox';
+
+const isWhatsAppTemplateInbox = inbox =>
+  inbox.channel_type === INBOX_TYPES.WHATSAPP ||
+  (inbox.channel_type === INBOX_TYPES.TWILIO &&
+    inbox.medium === TWILIO_CHANNEL_MEDIUM.WHATSAPP);
+
+export const needsAlternativeReply = (
+  chat,
+  inbox,
+  { sourceInboxUnavailable = false } = {}
+) => {
+  if (!chat?.id || chat.is_draft || isCommunicationThread(chat)) return false;
+  if (sourceInboxUnavailable) return true;
+
+  const channelType = inbox?.channel_type || chat.channel || chat.meta?.channel;
+  return (
+    !isWhatsAppTemplateInbox({
+      channel_type: channelType,
+      medium: inbox?.medium,
+    }) &&
+    (chat.can_reply === false ||
+      chat.meta?.channel === null ||
+      Boolean(chat.inbox_id && !inbox?.id && !channelType) ||
+      channelType === INBOX_TYPES.VOICE ||
+      Boolean(chat.additional_attributes?.telephony_provider))
+  );
+};
+
+const storedChannels = chat =>
+  Array.isArray(chat.channels) ? chat.channels : [];
+
+const isStoredTextInbox = inbox =>
+  Object.values(INBOX_TYPES).includes(inbox.channel_type) &&
+  inbox.channel_type !== INBOX_TYPES.VOICE &&
+  !inbox.channel_missing &&
+  !inbox.deleting &&
+  !inbox.reauthorization_required;
+
+// Use only known contact conversations and inboxes available to this user.
+// The contact dialog API then supplies the authoritative delivery capabilities.
+export const getStoredPersonReplyChannels = ({
+  accountId,
+  contactId,
+  contact,
+  currentChat,
+  conversations = [],
+  inboxes = [],
+}) => {
+  if (contact?.blocked || currentChat?.meta?.sender?.blocked) return [];
+
+  const inboxById = new Map(
+    inboxes.filter(isStoredTextInbox).map(inbox => [String(inbox.id), inbox])
+  );
+  const channelsByInbox = new Map();
+  const contactChats = conversations.filter(
+    chat =>
+      String(chat.account_id) === String(accountId) &&
+      String(chat.contact_id || chat.meta?.sender?.id) === String(contactId)
+  );
+
+  [
+    ...storedChannels(currentChat),
+    ...contactChats.flatMap(storedChannels),
+  ].forEach(channel => {
+    const inboxKey = String(channel.inbox_id);
+    if (inboxById.has(inboxKey) && !channelsByInbox.has(inboxKey)) {
+      channelsByInbox.set(inboxKey, channel);
+    }
+  });
+
+  const addChannel = (inbox, chat = null) => {
+    const canReply = chat?.can_reply === true;
+    const requiresTemplate = !canReply && isWhatsAppTemplateInbox(inbox);
+    const id = chat?.id;
+    channelsByInbox.set(String(inbox.id), {
+      conversation_id: id ?? null,
+      channel_key: id ? `conversation:${id}` : `inbox:${inbox.id}`,
+      inbox_id: inbox.id,
+      inbox_name: inbox.name,
+      channel: inbox.channel_type,
+      medium: inbox.medium,
+      provider: inbox.provider,
+      last_activity_at: chat?.last_activity_at ?? chat?.timestamp,
+      can_reply: canReply,
+      can_send_text: canReply,
+      can_send_attachments: canReply,
+      requires_template: requiresTemplate,
+    });
+  };
+
+  contactChats.forEach(chat => {
+    const inboxKey = String(chat.inbox_id);
+    const inbox = inboxById.get(inboxKey);
+    if (
+      !inbox ||
+      channelsByInbox.has(inboxKey) ||
+      isCommunicationThread(chat) ||
+      chat.additional_attributes?.telephony_provider ||
+      chat.meta?.channel === null ||
+      !chat.id ||
+      (chat.can_reply !== true &&
+        !(chat.can_reply === false && isWhatsAppTemplateInbox(inbox)))
+    )
+      return;
+
+    addChannel(inbox, chat);
+  });
+
+  // A known WhatsApp inbox can offer a template to a contact with a phone.
+  // Bot and personal messenger inboxes still need a known dialog identity.
+  if (contact?.phone_number || currentChat?.meta?.sender?.phone_number) {
+    inboxById.forEach((inbox, inboxKey) => {
+      if (!channelsByInbox.has(inboxKey) && isWhatsAppTemplateInbox(inbox)) {
+        addChannel(inbox);
+      }
+    });
+  }
+
+  return [...channelsByInbox.values()];
+};
 
 // The dialog of a person is opened by the person: /communication_threads/contact/:contactId. A person who has a dialog is sent on to
 // it, a person who has none sees the empty screen of a draft, see store/modules/conversations/actions/personDialogActions.js.

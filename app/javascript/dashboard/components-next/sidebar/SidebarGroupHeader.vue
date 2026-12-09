@@ -5,6 +5,8 @@ import { useMapGetter } from 'dashboard/composables/store.js';
 import Icon from 'next/icon/Icon.vue';
 
 const props = defineProps({
+  taskCount: { type: Number, default: null },
+  taskCountClass: { type: String, default: '' },
   to: { type: [Object, String], default: '' },
   label: { type: String, default: '' },
   icon: { type: [String, Object], default: '' },
@@ -108,6 +110,13 @@ const handleActionClick = async action => {
       >
         {{ label }}
       </span>
+      <div
+        v-if="taskCount"
+        class="min-w-4 text-center text-[10px] leading-4"
+        :class="taskCountClass"
+      >
+        {{ taskCount > 99 ? '99+' : taskCount }}
+      </div>
       <span
         v-if="dynamicCount && !expandable"
         class="rounded-md capitalize text-xs leading-5 font-medium text-center px-1 flex-shrink-0 outline outline-1"
@@ -141,7 +150,8 @@ const handleActionClick = async action => {
       v-if="expandable"
       v-show="isExpanded"
       class="i-lucide-chevron-up size-3"
-      @click.stop="emit('toggle')"
+      data-prevent-sidebar-nav
+      @click.stop.prevent="emit('toggle')"
     />
   </component>
 </template>

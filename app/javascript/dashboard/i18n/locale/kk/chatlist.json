@@ -14,13 +14,13 @@
     "MENTION_HEADING": "Mentions",
     "UNATTENDED_HEADING": "Unattended",
     "SEARCH": {
-      "INPUT": "Search for People, Chats, Saved Replies .."
+      "INPUT": "Іздеу"
     },
     "FILTER_ALL": "All",
     "ASSIGNEE_TYPE_TABS": {
-      "me": "Mine",
+      "me": "Менікі",
       "unassigned": "Тағайындалмағандар",
-      "all": "All"
+      "all": "Барлығы"
     },
     "CHAT_STATUS_FILTER_ITEMS": {
       "open": {
@@ -44,11 +44,12 @@
     "LOCAL_SEARCH": {
       "TITLE": "Жылдам іздеу",
       "TOOLTIP_LABEL": "Диалогтарды іздеу",
-      "PLACEHOLDER": "Аты, кез келген пішімдегі телефон немесе хабарлама мәтіні",
+      "PLACEHOLDER": "Іздеу",
       "EMPTY": "Бұл сұрау бойынша диалогтар табылмады.",
       "PARTIAL": "Хабарлама мәтінін іздеу тым ұзақ болды, нәтижелердің бір бөлігі ғана көрсетілді. Сұранысты нақтылаңыз.",
       "CLEAR_BUTTON_LABEL": "Жергілікті іздеуді тазарту",
-      "RESULT_COUNT": "Табылды {count}"
+      "RESULT_COUNT": "Табылды {count}",
+      "INLINE_PLACEHOLDER": "Іздеу"
     },
     "CHAT_SORT": {
       "STATUS": "Status",
@@ -96,6 +97,9 @@
       },
       "waiting_since_desc": {
         "TEXT": "Pending Response: Shortest first"
+      },
+      "priority_desc_created_at_asc": {
+        "TEXT": "Басымдық: ең жоғарысы, Құрылған: ең ескісі"
       }
     },
     "ATTACHMENTS": {
@@ -154,10 +158,39 @@
     "DELIVERED": "Delivered successfully",
     "NO_MESSAGES": "No Messages",
     "NO_CONTENT": "No content available",
-    "HIDE_QUOTED_TEXT": "Hide Quoted Text",
-    "SHOW_QUOTED_TEXT": "Show Quoted Text",
+    "HIDE_QUOTED_TEXT": "Дәйексөзді жасыру",
+    "SHOW_QUOTED_TEXT": "Дәйексөзді көрсету",
     "MESSAGE_READ": "Read",
     "SENDING": "Sending",
+    "SEGMENT_TABS": {
+      "ARIA_LABEL": "Өтініштер ағынын ауыстыру",
+      "CHATS": "Чаттар",
+      "COMMENTS": "Пікірлер",
+      "CALLS": "Қоңыраулар",
+      "CALLS_SUBFILTER_ARIA_LABEL": "Қоңыраулар сүзгісі",
+      "CALLS_ALL": "Барлығы",
+      "CALLS_MISSED": "Қабылданбаған"
+    },
+    "WORKING_TABS": {
+      "ARIA_LABEL": "Диалогтар кезегі",
+      "ALL": "Барлығы",
+      "AWAITING_REPLY": "Жауап күтуде",
+      "MINE": "Менікі"
+    },
+    "FILTER_MENU": {
+      "BUTTON_LABEL": "Сүзгілер және сұрыптау",
+      "STATUS_LABEL": "Мәртебе",
+      "ASSIGNEE_LABEL": "Тағайындау",
+      "SORT_LABEL": "Сұрыптау",
+      "ADVANCED_FILTERS": "Кеңейтілген сүзгілер",
+      "SAVE_VIEW": "Көріністі сақтау",
+      "CLEAR_ALL": "Сүзгілерді тазалау",
+      "EDIT_FOLDER": "Қалтаны өңдеу",
+      "DELETE_FOLDER": "Қалтаны жою"
+    },
+    "CALL_JOURNAL": {
+      "SEARCH_PLACEHOLDER": "Іздеу"
+    },
     "REACTION": {
       "OUTGOING_TEXT": "Сіз \"{target}\" хабарламасына {emoji} реакция білдірдіңіз",
       "INCOMING_TEXT": "\"{target}\" хабарламасына {emoji} реакция білдірді",

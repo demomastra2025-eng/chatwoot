@@ -83,7 +83,7 @@
         "DIAL_CODE_VALID_ERROR": "Please select a country code",
         "VALID_ERROR": "Please enter a valid phone number",
         "DROPDOWN_EMPTY": "Ештеңе табылмады",
-        "DROPDOWN_SEARCH": "Елді іздеу"
+        "DROPDOWN_SEARCH": "Іздеу"
       },
       "MESSAGE": {
         "LABEL": "Message",
@@ -104,7 +104,7 @@
     }
   },
   "EMOJI": {
-    "PLACEHOLDER": "Эмодзи іздеу",
+    "PLACEHOLDER": "Іздеу",
     "NOT_FOUND": "No emoji match your search",
     "ARIA_LABEL": "Emoji picker"
   },
@@ -157,5 +157,62 @@
     "OPEN_WINDOW": "Чатты жаңа терезеде ашу",
     "CLOSE": "Чатты жабу",
     "BACK": "Артқа"
+  },
+  "BOOKING": {
+    "HOME": {
+      "TITLE": "Қабылдауға онлайн жазылу",
+      "SUBTITLE": "Жауапты күтпей-ақ дәрігерді және бос уақытты таңдаңыз",
+      "CTA": "Жазылу"
+    },
+    "LOADING_SCHEDULE": "Кесте жүктелуде...",
+    "UNAVAILABLE": "Онлайн жазылу уақытша қолжетімсіз. Чатқа жазыңыз, біз ыңғайлы уақыт таңдап береміз.",
+    "WRITE_TO_CHAT": "Чатқа жазу",
+    "TITLE": "Онлайн жазылу",
+    "FREE_SLOTS_BADGE": "Бос уақыттар",
+    "FIELDS": {
+      "SERVICE": "Қызмет",
+      "ALL_SERVICES": "Барлық қызметтер / кеңес",
+      "SPECIALIST": "Маман",
+      "ANY_SPECIALIST": "Кез келген бос маман",
+      "DATE": "Қабылдау күні"
+    },
+    "DURATION_MIN": "мин",
+    "AVAILABLE_TIME": "Бос уақыт ({date}):",
+    "LOADING_SLOTS": "Бос уақыт ізделуде...",
+    "NO_SLOTS": "Таңдалған күнге бос уақыт жоқ.",
+    "NEAREST_DATE_CTA": "Ең жақын бос күнге өту: {date}",
+    "CHANGE_SLOT": "Өзгерту",
+    "FORM": {
+      "VISIT_REASON": "Жүгіну себебі",
+      "NAME_CONFIRMATION_HINT": "Профиль деректерін дұрыс сақтау үшін атыңыз бен тегіңізді бөлек енгізіңіз.",
+      "FIRST_NAME": "Аты",
+      "FIRST_NAME_PLACEHOLDER": "Айгүл",
+      "LAST_NAME": "Тегі",
+      "LAST_NAME_PLACEHOLDER": "Қасымова",
+      "MIDDLE_NAME": "Әкесінің аты",
+      "MIDDLE_NAME_PLACEHOLDER": "Серікқызы",
+      "PHONE": "Телефон (WhatsApp)",
+      "PHONE_PLACEHOLDER": "+7 701 000 00 00",
+      "IIN": "ЖСН (12 цифр)",
+      "IIN_PLACEHOLDER": "900101300047",
+      "BIRTH_DATE": "Туған күні",
+      "BIRTH_DATE_PLACEHOLDER": "КК.АА.ЖЖЖЖ",
+      "NOTES": "Түсініктеме",
+      "NOTES_PLACEHOLDER": "Дәрігер немесе тіркеу орны үшін қосымша ақпарат",
+      "SUBMITTING": "Жазылу рәсімделуде...",
+      "CONFIRM_CTA": "Жазылуды растау"
+    },
+    "SUCCESS": {
+      "TITLE": "Сіз сәтті жазылдыңыз!",
+      "PATIENT": "Пациент: {name} ({phone})",
+      "WHATSAPP_CTA": "WhatsApp-қа талон мен жадынама алу",
+      "OPEN_CHAT": "Клиникамен чатқа өту"
+    },
+    "ERRORS": {
+      "LOAD_CONFIG": "Дәрігерлер кестесін жүктеу мүмкін болмады.",
+      "SELECT_SLOT": "Өзіңізге ыңғайлы уақытты таңдаңыз.",
+      "CREATE_FAILED": "Жазылуды рәсімдеу мүмкін болмады. Деректерді тексеріңіз.",
+      "SLOT_TAKEN": "Таңдалған уақыт бос емес. Басқа уақытты таңдаңыз."
+    }
   }
 }

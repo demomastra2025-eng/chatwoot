@@ -35,6 +35,11 @@ const mountPage = () =>
       stubs: {
         RouterLink: true,
         Button: false,
+        DsCard: false,
+        DsMeter: false,
+        DsStatGroup: false,
+        DsStatusDot: false,
+        DsTable: false,
         SettingsLayout: {
           template: '<main><slot name="header" /><slot name="body" /></main>',
         },
@@ -165,7 +170,9 @@ describe('Storage settings Cleaner list', () => {
     expect(wrapper.text()).toContain('latest recording');
     expect(wrapper.text()).not.toContain('old document');
     expect(wrapper.text()).toContain('STORAGE.TYPES.RECORDINGS');
-    expect(wrapper.text()).toContain('📞');
+    expect(wrapper.find('[data-test="storage-file-icon"]').classes()).toContain(
+      'i-lucide-phone'
+    );
     wrapper.unmount();
   });
 
@@ -278,5 +285,19 @@ describe('Storage settings Cleaner list', () => {
     );
     wrapper.unmount();
     vi.useRealTimers();
+  });
+
+  it('renders Deloitte-style KPI stat cards and data-type breakdown table on Overview', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="storage-kpi-cards"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="storage-types-card"]').exists()).toBe(
+      true
+    );
+    expect(
+      wrapper.findAll('[data-test="storage-type-row"]').length
+    ).toBeGreaterThan(0);
+    wrapper.unmount();
   });
 });

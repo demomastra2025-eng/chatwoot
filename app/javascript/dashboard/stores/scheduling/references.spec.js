@@ -334,4 +334,133 @@ describe('useSchedulingReferencesStore', () => {
     expect(store.holidays).toEqual([{ id: 2, title: 'New Year' }]);
     expect(store.ui.error).toBe(null);
   });
+
+  it('discards stale saveResource and deleteResource results after clearCalendarReferences switches workspace context', async () => {
+    const store = useSchedulingReferencesStore();
+    store.resources = [{ id: 10, name: 'Workspace A Archived', active: false }];
+
+    let resolveOldRestore;
+    updateResourceMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveOldRestore = resolve;
+      })
+    );
+
+    const staleRestore = store.saveResource({ id: 10, active: true });
+
+    // Switch workspace: clear old references and load workspace B resources
+    store.clearCalendarReferences();
+    getResourcesMock.mockResolvedValueOnce({
+      data: {
+        payload: [{ id: 200, name: 'Workspace B Specialist', active: true }],
+      },
+    });
+    await store.loadResources();
+    expect(store.resources.map(item => item.id)).toEqual([200]);
+
+    // Stale restore from workspace A resolves after workspace B loaded
+    resolveOldRestore({
+      data: { payload: { id: 10, name: 'Workspace A Archived', active: true } },
+    });
+    const staleResult = await staleRestore;
+    expect(staleResult).toBeNull();
+    expect(store.resources.map(item => item.id)).toEqual([200]);
+    expect(store.ui.isSaving).toBe(false);
+
+    // Stale deleteResource from prior context is also discarded
+    let resolveOldDelete;
+    deleteResourceMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveOldDelete = resolve;
+      })
+    );
+    const staleDelete = store.deleteResource(200);
+    store.clearCalendarReferences();
+    store.resources = [
+      { id: 200, name: 'Workspace C Specialist', active: true },
+    ];
+    resolveOldDelete({});
+    const deleteResult = await staleDelete;
+    expect(deleteResult).toBe(false);
+    expect(store.resources[0].active).toBe(true);
+  });
+
+  it('binds workspace context on loadResources and rejects delayed mutations from a previous workspace even without clearCalendarReferences', async () => {
+    const store = useSchedulingReferencesStore();
+
+    window.history.replaceState({}, '', '/app/accounts/74/scheduling/calendar');
+    try {
+      getResourcesMock.mockResolvedValueOnce({
+        data: {
+          payload: [{ id: 10, name: 'Workspace A Archived', active: false }],
+        },
+      });
+      await store.loadResources();
+      expect(store.activeWorkspaceId).toBe('74');
+
+      let resolveOldRestore;
+      updateResourceMock.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveOldRestore = resolve;
+        })
+      );
+      const staleRestore = store.saveResource({ id: 10, active: true });
+
+      // Navigate in-app to Workspace B resources route (no clearCalendarReferences call)
+      window.history.replaceState(
+        {},
+        '',
+        '/app/accounts/75/scheduling/resources'
+      );
+      getResourcesMock.mockResolvedValueOnce({
+        data: {
+          payload: [{ id: 200, name: 'Workspace B Specialist', active: true }],
+        },
+      });
+      await store.loadResources();
+      expect(store.activeWorkspaceId).toBe('75');
+      expect(store.resources.map(item => item.id)).toEqual([200]);
+
+      resolveOldRestore({
+        data: {
+          payload: { id: 10, name: 'Workspace A Archived', active: true },
+        },
+      });
+      expect(await staleRestore).toBeNull();
+      expect(store.resources.map(item => item.id)).toEqual([200]);
+      expect(store.ui.isSaving).toBe(false);
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('resets moyskladStatus alongside workspace references on workspace reset and switch', () => {
+    const store = useSchedulingReferencesStore();
+
+    store.syncWorkspaceContext('74');
+    store.moyskladStatus = {
+      connected: true,
+      status: 'enabled',
+      hookId: 501,
+      priceTypeName: 'Опт',
+      maskedToken: 'ms_***',
+      lastSyncedAt: '2026-12-01T10:00:00Z',
+      lastSyncSummary: { synced: 12 },
+      syncedProductsCount: 12,
+    };
+
+    store.syncWorkspaceContext('75');
+
+    expect(store.activeWorkspaceId).toBe('75');
+    expect(store.moyskladStatus).toEqual({
+      connected: false,
+      status: 'disabled',
+      hookId: null,
+      priceTypeName: 'Цена продажи',
+      maskedToken: null,
+      lastSyncedAt: null,
+      lastSyncSummary: null,
+      syncedProductsCount: 0,
+    });
+  });
 });

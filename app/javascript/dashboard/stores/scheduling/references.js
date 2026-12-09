@@ -23,26 +23,42 @@ const defaultPatientRequirements = () => ({
   birthDate: false,
 });
 
+const defaultMoyskladStatus = () => ({
+  connected: false,
+  status: 'disabled',
+  hookId: null,
+  priceTypeName: 'Цена продажи',
+  maskedToken: null,
+  lastSyncedAt: null,
+  lastSyncSummary: null,
+  syncedProductsCount: 0,
+});
+
+const normalizeWorkspaceId = value => {
+  if (value === undefined || value === null || value === '') return null;
+  return String(value);
+};
+
+const workspaceIdFromLocation = () => {
+  if (typeof window === 'undefined') return null;
+  const pathname = window.location?.pathname || '';
+  const match = pathname.match(/\/app\/accounts\/([^/]+)/);
+  return normalizeWorkspaceId(match?.[1]);
+};
+
 export const useSchedulingReferencesStore = defineStore(
   'schedulingReferences',
   {
     state: () => ({
+      activeWorkspaceId: null,
+      contextGeneration: 0,
       breakRulesByResource: {},
       cabinets: [],
       holidays: [],
       resources: [],
       medelementRequiredPatientFields: defaultPatientRequirements(),
       products: [],
-      moyskladStatus: {
-        connected: false,
-        status: 'disabled',
-        hookId: null,
-        priceTypeName: 'Цена продажи',
-        maskedToken: null,
-        lastSyncedAt: null,
-        lastSyncSummary: null,
-        syncedProductsCount: 0,
-      },
+      moyskladStatus: defaultMoyskladStatus(),
       services: [],
       timeOffs: [],
       ui: {
@@ -68,26 +84,116 @@ export const useSchedulingReferencesStore = defineStore(
     },
 
     actions: {
-      clearCalendarReferences() {
+      resetWorkspaceState() {
+        this.contextGeneration += 1;
         this.resources = [];
         this.services = [];
+        this.products = [];
+        this.cabinets = [];
+        this.workRulesByResource = {};
+        this.breakRulesByResource = {};
+        this.holidays = [];
+        this.workdayOverrides = [];
+        this.timeOffs = [];
         this.medelementRequiredPatientFields = defaultPatientRequirements();
+        this.moyskladStatus = defaultMoyskladStatus();
         this.ui.error = null;
+        this.ui.isLoadingCabinets = false;
         this.ui.isLoadingResources = false;
+        this.ui.isLoadingProducts = false;
         this.ui.isLoadingServices = false;
+        this.ui.isLoadingExceptions = false;
+        this.ui.isSyncingMoysklad = false;
+        this.ui.isSaving = false;
       },
 
-      async loadResources(
-        params = { include_inactive: true },
-        { isCurrent = () => true } = {}
-      ) {
-        if (!isCurrent()) return [];
+      invalidateContext() {
+        this.contextGeneration += 1;
+        this.ui.isLoadingCabinets = false;
+        this.ui.isLoadingResources = false;
+        this.ui.isLoadingProducts = false;
+        this.ui.isLoadingServices = false;
+        this.ui.isLoadingExceptions = false;
+        this.ui.isSyncingMoysklad = false;
+        this.ui.isSaving = false;
+      },
+
+      syncWorkspaceContext(workspaceId = null, { forceReset = false } = {}) {
+        const nextWorkspaceId =
+          normalizeWorkspaceId(workspaceId) ?? workspaceIdFromLocation();
+        const workspaceChanged =
+          nextWorkspaceId !== null &&
+          this.activeWorkspaceId !== null &&
+          nextWorkspaceId !== this.activeWorkspaceId;
+
+        if (forceReset || workspaceChanged) {
+          this.resetWorkspaceState();
+        }
+
+        if (nextWorkspaceId !== null) {
+          this.activeWorkspaceId = nextWorkspaceId;
+        } else if (forceReset) {
+          this.activeWorkspaceId = null;
+        }
+      },
+
+      clearCalendarReferences(workspaceId = null) {
+        this.syncWorkspaceContext(workspaceId, { forceReset: true });
+      },
+
+      createContextGuard({
+        isCurrent = () => true,
+        workspaceId = null,
+        syncWorkspace = false,
+      } = {}) {
+        const explicitWorkspaceId = normalizeWorkspaceId(workspaceId);
+        const locationWorkspaceId = workspaceIdFromLocation();
+        const resolvedWorkspaceId = explicitWorkspaceId ?? locationWorkspaceId;
+
+        if (syncWorkspace) {
+          this.syncWorkspaceContext(explicitWorkspaceId);
+        } else if (resolvedWorkspaceId !== null) {
+          if (
+            this.activeWorkspaceId !== null &&
+            resolvedWorkspaceId !== this.activeWorkspaceId
+          ) {
+            this.syncWorkspaceContext(resolvedWorkspaceId);
+          } else if (this.activeWorkspaceId === null) {
+            this.activeWorkspaceId = resolvedWorkspaceId;
+          }
+        }
+
+        const generation = this.contextGeneration;
+        const originWorkspaceId =
+          explicitWorkspaceId ?? this.activeWorkspaceId ?? locationWorkspaceId;
+
+        return () => {
+          if (generation !== this.contextGeneration) return false;
+          if (originWorkspaceId !== this.activeWorkspaceId) return false;
+          const currentLocationWorkspaceId = workspaceIdFromLocation();
+          if (
+            locationWorkspaceId !== null &&
+            currentLocationWorkspaceId !== null &&
+            locationWorkspaceId !== currentLocationWorkspaceId
+          ) {
+            return false;
+          }
+          return isCurrent();
+        };
+      },
+
+      async loadResources(params = { include_inactive: true }, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         this.ui.isLoadingResources = true;
         this.ui.error = null;
 
         try {
           const { data } = await SchedulingResourcesAPI.get(params);
-          if (!isCurrent()) return [];
+          if (!isActive()) return [];
           this.resources = normalizePayload(data);
           const meta = normalizeMeta(data);
           if (meta?.medelementRequiredPatientFields) {
@@ -111,15 +217,17 @@ export const useSchedulingReferencesStore = defineStore(
           }
           return this.resources;
         } catch (error) {
-          if (!isCurrent()) return [];
+          if (!isActive()) return [];
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          if (isCurrent()) this.ui.isLoadingResources = false;
+          if (isActive()) this.ui.isLoadingResources = false;
         }
       },
 
-      async saveResource(resource) {
+      async saveResource(resource, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -134,23 +242,28 @@ export const useSchedulingReferencesStore = defineStore(
           const response = payload.id
             ? await SchedulingResourcesAPI.update(payload.id, payload)
             : await SchedulingResourcesAPI.create(payload);
+          if (!isActive()) return null;
           const savedResource = normalizePayload(response.data);
           this.resources = upsertRecord(this.resources, savedResource);
           return savedResource;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteResource(resourceId) {
+      async deleteResource(resourceId, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingResourcesAPI.delete(resourceId);
+          if (!isActive()) return false;
           this.resources = this.resources.map(resource => {
             if (Number(resource.id) !== Number(resourceId)) {
               return resource;
@@ -166,13 +279,23 @@ export const useSchedulingReferencesStore = defineStore(
               },
             };
           });
+          return true;
+        } catch (error) {
+          if (!isActive()) return false;
+          throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async loadWorkRules(resourceId) {
+      async loadWorkRules(resourceId, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         const { data } = await SchedulingResourcesAPI.getWorkRules(resourceId);
+        if (!isActive()) return [];
         const payload = normalizePayload(data);
         this.workRulesByResource = {
           ...this.workRulesByResource,
@@ -181,7 +304,9 @@ export const useSchedulingReferencesStore = defineStore(
         return payload;
       },
 
-      async saveWorkRules(resourceId, rules) {
+      async saveWorkRules(resourceId, rules, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -190,6 +315,7 @@ export const useSchedulingReferencesStore = defineStore(
             resourceId,
             rules
           );
+          if (!isActive()) return null;
           const payload = normalizePayload(data);
           this.workRulesByResource = {
             ...this.workRulesByResource,
@@ -197,15 +323,22 @@ export const useSchedulingReferencesStore = defineStore(
           };
           return payload;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async loadBreakRules(resourceId) {
+      async loadBreakRules(resourceId, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         const { data } = await SchedulingResourcesAPI.getBreakRules(resourceId);
+        if (!isActive()) return [];
         const payload = normalizePayload(data);
         this.breakRulesByResource = {
           ...this.breakRulesByResource,
@@ -214,7 +347,9 @@ export const useSchedulingReferencesStore = defineStore(
         return payload;
       },
 
-      async saveBreakRules(resourceId, rules) {
+      async saveBreakRules(resourceId, rules, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -223,6 +358,7 @@ export const useSchedulingReferencesStore = defineStore(
             resourceId,
             rules
           );
+          if (!isActive()) return null;
           const payload = normalizePayload(data);
           this.breakRulesByResource = {
             ...this.breakRulesByResource,
@@ -230,37 +366,47 @@ export const useSchedulingReferencesStore = defineStore(
           };
           return payload;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async loadProducts(params = { include_inactive: true }) {
+      async loadProducts(params = { include_inactive: true }, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         this.ui.isLoadingProducts = true;
         this.ui.error = null;
 
         try {
           const { data } = await SchedulingProductsAPI.get(params);
+          if (!isActive()) return [];
           this.products = normalizePayload(data);
           const meta = normalizeMeta(data);
           if (meta?.moysklad) {
             this.moyskladStatus = {
-              ...this.moyskladStatus,
+              ...defaultMoyskladStatus(),
               ...meta.moysklad,
             };
           }
           return this.products;
         } catch (error) {
+          if (!isActive()) return [];
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isLoadingProducts = false;
+          if (isActive()) this.ui.isLoadingProducts = false;
         }
       },
 
-      async saveProduct(product) {
+      async saveProduct(product, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -269,50 +415,67 @@ export const useSchedulingReferencesStore = defineStore(
           const response = payload.id
             ? await SchedulingProductsAPI.update(payload.id, payload)
             : await SchedulingProductsAPI.create(payload);
+          if (!isActive()) return null;
           const savedProduct = normalizePayload(response.data);
           this.products = upsertRecord(this.products, savedProduct);
           return savedProduct;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteProduct(productId) {
+      async deleteProduct(productId, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingProductsAPI.delete(productId);
+          if (!isActive()) return false;
           this.products = removeRecord(this.products, productId);
+          return true;
         } catch (error) {
+          if (!isActive()) return false;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async loadMoyskladStatus() {
+      async loadMoyskladStatus(options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return null;
+
         try {
           const { data } = await SchedulingProductsAPI.getMoyskladStatus();
+          if (!isActive()) return null;
           const payload = normalizePayload(data);
           if (payload && typeof payload === 'object') {
             this.moyskladStatus = {
-              ...this.moyskladStatus,
+              ...defaultMoyskladStatus(),
               ...payload,
             };
           }
           return this.moyskladStatus;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         }
       },
 
-      async saveMoyskladConfig(config) {
+      async saveMoyskladConfig(config, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -320,6 +483,7 @@ export const useSchedulingReferencesStore = defineStore(
           const { data } = await SchedulingProductsAPI.saveMoyskladConfig(
             compactPayload(config)
           );
+          if (!isActive()) return null;
           const payload = normalizePayload(data);
           if (payload && typeof payload === 'object') {
             this.moyskladStatus = {
@@ -329,14 +493,17 @@ export const useSchedulingReferencesStore = defineStore(
           }
           return this.moyskladStatus;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async syncMoysklad(syncParams = {}) {
+      async syncMoysklad(syncParams = {}, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSyncingMoysklad = true;
         this.ui.error = null;
 
@@ -344,6 +511,7 @@ export const useSchedulingReferencesStore = defineStore(
           const { data } = await SchedulingProductsAPI.syncMoysklad(
             compactPayload(syncParams)
           );
+          if (!isActive()) return null;
           this.products = normalizePayload(data);
           const meta = normalizeMeta(data);
           if (meta?.moysklad) {
@@ -358,52 +526,63 @@ export const useSchedulingReferencesStore = defineStore(
             moysklad: this.moyskladStatus,
           };
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSyncingMoysklad = false;
+          if (isActive()) this.ui.isSyncingMoysklad = false;
         }
       },
 
-      async loadServices(
-        params = { include_inactive: true },
-        { isCurrent = () => true } = {}
-      ) {
-        if (!isCurrent()) return [];
+      async loadServices(params = { include_inactive: true }, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         this.ui.isLoadingServices = true;
         this.ui.error = null;
 
         try {
           const { data } = await SchedulingServicesAPI.get(params);
-          if (!isCurrent()) return [];
+          if (!isActive()) return [];
           this.services = normalizePayload(data);
           return this.services;
         } catch (error) {
-          if (!isCurrent()) return [];
+          if (!isActive()) return [];
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          if (isCurrent()) this.ui.isLoadingServices = false;
+          if (isActive()) this.ui.isLoadingServices = false;
         }
       },
 
-      async loadCabinets(params = {}) {
+      async loadCabinets(params = {}, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) return [];
         this.ui.isLoadingCabinets = true;
         this.ui.error = null;
 
         try {
           const { data } = await SchedulingCabinetsAPI.get(params);
+          if (!isActive()) return [];
           this.cabinets = normalizePayload(data);
           return this.cabinets;
         } catch (error) {
+          if (!isActive()) return [];
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isLoadingCabinets = false;
+          if (isActive()) this.ui.isLoadingCabinets = false;
         }
       },
 
-      async saveService(service) {
+      async saveService(service, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -412,33 +591,47 @@ export const useSchedulingReferencesStore = defineStore(
           const response = payload.id
             ? await SchedulingServicesAPI.update(payload.id, payload)
             : await SchedulingServicesAPI.create(payload);
+          if (!isActive()) return null;
           const savedService = normalizePayload(response.data);
           this.services = upsertRecord(this.services, savedService);
           return savedService;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteService(serviceId) {
+      async deleteService(serviceId, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingServicesAPI.delete(serviceId);
+          if (!isActive()) return false;
           this.services = removeRecord(this.services, serviceId);
+          return true;
         } catch (error) {
+          if (!isActive()) return false;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async loadExceptions(params = {}) {
+      async loadExceptions(params = {}, options = {}) {
+        const isActive = this.createContextGuard({
+          ...options,
+          syncWorkspace: true,
+        });
+        if (!isActive()) {
+          return { holidays: [], timeOffs: [], workdayOverrides: [] };
+        }
         this.ui.isLoadingExceptions = true;
         this.ui.error = null;
 
@@ -451,6 +644,9 @@ export const useSchedulingReferencesStore = defineStore(
               ),
               SchedulingExceptionsAPI.getTimeOffs(params.timeOffs || {}),
             ]);
+          if (!isActive()) {
+            return { holidays: [], timeOffs: [], workdayOverrides: [] };
+          }
 
           this.holidays = normalizePayload(holidaysResponse.data);
           this.workdayOverrides = normalizePayload(overridesResponse.data);
@@ -462,14 +658,19 @@ export const useSchedulingReferencesStore = defineStore(
             workdayOverrides: this.workdayOverrides,
           };
         } catch (error) {
+          if (!isActive()) {
+            return { holidays: [], timeOffs: [], workdayOverrides: [] };
+          }
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isLoadingExceptions = false;
+          if (isActive()) this.ui.isLoadingExceptions = false;
         }
       },
 
-      async saveHoliday(holiday) {
+      async saveHoliday(holiday, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -478,35 +679,44 @@ export const useSchedulingReferencesStore = defineStore(
           const response = payload.id
             ? await SchedulingExceptionsAPI.updateHoliday(payload.id, payload)
             : await SchedulingExceptionsAPI.createHoliday(payload);
+          if (!isActive()) return null;
           const savedHoliday = normalizePayload(response.data);
           this.holidays = upsertRecord(this.holidays, savedHoliday).sort(
             (left, right) => new Date(left.date) - new Date(right.date)
           );
           return savedHoliday;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteHoliday(id) {
+      async deleteHoliday(id, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingExceptionsAPI.deleteHoliday(id);
+          if (!isActive()) return false;
           this.holidays = removeRecord(this.holidays, id);
+          return true;
         } catch (error) {
+          if (!isActive()) return false;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async saveWorkdayOverride(override) {
+      async saveWorkdayOverride(override, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -518,6 +728,7 @@ export const useSchedulingReferencesStore = defineStore(
                 payload
               )
             : await SchedulingExceptionsAPI.createWorkdayOverride(payload);
+          if (!isActive()) return null;
           const savedOverride = normalizePayload(response.data);
           this.workdayOverrides = upsertRecord(
             this.workdayOverrides,
@@ -525,29 +736,37 @@ export const useSchedulingReferencesStore = defineStore(
           );
           return savedOverride;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteWorkdayOverride(id) {
+      async deleteWorkdayOverride(id, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingExceptionsAPI.deleteWorkdayOverride(id);
+          if (!isActive()) return false;
           this.workdayOverrides = removeRecord(this.workdayOverrides, id);
+          return true;
         } catch (error) {
+          if (!isActive()) return false;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async saveTimeOff(timeOff) {
+      async saveTimeOff(timeOff, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return null;
         this.ui.isSaving = true;
         this.ui.error = null;
 
@@ -556,29 +775,36 @@ export const useSchedulingReferencesStore = defineStore(
           const response = payload.id
             ? await SchedulingExceptionsAPI.updateTimeOff(payload.id, payload)
             : await SchedulingExceptionsAPI.createTimeOff(payload);
+          if (!isActive()) return null;
           const savedTimeOff = normalizePayload(response.data);
           this.timeOffs = upsertRecord(this.timeOffs, savedTimeOff);
           return savedTimeOff;
         } catch (error) {
+          if (!isActive()) return null;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
 
-      async deleteTimeOff(id) {
+      async deleteTimeOff(id, options = {}) {
+        const isActive = this.createContextGuard(options);
+        if (!isActive()) return false;
         this.ui.isSaving = true;
         this.ui.error = null;
 
         try {
           await SchedulingExceptionsAPI.deleteTimeOff(id);
+          if (!isActive()) return false;
           this.timeOffs = removeRecord(this.timeOffs, id);
+          return true;
         } catch (error) {
+          if (!isActive()) return false;
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isSaving = false;
+          if (isActive()) this.ui.isSaving = false;
         }
       },
     },

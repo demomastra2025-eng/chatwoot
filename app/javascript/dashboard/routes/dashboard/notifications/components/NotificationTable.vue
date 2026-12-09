@@ -1,17 +1,17 @@
 <script>
-import Avatar from 'next/avatar/Avatar.vue';
-import Spinner from 'shared/components/Spinner.vue';
-import EmptyState from 'dashboard/components/widgets/EmptyState.vue';
-import { dynamicTime } from 'shared/helpers/timeHelper';
 import { mapGetters } from 'vuex';
+import { dynamicTime } from 'shared/helpers/timeHelper';
+import Avatar from 'next/avatar/Avatar.vue';
 import NextButton from 'dashboard/components-next/button/Button.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
+import DsTable from 'dashboard/components-next/ds/DsTable.vue';
 
 export default {
   components: {
     Avatar,
-    Spinner,
-    EmptyState,
     NextButton,
+    DsPageHeader,
+    DsTable,
   },
   props: {
     notifications: {
@@ -39,173 +39,148 @@ export default {
     ...mapGetters({
       notificationMetadata: 'notifications/getMeta',
     }),
-    showEmptyResult() {
-      return !this.isLoading && this.notifications.length === 0;
+    columns() {
+      return [
+        {
+          key: 'notification',
+          label: this.$t('NOTIFICATIONS_PAGE.LIST.COLUMNS.NOTIFICATION'),
+        },
+        {
+          key: 'type',
+          label: this.$t('NOTIFICATIONS_PAGE.LIST.COLUMNS.TYPE'),
+        },
+        {
+          key: 'assignee',
+          label: this.$t('NOTIFICATIONS_PAGE.LIST.COLUMNS.ASSIGNEE'),
+        },
+        {
+          key: 'updatedAt',
+          label: this.$t('NOTIFICATIONS_PAGE.LIST.COLUMNS.UPDATED_AT'),
+          numeric: true,
+          align: 'end',
+        },
+        {
+          key: 'status',
+          label: this.$t('NOTIFICATIONS_PAGE.LIST.COLUMNS.STATUS'),
+          align: 'end',
+        },
+      ];
+    },
+    unreadCount() {
+      return this.notificationMetadata?.unreadCount || 0;
     },
   },
   methods: {
     dynamicTime,
+    handleRowClick({ row }) {
+      this.onClickNotification(row);
+    },
+    actorLabel(notificationItem) {
+      return `#${
+        notificationItem.primary_actor
+          ? notificationItem.primary_actor.id
+          : this.$t('NOTIFICATIONS_PAGE.DELETE_TITLE')
+      }`;
+    },
+    assigneeFor(notificationItem) {
+      return notificationItem?.primary_actor?.meta?.assignee || null;
+    },
   },
 };
 </script>
 
 <template>
-  <section
-    class="flex-grow flex-shrink h-full px-4 py-8 overflow-hidden bg-n-background"
-  >
-    <div class="flex w-full items-center justify-between gap-2 mb-4">
-      <h6 class="text-xl font-medium text-n-slate-12">
-        {{ $t('NOTIFICATIONS_PAGE.HEADER') }}
-      </h6>
-      <NextButton
-        v-if="notificationMetadata.unreadCount"
-        type="submit"
-        sm
-        :label="$t('NOTIFICATIONS_PAGE.MARK_ALL_DONE')"
-        :is-loading="isUpdating"
-        @click="onMarkAllDoneClick"
-      />
-    </div>
-    <table class="notifications-table overflow-auto">
-      <tbody v-show="!isLoading">
-        <tr
-          v-for="notificationItem in notifications"
-          :key="notificationItem.id"
-          :class="{
-            'is-unread': notificationItem.read_at === null,
-          }"
-          class="border-b border-n-weak"
-          @click="() => onClickNotification(notificationItem)"
+  <section class="flex min-h-0 flex-1 flex-col overflow-hidden bg-n-surface-1">
+    <DsPageHeader
+      :title="$t('NOTIFICATIONS_PAGE.HEADER')"
+      :count="unreadCount || null"
+    >
+      <template v-if="unreadCount" #actions>
+        <NextButton
+          type="button"
+          size="sm"
+          :label="$t('NOTIFICATIONS_PAGE.MARK_ALL_DONE')"
+          :is-loading="isUpdating"
+          @click="onMarkAllDoneClick"
+        />
+      </template>
+    </DsPageHeader>
+
+    <main class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+      <div class="w-full overflow-x-auto">
+        <DsTable
+          variant="workspace"
+          :columns="columns"
+          :rows="notifications"
+          :loading="isLoading"
+          :loading-text="$t('NOTIFICATIONS_PAGE.LIST.LOADING_MESSAGE')"
+          :empty-text="$t('NOTIFICATIONS_PAGE.LIST.404')"
+          :caption="$t('NOTIFICATIONS_PAGE.HEADER')"
+          clickable-rows
+          @row-click="handleRowClick"
         >
-          <td class="p-2.5 text-n-slate-12">
+          <template #cell-notification="{ row }">
             <div
-              class="overflow-hidden flex-view notification-contant--wrap whitespace-nowrap text-ellipsis"
+              class="flex max-w-[32rem] flex-col gap-0.5 py-1.5"
+              :class="{ 'font-semibold': row.read_at === null }"
             >
-              <h5 class="notification--title">
-                {{
-                  `#${
-                    notificationItem.primary_actor
-                      ? notificationItem.primary_actor.id
-                      : $t(`NOTIFICATIONS_PAGE.DELETE_TITLE`)
-                  }`
-                }}
-              </h5>
               <span
-                class="overflow-hidden notification--message-title whitespace-nowrap text-ellipsis"
+                class="text-label-small tabular-nums text-n-slate-11"
+                :class="{
+                  'font-semibold text-n-slate-12': row.read_at === null,
+                }"
               >
-                {{ notificationItem.push_message_title }}
+                {{ actorLabel(row) }}
+              </span>
+              <span class="truncate text-body-main text-n-slate-12">
+                {{ row.push_message_title }}
               </span>
             </div>
-          </td>
-          <td class="text-right">
-            <span class="notification--type">
-              {{
-                $t(
-                  `NOTIFICATIONS_PAGE.TYPE_LABEL.${notificationItem.notification_type}`
-                )
-              }}
+          </template>
+
+          <template #cell-type="{ row }">
+            <span class="text-label-small text-n-slate-11">
+              {{ $t(`NOTIFICATIONS_PAGE.TYPE_LABEL.${row.notification_type}`) }}
             </span>
-          </td>
-          <td class="thumbnail--column">
-            <Avatar
-              v-if="notificationItem.primary_actor.meta.assignee"
-              :src="notificationItem.primary_actor.meta.assignee.thumbnail"
-              :size="28"
-              :name="notificationItem.primary_actor.meta.assignee.name"
-              rounded-full
-            />
-          </td>
-          <td>
-            <div class="text-right timestamp--column ltr:mr-2 rtl:ml-2">
-              <span class="notification--created-at">
-                {{ dynamicTime(notificationItem.last_activity_at) }}
+          </template>
+
+          <template #cell-assignee="{ row }">
+            <div v-if="assigneeFor(row)" class="flex items-center gap-2">
+              <Avatar
+                :src="assigneeFor(row).thumbnail"
+                :size="28"
+                :name="assigneeFor(row).name"
+                rounded-full
+              />
+              <span
+                class="max-w-[10rem] truncate text-body-main text-n-slate-12"
+              >
+                {{ assigneeFor(row).name }}
               </span>
             </div>
-          </td>
-          <td>
-            <div
-              v-if="!notificationItem.read_at"
-              class="notification--unread-indicator"
-            />
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <EmptyState
-      v-if="showEmptyResult"
-      :title="$t('NOTIFICATIONS_PAGE.LIST.404')"
-    />
-    <div v-if="isLoading" class="notifications--loader">
-      <Spinner />
-      <span>{{ $t('NOTIFICATIONS_PAGE.LIST.LOADING_MESSAGE') }}</span>
-    </div>
+            <span v-else class="text-n-slate-10">—</span>
+          </template>
+
+          <template #cell-updatedAt="{ row }">
+            <span
+              class="whitespace-nowrap text-label-small tabular-nums text-n-slate-11"
+            >
+              {{ dynamicTime(row.last_activity_at) }}
+            </span>
+          </template>
+
+          <template #cell-status="{ row }">
+            <div class="flex items-center justify-end">
+              <span
+                v-if="!row.read_at"
+                data-test-id="notification-unread-dot"
+                class="inline-block size-2.5 rounded-full bg-n-brand"
+              />
+              <span v-else class="text-n-slate-10">—</span>
+            </div>
+          </template>
+        </DsTable>
+      </div>
+    </main>
   </section>
 </template>
-
-<style lang="scss" scoped>
-.notification--title {
-  @apply text-sm m-0 text-n-slate-12;
-}
-
-.notifications-table {
-  > tbody {
-    > tr {
-      @apply cursor-pointer;
-
-      &:hover {
-        @apply bg-n-slate-3;
-      }
-
-      &.is-active {
-        @apply bg-n-slate-4 dark:bg-n-slate-6;
-      }
-
-      > td {
-        &.conversation-count-item {
-          @apply pl-6 rtl:pl-0 rtl:pr-6;
-        }
-      }
-
-      &:last-child {
-        @apply border-b-0;
-      }
-    }
-  }
-}
-
-.is-unread {
-  @apply font-semibold;
-}
-
-.notifications--loader {
-  @apply text-base flex items-center justify-center p-10;
-}
-
-.notification--unread-indicator {
-  @apply w-2.5 h-2.5 rounded-full bg-n-brand-solid;
-}
-
-.notification--created-at {
-  @apply text-n-slate-11 text-xs;
-}
-
-.notification--type {
-  @apply text-xs;
-}
-
-.thumbnail--column {
-  @apply w-[3.25rem];
-}
-
-.timestamp--column {
-  @apply min-w-[9.125rem] text-right;
-}
-
-.notification-contant--wrap {
-  @apply flex-col max-w-[31.25rem];
-}
-
-.notification--message-title {
-  @apply text-n-slate-12;
-}
-</style>

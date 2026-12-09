@@ -36,14 +36,61 @@ describe('#mutations', () => {
   });
 
   describe('#SET_REPLY_EDITOR_MODE', () => {
-    it('sets the reply editor mode', () => {
+    it('sets the reply editor mode and drops stale activeDraftContext from previous mode', () => {
       const state = {
         replyEditorMode: 'reply',
+        activeDraftContext: {
+          chatId: 42,
+          targetConversationId: 702,
+
+          entityKind: 'thread',
+          contactId: 10,
+          replyType: 'reply',
+        },
       };
       mutations[types.SET_REPLY_EDITOR_MODE](state, {
         mode: 'note',
       });
       expect(state.replyEditorMode).toEqual('note');
+      expect(state.activeDraftContext).toBeNull();
+    });
+
+    it('preserves activeDraftContext already synced for the incoming mode', () => {
+      const syncedNoteContext = {
+        chatId: 42,
+        targetConversationId: 501,
+
+        entityKind: 'thread',
+        contactId: 10,
+        replyType: 'note',
+      };
+      const state = {
+        replyEditorMode: 'reply',
+        activeDraftContext: syncedNoteContext,
+      };
+      mutations[types.SET_REPLY_EDITOR_MODE](state, {
+        mode: 'note',
+      });
+      expect(state.replyEditorMode).toEqual('note');
+      expect(state.activeDraftContext).toEqual(syncedNoteContext);
+    });
+  });
+
+  describe('#SET_ACTIVE_DRAFT_CONTEXT', () => {
+    it('sets and clears activeDraftContext', () => {
+      const state = { activeDraftContext: null };
+      const context = {
+        chatId: 42,
+        targetConversationId: 702,
+
+        entityKind: 'thread',
+        contactId: 10,
+      };
+      mutations[types.SET_ACTIVE_DRAFT_CONTEXT](state, context);
+      expect(state.activeDraftContext).toEqual(context);
+
+      mutations[types.SET_ACTIVE_DRAFT_CONTEXT](state, null);
+      expect(state.activeDraftContext).toBeNull();
     });
   });
 });

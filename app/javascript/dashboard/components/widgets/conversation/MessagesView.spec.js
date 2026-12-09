@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import ConversationApi from 'dashboard/api/inbox/conversation';
 import MessagesView from './MessagesView.vue';
+import {
+  clearMessageHighlight,
+  useMessageHighlight,
+} from 'dashboard/composables/useMessageHighlight';
 
 describe('MessagesView', () => {
   describe('cancelling a Captain response', () => {
@@ -101,100 +105,11 @@ describe('MessagesView', () => {
     });
   });
 
-  it('does not show the messaging-window banner for voice conversations', () => {
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        currentChat: { can_reply: false },
-        isAVoiceChannel: true,
-        hasCommunicationThreadReplyableChannel: false,
-      })
-    ).toBe(false);
-  });
-
-  it('does not show the legacy reply-window banner for a draft', () => {
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        isDraft: true,
-        currentChat: { is_draft: true, can_reply: false },
-        isAVoiceChannel: false,
-        isAWhatsAppChannel: false,
-        hasCommunicationThreadReplyableChannel: false,
-      })
-    ).toBe(false);
-  });
-
-  it('does not show the messaging-window banner for replyable communication threads', () => {
-    expect(
-      MessagesView.computed.hasCommunicationThreadReplyableChannel.call({
-        currentChat: {
-          is_communication_thread: true,
-          can_reply: false,
-          channels: [
-            {
-              inbox_id: 4674,
-              channel: 'Channel::Voice',
-              can_reply: false,
-              disabled: false,
-            },
-          ],
-        },
-      })
-    ).toBe(true);
-
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        currentChat: {
-          is_communication_thread: true,
-          can_reply: false,
-          channels: [
-            {
-              inbox_id: 4674,
-              channel: 'Channel::Voice',
-              can_reply: false,
-              disabled: false,
-            },
-          ],
-        },
-        isAVoiceChannel: false,
-        hasCommunicationThreadReplyableChannel: true,
-      })
-    ).toBe(false);
-  });
-
-  it('shows the messaging-window banner for restricted non-voice conversations', () => {
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        currentChat: { can_reply: false },
-        isAVoiceChannel: false,
-        hasCommunicationThreadReplyableChannel: false,
-      })
-    ).toBe(true);
-  });
-
-  // The reply box already explains a closed WhatsApp window with one line and
-  // the template button, so the red alert above the chat would say it twice.
-  it('does not repeat a closed WhatsApp window in the alert banner', () => {
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        currentChat: { can_reply: false },
-        isAVoiceChannel: false,
-        isAWhatsAppChannel: true,
-        hasCommunicationThreadReplyableChannel: false,
-      })
-    ).toBe(false);
-  });
-
-  it('keeps the alert banner for other channels with a closed window', () => {
-    // Instagram, Facebook and WhatsApp Web are not WhatsApp API channels
-    expect(
-      MessagesView.computed.shouldShowReplyWindowBanner.call({
-        currentChat: { can_reply: false },
-        isAVoiceChannel: false,
-        isAWhatsAppChannel: false,
-        isAnInstagramChannel: true,
-        hasCommunicationThreadReplyableChannel: false,
-      })
-    ).toBe(true);
+  it('does not render red reply-window banners in MessagesView (unified in ReplyBox Layer 1)', () => {
+    expect(MessagesView.computed.shouldShowReplyWindowBanner).toBeUndefined();
+    expect(typeof MessagesView.computed.hasDuplicateInstagramInbox).toBe(
+      'function'
+    );
   });
 
   describe('#onScrollToMessage', () => {
@@ -1582,6 +1497,98 @@ describe('MessagesView', () => {
 
       expect(context.hasUserScrolled).toBe(false);
       expect(context.resetReplyEditorHeight).toHaveBeenCalled();
+    });
+  });
+
+  describe('#jumpToMessageById and #jumpToLatestMessages', () => {
+    it('dispatches fetchMessagesAround when target message is not mounted, centers it, and highlights it', async () => {
+      clearMessageHighlight();
+      const targetEl = document.createElement('div');
+      targetEl.id = 'message14313';
+      targetEl.scrollIntoView = vi.fn();
+
+      let mountedTarget = null;
+      const dispatch = vi.fn(async action => {
+        if (action === 'fetchMessagesAround') {
+          mountedTarget = targetEl;
+        }
+      });
+
+      const panel = {
+        scrollTop: 0,
+        clientHeight: 500,
+        scrollHeight: 2000,
+        querySelector: selector =>
+          selector === '#message14313' ? mountedTarget : null,
+        getBoundingClientRect: () => ({ top: 0, height: 500 }),
+      };
+      targetEl.getBoundingClientRect = () => ({ top: 800, height: 60 });
+
+      const context = {
+        currentChat: {
+          id: 115,
+          is_communication_thread: true,
+          dataFetched: true,
+          hasMoreAfterMessages: true,
+        },
+        isDraft: false,
+        conversationHistoryGeneration: 1,
+        conversationPanel: panel,
+        isJumpingToMessage: false,
+        hasUserScrolled: false,
+        isProgrammaticScroll: false,
+        programmaticScrollTop: null,
+        lastScrollTop: 0,
+        $store: { dispatch },
+        $nextTick: cb => cb(),
+        waitNextTick: MessagesView.methods.waitNextTick,
+        preserveOpenedUnreadMessages: vi.fn(),
+        makeMessagesRead: vi.fn(),
+      };
+
+      const { isHighlighted } = useMessageHighlight(14313);
+      await MessagesView.methods.jumpToMessageById.call(context, 14313, {
+        highlight: true,
+        isNewestPageLoaded: true,
+      });
+
+      expect(dispatch).toHaveBeenCalledWith('fetchMessagesAround', {
+        conversationId: 115,
+        conversationType: 'communication_thread',
+        messageId: 14313,
+      });
+      expect(context.hasUserScrolled).toBe(true);
+      expect(isHighlighted.value).toBe(true);
+      expect(context.makeMessagesRead).not.toHaveBeenCalled();
+      clearMessageHighlight();
+    });
+
+    it('reloads latest messages and scrolls to bottom on jumpToLatestMessages', async () => {
+      const dispatch = vi.fn().mockResolvedValue();
+      const context = {
+        currentChat: {
+          id: 115,
+          is_communication_thread: true,
+          hasMoreAfterMessages: true,
+        },
+        isDraft: false,
+        isLoadingNext: false,
+        $store: { dispatch },
+        $nextTick: cb => cb(),
+        waitNextTick: MessagesView.methods.waitNextTick,
+        scrollToBottom: vi.fn(),
+        makeMessagesRead: vi.fn(),
+      };
+
+      await MessagesView.methods.jumpToLatestMessages.call(context);
+
+      expect(dispatch).toHaveBeenCalledWith('reloadLatestMessages', {
+        conversationId: 115,
+        conversationType: 'communication_thread',
+      });
+      expect(context.scrollToBottom).toHaveBeenCalledTimes(1);
+      expect(context.makeMessagesRead).toHaveBeenCalledTimes(1);
+      expect(context.isLoadingNext).toBe(false);
     });
   });
 });

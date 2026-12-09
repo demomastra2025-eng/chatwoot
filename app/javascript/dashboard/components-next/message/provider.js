@@ -85,6 +85,7 @@ const MessageControl = Symbol('MessageControl');
  * @property {import('vue').Ref<number>} inboxId - The ID of the inbox to which the message belongs
  * @property {import('vue').Ref<boolean>} [groupWithNext=false] - Whether the message should be grouped with the next message
  * @property {import('vue').Ref<boolean>} [isEmailInbox=false] - Whether the message is from an email inbox
+ * @property {import('vue').Ref<boolean>} [isLastMessage=false] - Whether this is the latest message in the thread
  * @property {import('vue').Ref<boolean>} [private=false] - Whether the message is private
  * @property {import('vue').Ref<number|null>} [senderId=null] - The ID of the sender
  * @property {import('vue').Ref<string|null>} [error=null] - Error message if the message failed to send
@@ -132,6 +133,10 @@ export function useMessageContext() {
   });
 
   return { ...context, filteredCurrentChatAttachments };
+}
+
+export function useOptionalMessageContext() {
+  return inject(MessageControl, null);
 }
 
 export function provideMessageContext(context) {

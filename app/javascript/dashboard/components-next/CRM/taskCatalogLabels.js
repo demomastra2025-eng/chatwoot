@@ -99,6 +99,11 @@ export const taskCatalogLabel = (kind, row, t) => {
   return name || code || '';
 };
 
+// Seeded rows carry the system codes; the forms only let admins delete rows
+// they created themselves.
+export const isSystemTaskType = row => isSystemCode('type', row?.code);
+export const isSystemTaskOutcome = row => isSystemCode('outcome', row?.code);
+
 export const taskTypeLabel = (row, t) => taskCatalogLabel('type', row, t);
 export const taskOutcomeLabel = (row, t) => taskCatalogLabel('outcome', row, t);
 export const taskStatusLabel = (row, t) => taskCatalogLabel('status', row, t);

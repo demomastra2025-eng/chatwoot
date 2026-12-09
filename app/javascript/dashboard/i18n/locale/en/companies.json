@@ -22,7 +22,7 @@
         "DESCENDING": "Descending"
       }
     },
-    "SEARCH_PLACEHOLDER": "Search organizations...",
+    "SEARCH_PLACEHOLDER": "Search",
     "LOADING": "Loading organizations...",
     "UNNAMED": "Unnamed Organization",
     "CONTACTS_COUNT": "{n} contact | {n} contacts",
@@ -113,7 +113,7 @@
         "EMPTY": "No notes found for this organization's contacts yet."
       },
       "ATTRIBUTES": {
-        "SEARCH_PLACEHOLDER": "Search fields...",
+        "SEARCH_PLACEHOLDER": "Search",
         "EMPTY_STATE": "No additional fields are configured for organizations yet.",
         "NO_ATTRIBUTES": "No matching fields found.",
         "UNUSED_ATTRIBUTES": "{count} unused field | {count} unused fields",
@@ -135,14 +135,14 @@
         "DIALOGS": {
           "ADD": {
             "DESCRIPTION": "Search for an existing contact and link it to this organization.",
-            "SEARCH_PLACEHOLDER": "Search contacts...",
+            "SEARCH_PLACEHOLDER": "Search",
             "INITIAL": "Start typing to search contacts.",
             "EMPTY": "No contacts found.",
             "CONFIRM_TITLE": "Link contact",
             "CONFIRM_DESCRIPTION": "Confirm the organization and contact before linking them.",
             "COMPANY_LABEL": "Organization",
             "CONTACT_LABEL": "Contact",
-            "CURRENT_COMPANY": "Currently linked to {organizationName}",
+            "CURRENT_COMPANY": "Currently linked to {companyName}",
             "ADD": "Link contact",
             "CANCEL": "Cancel"
           }
@@ -186,7 +186,7 @@
         "BUTTON": "Delete organization",
         "TITLE": "Delete organization?",
         "DESCRIPTION": "This will remove the organization and unlink all associated contacts. Contacts themselves will be preserved.",
-        "DESCRIPTION_WITH_NAME": "This will remove {organizationName} and unlink all associated contacts. Contacts themselves will be preserved.",
+        "DESCRIPTION_WITH_NAME": "This will remove {companyName} and unlink all associated contacts. Contacts themselves will be preserved.",
         "CONFIRM": "Delete organization",
         "MESSAGES": {
           "SUCCESS": "Organization deleted.",
@@ -196,6 +196,37 @@
     },
     "EMPTY_STATE": {
       "TITLE": "No organizations found"
+    },
+    "TABLE": {
+      "COLUMNS": {
+        "COMPANY": "Company",
+        "DOMAIN": "Website / Domain",
+        "CONTACTS": "Contacts",
+        "DEALS": "Deals",
+        "ACTIVITY": "Activity"
+      },
+      "SELECTED_COUNT": "Selected: {count}",
+      "CLEAR_SELECTION": "Clear selection"
+    },
+    "DRAWER": {
+      "TABS": {
+        "CONTACTS": "Contacts",
+        "NOTES": "Notes",
+        "DEALS": "Deals"
+      },
+      "FIELDS": {
+        "DOMAIN": "Website / Domain",
+        "CONTACTS": "Contacts",
+        "LAST_ACTIVITY": "Activity",
+        "CREATED_AT": "Created",
+        "DESCRIPTION": "Description"
+      },
+      "OPEN_FULL_PROFILE": "Open full profile",
+      "EMPTY_CONTACTS": "No contacts linked to this company yet",
+      "EMPTY_NOTES": "No notes for this company yet",
+      "EMPTY_DEALS": "No deals for this company yet",
+      "DEALS_UNAVAILABLE": "Deals are not enabled for this account",
+      "STAGES_LOAD_ERROR": "Could not load deal stages"
     }
   },
   "COMPANIES_LAYOUT": {

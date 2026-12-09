@@ -259,32 +259,29 @@ defineExpose({ close, open, toggle });
       <aside
         role="dialog"
         :aria-label="t('INBOX.NOTIFICATION_MODAL.TITLE')"
-        class="notification-side-panel fixed bottom-1.5 z-[60] flex h-[calc(100vh-1.5rem)] max-h-[38rem] w-[26rem] flex-col overflow-hidden rounded-2xl border border-n-weak bg-n-surface-1 shadow-2xl"
+        class="notification-side-panel fixed bottom-1.5 z-[60] flex h-[calc(100vh-1.5rem)] max-h-[38rem] w-[26rem] flex-col overflow-hidden rounded-xl border border-n-weak bg-n-surface-1 shadow-lg"
         :style="{
           '--notification-panel-offset': `${props.sidebarOffset}px`,
           maxWidth: `calc(100vw - ${props.sidebarOffset + 8}px)`,
         }"
       >
-        <header class="flex items-center justify-between gap-4 px-5 pb-3 pt-5">
-          <h2 class="mb-0 text-lg font-semibold text-n-slate-12">
+        <header class="flex items-center justify-between gap-3 px-4 pb-1 pt-3">
+          <h2 class="mb-0 text-[15px] font-semibold leading-6 text-n-slate-12">
             {{ t('INBOX.NOTIFICATION_MODAL.TITLE') }}
           </h2>
-          <div class="flex items-center">
-            <Button
-              data-test="archive-all-notifications"
-              color="slate"
-              variant="ghost"
-              size="sm"
-              :disabled="!hasUnreadNotifications"
-              :is-loading="uiFlags.isUpdating"
-              :label="t('INBOX.NOTIFICATION_MODAL.ARCHIVE_ALL')"
-              @click="archiveAll"
-            />
-          </div>
+          <button
+            type="button"
+            data-test="archive-all-notifications"
+            :disabled="!hasUnreadNotifications || uiFlags.isUpdating"
+            class="text-xs font-medium text-n-slate-10 transition-colors hover:text-n-brand disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+            @click="archiveAll"
+          >
+            {{ t('INBOX.NOTIFICATION_MODAL.ARCHIVE_ALL') }}
+          </button>
         </header>
 
         <div
-          class="flex items-end gap-6 border-b border-n-weak px-5"
+          class="flex items-end gap-5 border-b border-n-weak px-4"
           role="tablist"
         >
           <button
@@ -293,7 +290,7 @@ defineExpose({ close, open, toggle });
             type="button"
             role="tab"
             :data-test="`notification-tab-${tab.key}`"
-            class="relative h-11 text-sm font-medium transition-colors"
+            class="relative h-9 text-[13px] font-medium transition-colors cursor-pointer"
             :class="
               activeTab === tab.key
                 ? 'text-n-brand'
@@ -310,32 +307,35 @@ defineExpose({ close, open, toggle });
           </button>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-y-auto px-5">
+        <div class="min-h-0 flex-1 overflow-y-auto onelink-scrollbar">
           <div
             v-if="uiFlags.isFetching && !notifications.length"
-            class="grid h-64 place-items-center"
+            class="grid h-56 place-items-center"
           >
             <Spinner class="text-n-brand" />
           </div>
 
           <div
             v-else-if="!notifications.length"
-            class="grid h-64 place-items-center text-center"
+            class="grid h-56 place-items-center text-center"
             data-test="notification-panel-empty"
           >
             <div class="flex flex-col items-center gap-2 px-6">
-              <span class="i-lucide-bell-off size-7 text-n-slate-9" />
-              <p class="mb-0 text-sm text-n-slate-10">
+              <span class="i-lucide-bell-off size-6 text-n-slate-9" />
+              <p class="mb-0 text-xs text-n-slate-10">
                 {{ t('INBOX.NOTIFICATION_MODAL.EMPTY') }}
               </p>
             </div>
           </div>
 
-          <ul v-else class="m-0 flex list-none flex-col divide-y divide-n-weak">
+          <ul
+            v-else
+            class="m-0 flex list-none flex-col divide-y divide-n-weak/70"
+          >
             <li
               v-for="notification in notifications"
               :key="notification.id"
-              class="group relative flex items-start gap-3 py-4"
+              class="group relative flex items-start gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-n-alpha-1"
               :class="
                 notificationRoute(notification)
                   ? 'cursor-pointer'
@@ -348,64 +348,86 @@ defineExpose({ close, open, toggle });
                 v-if="notificationRoute(notification)"
                 type="button"
                 data-test="open-notification"
-                class="reset-base absolute inset-0 p-0 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-n-brand"
+                class="reset-base absolute inset-0 p-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-n-brand"
                 :aria-label="notificationTitle(notification)"
                 @click.stop="openNotification(notification)"
               />
               <span
-                class="grid size-10 shrink-0 place-items-center rounded-full"
+                class="relative mt-0.5 grid size-7 shrink-0 place-items-center rounded-full"
                 :class="
                   notification.readAt
                     ? 'bg-n-alpha-2 text-n-slate-10'
-                    : 'bg-n-iris-3 text-n-iris-11'
+                    : 'bg-n-iris-3/80 text-n-iris-11'
                 "
               >
-                <span class="i-lucide-bell size-4" />
+                <span class="i-lucide-bell size-3.5" aria-hidden="true" />
+                <span
+                  v-if="!notification.readAt"
+                  class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-n-brand ring-2 ring-n-surface-1"
+                  aria-hidden="true"
+                />
               </span>
 
               <div class="min-w-0 flex-1">
-                <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center justify-between gap-2">
                   <p
-                    class="mb-0 line-clamp-2 text-sm"
+                    class="mb-0 truncate text-[13px] leading-snug"
                     :class="
                       notification.readAt
-                        ? 'font-medium text-n-slate-11'
-                        : 'font-semibold text-n-slate-12'
+                        ? 'font-normal text-n-slate-11'
+                        : 'font-medium text-n-slate-12'
                     "
                   >
                     {{ notificationTitle(notification) }}
                   </p>
-                  <span class="shrink-0 text-xs text-n-slate-9">
-                    {{ notificationTime(notification) }}
-                  </span>
+                  <div class="relative flex shrink-0 items-center justify-end">
+                    <span
+                      class="text-[11px] text-n-slate-9 tabular-nums whitespace-nowrap transition-opacity"
+                      :class="{
+                        'group-hover:opacity-0 group-focus-within:opacity-0':
+                          !notification.readAt,
+                      }"
+                    >
+                      {{ notificationTime(notification) }}
+                    </span>
+                    <button
+                      v-if="!notification.readAt"
+                      v-tooltip.left="t('INBOX.NOTIFICATION_MODAL.ARCHIVE')"
+                      type="button"
+                      data-test="archive-notification"
+                      data-notification-archive
+                      :aria-label="t('INBOX.NOTIFICATION_MODAL.ARCHIVE')"
+                      class="absolute right-0 z-10 inline-flex size-6 items-center justify-center rounded-md text-n-slate-10 opacity-0 transition-all hover:bg-n-alpha-2 hover:text-n-slate-12 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 active:scale-[0.95] cursor-pointer"
+                      @click.stop="archiveNotification(notification)"
+                    >
+                      <span
+                        class="i-lucide-archive size-3.5"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
                 </div>
-                <p class="mb-0 mt-1 line-clamp-2 text-sm text-n-slate-10">
+                <p
+                  class="mb-0 mt-0.5 line-clamp-2 text-xs leading-snug text-n-slate-10"
+                >
                   {{ notificationBody(notification) }}
                 </p>
-                <Button
-                  v-if="!notification.readAt"
-                  data-test="archive-notification"
-                  class="relative mt-2"
-                  color="slate"
-                  variant="ghost"
-                  size="sm"
-                  :label="t('INBOX.NOTIFICATION_MODAL.ARCHIVE')"
-                  @click.stop="archiveNotification(notification)"
-                />
               </div>
             </li>
           </ul>
 
-          <Button
-            v-if="hasMore"
-            class="my-3 w-full"
-            color="slate"
-            variant="ghost"
-            data-test="notification-load-more"
-            :is-loading="uiFlags.isFetching"
-            :label="t('INBOX.NOTIFICATION_MODAL.LOAD_MORE')"
-            @click="loadMore"
-          />
+          <div v-if="hasMore" class="px-3.5 py-2">
+            <Button
+              class="w-full"
+              color="slate"
+              variant="ghost"
+              size="sm"
+              data-test="notification-load-more"
+              :is-loading="uiFlags.isFetching"
+              :label="t('INBOX.NOTIFICATION_MODAL.LOAD_MORE')"
+              @click="loadMore"
+            />
+          </div>
         </div>
       </aside>
     </OnClickOutside>
@@ -415,5 +437,15 @@ defineExpose({ close, open, toggle });
 <style scoped>
 .notification-side-panel {
   inset-inline-start: var(--notification-panel-offset);
+}
+</style>
+
+<style scoped>
+@media (hover: none) {
+  [data-notification-archive] {
+    opacity: 1;
+    position: relative;
+    margin-left: 0.5rem;
+  }
 }
 </style>

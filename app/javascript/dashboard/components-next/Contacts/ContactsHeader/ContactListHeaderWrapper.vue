@@ -34,6 +34,7 @@ const props = defineProps({
   activeSort: { type: String, default: 'last_activity_at' },
   activeOrdering: { type: String, default: '' },
   headerTitle: { type: String, default: '' },
+  totalItems: { type: Number, default: null },
   segmentsId: { type: [String, Number], default: 0 },
   activeSegment: { type: Object, default: null },
   hasAppliedFilters: { type: Boolean, default: false },
@@ -283,6 +284,7 @@ defineExpose({
     :active-sort="activeSort"
     :active-ordering="activeOrdering"
     :header-title="headerTitle"
+    :total-items="totalItems"
     :is-segments-view="hasActiveSegments"
     :is-label-view="isLabelView"
     :is-active-view="isActiveView"
@@ -300,7 +302,7 @@ defineExpose({
   >
     <template #filter>
       <div
-        class="absolute mt-1 ltr:-right-52 rtl:-left-52 sm:ltr:right-0 sm:rtl:left-0 top-full"
+        class="absolute z-30 mt-1 ltr:-right-52 rtl:-left-52 sm:ltr:right-0 sm:rtl:left-0 top-full"
       >
         <ContactsFilter
           v-if="showFiltersModal"

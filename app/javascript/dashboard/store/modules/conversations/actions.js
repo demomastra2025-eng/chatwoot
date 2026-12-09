@@ -527,6 +527,7 @@ const admitMessageDeletionAuthority = async (context, message) => {
 // would find the window without that message. Fetch the window of the target when it is not loaded yet.
 const needsMessageWindow = (data, after) =>
   data.dataFetched === undefined ||
+  (!after && Boolean(data.hasMoreAfterMessages)) ||
   Boolean(
     after &&
       !data.messages?.some(message => String(message.id) === String(after))
@@ -587,7 +588,7 @@ const withConversationType = (payload, conversationType) =>
 // first unread message is kept on the chat so the unread divider and the
 // "N unread" jump can load the older unread range on demand.
 const withFirstUnreadCursor = (chatMeta, request, responseMeta) => {
-  if (request.after || request.before) return chatMeta || {};
+  if (request.after || request.before || request.around) return chatMeta || {};
 
   return {
     ...(chatMeta || {}),
@@ -1191,6 +1192,7 @@ const actions = {
           unread,
           waitingForCallback,
           callsOnly,
+          awaitingReply,
           sortBy,
         } = baseFilters;
         const routeFilters = Object.fromEntries(
@@ -1203,6 +1205,7 @@ const actions = {
             unread,
             waitingForCallback,
             callsOnly,
+            awaitingReply,
             sortBy,
           }).filter(([, value]) => value !== undefined)
         );
@@ -1314,6 +1317,8 @@ const actions = {
           ? CommunicationThreadApi.messages(data.conversationId, {
               after: data.after,
               before: data.before,
+              ...(data.around ? { around: data.around } : {}),
+              ...(data.aroundLimit ? { around_limit: data.aroundLimit } : {}),
               include_history: true,
               ...(data.includeTarget ? { include_target: true } : {}),
             })
@@ -1365,17 +1370,39 @@ const actions = {
         id: data.conversationId,
         data: meta,
       });
+      const isAroundRequest = Boolean(data.around);
+      const isForwardRequest = Boolean(
+        data.after && !data.before && !data.around
+      );
+      const isLatestReload = Boolean(
+        data.replaceWindow && !data.around && !data.after && !data.before
+      );
+      let hasMoreAfter;
+      if (typeof meta?.has_more_after === 'boolean') {
+        hasMoreAfter = meta.has_more_after;
+      } else if (isLatestReload) {
+        hasMoreAfter = false;
+      }
+      const hasMoreBefore =
+        typeof meta?.has_more_before === 'boolean'
+          ? meta.has_more_before
+          : undefined;
       commit(
         types.SET_PREVIOUS_CONVERSATIONS,
         withConversationType(
           {
             id: data.conversationId,
             data: messagesPayload,
+            ...(isAroundRequest || data.replaceWindow
+              ? { replaceWindow: true }
+              : {}),
+            ...(typeof hasMoreAfter === 'boolean' ? { hasMoreAfter } : {}),
+            ...(typeof hasMoreBefore === 'boolean' ? { hasMoreBefore } : {}),
           },
           conversationType
         )
       );
-      if (!messagesPayload.length) {
+      if (!messagesPayload.length && !isForwardRequest && !isAroundRequest) {
         commit(
           types.SET_ALL_MESSAGES_LOADED,
           withConversationType({ id: data.conversationId }, conversationType)
@@ -1829,6 +1856,56 @@ const actions = {
     });
   },
 
+  async fetchMessagesAround(
+    { dispatch },
+    {
+      conversationId,
+      conversationType,
+      messageId,
+      aroundLimit,
+      expectedRouteFullPath,
+    }
+  ) {
+    if (!conversationId || !messageId) return;
+    await dispatch('fetchPreviousMessages', {
+      conversationId,
+      ...(conversationType ? { conversationType } : {}),
+      around: messageId,
+      ...(aroundLimit ? { aroundLimit } : {}),
+      ...(expectedRouteFullPath !== undefined ? { expectedRouteFullPath } : {}),
+    });
+  },
+
+  async fetchNextMessages(
+    { dispatch },
+    { conversationId, conversationType, after, expectedRouteFullPath }
+  ) {
+    if (!conversationId || !after) return;
+    await dispatch('fetchPreviousMessages', {
+      conversationId,
+      ...(conversationType ? { conversationType } : {}),
+      after,
+      ...(expectedRouteFullPath !== undefined ? { expectedRouteFullPath } : {}),
+    });
+  },
+
+  async reloadLatestMessages(
+    { dispatch, commit },
+    { conversationId, conversationType, expectedRouteFullPath }
+  ) {
+    if (!conversationId) return;
+    commit(types.CLEAR_ALL_MESSAGES_LOADED, {
+      id: conversationId,
+      conversationType,
+    });
+    await dispatch('fetchPreviousMessages', {
+      conversationId,
+      ...(conversationType ? { conversationType } : {}),
+      replaceWindow: true,
+      ...(expectedRouteFullPath !== undefined ? { expectedRouteFullPath } : {}),
+    });
+  },
+
   async setActiveChat(
     { commit, dispatch, rootState },
     { data, after, expectedRouteFullPath, resumeActiveConversation = false }
@@ -1850,6 +1927,9 @@ const actions = {
       try {
         const fetchParams = {
           after,
+          ...(!after && data.hasMoreAfterMessages
+            ? { replaceWindow: true }
+            : {}),
           ...(after && data.is_communication_thread
             ? { includeTarget: true }
             : {}),

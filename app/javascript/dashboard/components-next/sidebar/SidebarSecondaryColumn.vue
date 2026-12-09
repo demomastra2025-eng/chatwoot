@@ -161,7 +161,7 @@ const openHeaderAction = async action => {
 
 <template>
   <section
-    class="sidebar-secondary-column hidden md:flex h-full w-[178px] flex-shrink-0 flex-col border-n-weak bg-n-background ltr:border-l rtl:border-r"
+    class="sidebar-secondary-column hidden md:flex h-full min-w-0 flex-1 flex-col bg-n-background"
   >
     <header
       class="flex h-14 flex-shrink-0 items-center justify-between gap-2 border-b border-n-weak px-3"
@@ -225,6 +225,7 @@ const openHeaderAction = async action => {
             :header-active="isSubGroupHeaderActive(child)"
             :badge="child.badge"
             :count="child.count"
+            :count-class="child.countClass"
             :action-label="child.actionLabel"
             :action-to="child.actionTo"
             :action-title="child.actionTitle"

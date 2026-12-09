@@ -91,6 +91,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  hideSelectedCheck: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const emit = defineEmits([
@@ -175,6 +179,7 @@ defineOptions({
       :use-api-results="useApiResults"
       :wrap-label="wrapLabel"
       :clamp-selected-label="clampSelectedLabel"
+      :hide-selected-check="hideSelectedCheck"
       input-like
       @create="emit('create', $event)"
       @open="emit('open')"
@@ -186,6 +191,12 @@ defineOptions({
     >
       <template v-if="$slots.append" #append>
         <slot name="append" />
+      </template>
+      <template
+        v-if="$slots['option-action']"
+        #option-action="{ option, close: closeDropdown }"
+      >
+        <slot name="option-action" :option="option" :close="closeDropdown" />
       </template>
     </ComboBox>
   </div>

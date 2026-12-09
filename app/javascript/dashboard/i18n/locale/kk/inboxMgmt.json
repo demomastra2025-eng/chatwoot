@@ -149,7 +149,11 @@
         "ERROR_MESSAGE": "There was an error connecting to Instagram, please try again",
         "ERROR_AUTH": "There was an error connecting to Instagram, please try again",
         "NEW_INBOX_SUGGESTION": "This Instagram account was previously linked to a different inbox and has now been migrated here. All new messages will appear here. The old inbox will no longer be able to send or receive messages for this account.",
-        "DUPLICATE_INBOX_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. You won’t be able to send/receive Instagram messages from this inbox anymore."
+        "DUPLICATE_INBOX_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. You won’t be able to send/receive Instagram messages from this inbox anymore.",
+        "POPUP_WAITING": "Ашылған Instagram терезесінде авторизацияны аяқтаңыз…",
+        "POPUP_CANCEL": "Болдырмау",
+        "POPUP_TIMEOUT": "Instagram авторизациясын күту уақыты аяқталды. Қайта көріңіз.",
+        "REAUTH_SUCCESS": "Instagram арнасы сәтті қайта авторизацияланды."
       },
       "TIKTOK": {
         "CONTINUE_WITH_TIKTOK": "Continue with TikTok",
@@ -1356,10 +1360,22 @@
         "SIGN_DELIMITER_PLACEHOLDER": "\\n",
         "SYNC_GROUPS": "Топтық чаттарды синхрондау",
         "SYNC_GROUPS_HINT": "Әдепкі бойынша өшірулі: үлкен жұмыс және жеке топтар диалогтар тізімін толтырмауы үшін.",
-        "AUTO_HISTORY_HINT": "Хабарламалар мен контактілер автоматты түрде жүктеледі."
+        "AUTO_HISTORY_HINT": "Хабарламалар мен контактілер автоматты түрде жүктеледі.",
+        "SIGN_DELIMITER_HINT": "Қолтаңба мен хабарлама арасына жаңа жол қосу үшін \\n пайдаланыңыз.",
+        "DIAGNOSTICS": "Диагностика",
+        "REFRESHING": "Жаңартылуда...",
+        "MISSING_PROVIDER_MESSAGE_ID": "Провайдер хабарламасының ID жоқ",
+        "MISSING_PROVIDER_CONVERSATION_ID": "Провайдер диалогының ID жоқ",
+        "PROVISIONAL_CONTACTS": "Уақытша контактілер",
+        "PROVISIONAL_CONTACTS_SAMPLE": "Уақытша контактілер үлгісі",
+        "NOT_AVAILABLE": "Қолжетімсіз",
+        "RAW_JID": "Бастапқы JID",
+        "CANONICAL_JID": "Негізгі JID",
+        "IDENTIFIER": "Идентификатор"
       },
       "TELEGRAM_PERSONAL": {
         "TITLE": "Telegram Personal lifecycle",
+        "IMPORT_SECTION_SUBTITLE": "Тарих пен контактілер автоматты түрде жүктеледі. Мұнда синхрондау барысы көрсетіледі.",
         "SUBTITLE": "Operator controls and diagnostics for the connected personal Telegram runtime.",
         "CONNECTION_STATE": "Connection state",
         "PHONE_NUMBER": "Phone number:",
@@ -1425,7 +1441,48 @@
         "SYNC_GROUPS_HINT": "Әдепкі бойынша өшірулі: үлкен Telegram-топтар диалогтар тізімін толтырмауы үшін. Әр топ бір диалогқа жиналады, әр хабарламаның авторы көрсетіледі.",
         "SYNC_GROUPS_SUCCESS": "Telegram топтық чаттар баптауы сақталды",
         "SYNC_GROUPS_ERROR": "Telegram топтық чаттар баптауын сақтау мүмкін болмады",
-        "SERVICE_ACCOUNT_SKIPPED": "Telegram қызметтік аккаунтының хабарламалары (777000: кіру кодтары мен кіру туралы хабарламалар) ешқашан импортталмайды."
+        "SERVICE_ACCOUNT_SKIPPED": "Telegram қызметтік аккаунтының хабарламалары (777000: кіру кодтары мен кіру туралы хабарламалар) ешқашан импортталмайды.",
+        "OVERVIEW": "Шолу",
+        "OVERVIEW_SUBTITLE": "Арна, авторизация және соңғы импорт күйі.",
+        "SERVICE_CONTROLS": "Қызметтік басқару",
+        "SERVICE_CONTROLS_SUBTITLE": "Қызметті қайта іске қосу немесе арнаны ажырату.",
+        "ACCESS_SECTION": "Аккаунтқа кіру",
+        "ACCESS_SECTION_SUBTITLE": "Код, QR немесе екі сатылы құпиясөз арқылы кіріңіз.",
+        "IMPORT_SECTION": "Деректерді импорттау",
+        "IGNORED_CHATS_SECTION": "Өңделмейтін Telegram чаттары",
+        "IGNORED_CHATS_SECTION_SUBTITLE": "Telegram чат немесе пайдаланушы ID қосыңыз. Бұл чаттардағы кіріс оқиғалары, импорт және шығыс әрекеттері өңделмейді.",
+        "IGNORED_CHATS_COUNT": "ID саны: {count}",
+        "IGNORED_CHAT_ID_PLACEHOLDER": "Мысалы: 6002671687",
+        "IGNORED_CHATS_ADD": "ID қосу",
+        "IGNORED_CHATS_REMOVE": "{chatId} жою",
+        "IGNORED_CHATS_EMPTY": "Тізім бос. Барлық Telegram чаттары өңделеді.",
+        "IGNORED_CHAT_ID_REQUIRED": "Telegram чат немесе пайдаланушы ID енгізіңіз",
+        "IGNORED_CHATS_SUCCESS": "Өңделмейтін чаттар сақталды",
+        "IGNORED_CHATS_ERROR": "Өңделмейтін чаттарды сақтау мүмкін болмады",
+        "DIAGNOSTICS_SECTION": "Қызмет диагностикасы",
+        "DIAGNOSTICS_SECTION_SUBTITLE": "Жұмысты тексеруге арналған техникалық көрсеткіштер.",
+        "RAW_DIAGNOSTICS": "Диагностика JSON деректері",
+        "RAW_DIAGNOSTICS_TOGGLE": "Диагностика JSON",
+        "REFRESH_DIAGNOSTICS": "Диагностиканы жаңарту",
+        "STATE_LABELS": {
+          "AUTHORIZED": "Кіру расталды",
+          "CONNECTED": "Қосылған",
+          "DISCONNECTED": "Ажыратылған",
+          "PENDING_AUTH": "Кіру күтілуде",
+          "CODE_SENT": "Код жіберілді",
+          "QR_READY": "QR дайын",
+          "QR_EXPIRED": "QR мерзімі аяқталды",
+          "PASSWORD_REQUIRED": "Құпиясөз қажет",
+          "SCHEDULED": "Жоспарланған",
+          "RUNNING": "Орындалуда",
+          "DELIVERING": "Жеткізілуде",
+          "CONNECTING": "Қосылуда",
+          "COMPLETED": "Аяқталды",
+          "COMPLETED_WITH_ERRORS": "Қателермен аяқталды",
+          "FAILED": "Қате",
+          "FLOOD_WAIT": "Шектеудің аяқталуы күтілуде",
+          "CANCELLED": "Бас тартылды"
+        }
       },
       "VK_COMMUNITY": {
         "TITLE": "VK Community callback",
@@ -2113,7 +2170,7 @@
       "VOICE": "Қоңыраулар"
     },
     "COUNT": "{n} channel | {n} channels",
-    "SEARCH_PLACEHOLDER": "Search channels...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "NO_RESULTS": "No channels found matching your search",
     "WIDGET_TRIGGER_CAMPAIGNS": {
       "TITLE": "Триггеры сайта",
@@ -2138,7 +2195,7 @@
       "PAGE_DESCRIPTION": "WhatsApp Cloud интерактивті формаларын, Data Endpoint шифрлауын және OneLink кестесіне қосылған онлайн жазылу формасын басқарыңыз.",
       "NOT_SYNCED_YET": "Әлі синхрондалмаған",
       "LAST_SYNC": "Синхрондау: {timestamp}",
-      "SEARCH_PLACEHOLDER": "Flow атауы, ID, күйі немесе санаты бойынша іздеу",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "SYNC_BUTTON": "Синхрондау",
       "SYNC_SUCCESS": "WhatsApp Flows тізімі жаңартылды.",
       "EMPTY_TITLE": "WhatsApp Flows формалары әзірге жоқ",
@@ -2175,11 +2232,12 @@
         "SETUP_BUTTON": "Шифрлауды баптау",
         "REUPLOAD_BUTTON": "Meta-дағы кілтті жаңарту",
         "ROTATE_BUTTON": "Кілттерді жаңарту",
-        "SETUP_SUCCESS": "WhatsApp Flows шифрлауы сәтті бапталды."
+        "SETUP_SUCCESS": "WhatsApp Flows шифрлауы сәтті бапталды.",
+        "SHORT_LABEL": "Шифрлау"
       },
       "BOOKING": {
         "TITLE": "1 басумен онлайн жазылу формасы",
-        "DESCRIPTION": "Кестеңізбен байланысқан WhatsApp ішіндегі дайын интерактивті жазылу формасын жасайды (қызметтер, мамандар, бос уақыт және клиент деректері).",
+        "DESCRIPTION": "Кестеңізбен байланысқан WhatsApp ішіндегі дайын интерактивті жазылу формасын жасайды (филиалдар, мамандар, бос уақыт және клиент деректері; қызметті таңдау — міндетті емес).",
         "PROVISION_BUTTON": "Жазылу формасын жасау",
         "PROVISION_SUCCESS": "Онлайн жазылу формасы сәтті жасалды.",
         "PROVISION_DRAFT_WARNING": "Форма жоба ретінде жасалды, бірақ автоматты түрде жарияланбады: {reason}",
@@ -2195,7 +2253,17 @@
         "SPECIALIST_PLACEHOLDER": "Маман",
         "SERVICE_LABEL": "Қызмет өрісінің атауы (міндетті емес)",
         "SERVICE_PLACEHOLDER": "Қызмет",
-        "PUBLISH_LABEL": "Жасалғаннан кейін бірден жариялау"
+        "PUBLISH_LABEL": "Жасалғаннан кейін бірден жариялау",
+        "SHOW_SERVICES_LABEL": "Қызметті таңдауды көрсету (міндетті емес)",
+        "CLINIC_PRESET_LABEL": "Клиника процестерінің профилі"
+      },
+      "CREATE_BUTTON": "Пішін құру",
+      "COLUMNS": {
+        "NAME": "Пішін",
+        "STATUS": "Мәртебе",
+        "CATEGORIES": "Санат",
+        "NOTES": "Ескертулер",
+        "ACTIONS": "Әрекеттер"
       }
     }
   }

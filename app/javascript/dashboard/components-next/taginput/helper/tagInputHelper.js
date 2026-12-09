@@ -12,10 +12,36 @@ export const INPUT_TYPES = {
   TEXT: 'text',
 };
 
+export const isPhoneLikeInput = value => {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('+')) return true;
+  return /^[\d\s\-().]+$/.test(trimmed) && /\d/.test(trimmed);
+};
+
+export const normalizePhoneNumber = value => {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) {
+    const digits = trimmed.slice(1).replace(/\D/g, '');
+    return digits ? `+${digits}` : trimmed;
+  }
+  if (/^[\d\s\-().]+$/.test(trimmed)) {
+    const digits = trimmed.replace(/\D/g, '');
+    if (
+      digits.length === 11 &&
+      (digits.startsWith('8') || digits.startsWith('7'))
+    ) {
+      return `+7${digits.slice(1)}`;
+    }
+  }
+  return trimmed;
+};
+
 export const validatePhoneNumber = value => {
   if (!value) return true;
   try {
-    return isValidPhoneNumber(value);
+    return isValidPhoneNumber(normalizePhoneNumber(value));
   } catch (error) {
     return false;
   }
@@ -23,7 +49,7 @@ export const validatePhoneNumber = value => {
 
 export const formatPhoneNumber = value => {
   try {
-    const phoneNumber = parsePhoneNumber(value);
+    const phoneNumber = parsePhoneNumber(normalizePhoneNumber(value));
     return {
       isValid: phoneNumber?.isValid() || false,
       formattedValue: phoneNumber?.formatInternational() || value,
@@ -99,10 +125,15 @@ export const buildTagMenuItems = ({
   // 3. Validation passes (email/phone) and There are no menu items available
   // 4. allowCreate is enabled
   const trimmedNewTag = newTag?.trim();
+  const normalizedTagValue =
+    type === INPUT_TYPES.TEL && trimmedNewTag
+      ? normalizePhoneNumber(trimmedNewTag)
+      : trimmedNewTag;
   const shouldShowCreateSuggestion =
     allowCreate &&
     trimmedNewTag &&
     !tags.includes(trimmedNewTag) &&
+    !tags.includes(normalizedTagValue) &&
     !isLoading &&
     !availableMenuItems.length;
 
@@ -114,7 +145,7 @@ export const buildTagMenuItems = ({
     );
 
     if (isValid) {
-      return [createNewTagMenuItem(formattedValue, trimmedNewTag, type)];
+      return [createNewTagMenuItem(formattedValue, normalizedTagValue, type)];
     }
   }
 

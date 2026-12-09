@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Avatar from 'dashboard/components-next/avatar/Avatar.vue';
 import ComboBoxDropdown from 'dashboard/components-next/combobox/ComboBoxDropdown.vue';
+import { hasBlockingModalDialog } from 'dashboard/components-next/ds/overlayLayer';
 import { normalizeComboboxSearchText } from 'dashboard/components-next/combobox/search';
 
 const props = defineProps({
@@ -44,6 +45,7 @@ const props = defineProps({
   message: { type: String, default: '' },
   hasError: { type: Boolean, default: false },
   useApiResults: { type: Boolean, default: false }, // useApiResults prop to determine if search is handled by API
+  showOptionDescription: { type: Boolean, default: false },
   inputLike: { type: Boolean, default: false },
   inlineDropdown: { type: Boolean, default: false },
   id: { type: String, default: '' },
@@ -61,6 +63,12 @@ const props = defineProps({
   triggerIcon: { type: String, default: '' },
   wrapLabel: { type: Boolean, default: false },
   clampSelectedLabel: { type: Boolean, default: false },
+  hideSelectedCheck: { type: Boolean, default: false },
+  size: {
+    type: String,
+    default: 'md',
+    validator: value => ['sm', 'md'].includes(value),
+  },
 });
 
 const emit = defineEmits([
@@ -86,6 +94,7 @@ const open = ref(false);
 const search = ref('');
 const dropdownRef = ref(null);
 const triggerSearchInputRef = ref(null);
+const triggerButtonRef = ref(null);
 const comboboxRef = ref(null);
 const dropdownStyle = ref({});
 const teleportTarget = ref('body');
@@ -97,11 +106,20 @@ const resolveTeleportTarget = () => {
   teleportTarget.value = dialogElement || 'body';
 };
 
-const resolveDropdownPlacement = ({ availableAbove, availableBelow }) => {
+const DROPDOWN_MAX_HEIGHT = 320;
+
+// Flip upward only when the content does not fit below and the space above is
+// larger. A fixed 180px threshold kept short lists squeezed under the search
+// field near the bottom edge of a modal.
+const resolveDropdownPlacement = ({
+  availableAbove,
+  availableBelow,
+  neededHeight,
+}) => {
   if (props.dropdownPlacement !== 'auto') {
     if (
       props.dropdownPlacement === 'bottom' &&
-      availableBelow < 180 &&
+      availableBelow < neededHeight &&
       availableAbove > availableBelow
     ) {
       return 'top';
@@ -134,12 +152,20 @@ const updateDropdownPosition = () => {
     window.innerHeight - rect.bottom - viewportPadding - dropdownGap,
     0
   );
+  const neededHeight = Math.min(
+    dropdownRef.value?.contentHeight?.() || 180,
+    DROPDOWN_MAX_HEIGHT
+  );
   const placement = resolveDropdownPlacement({
     availableAbove,
     availableBelow,
+    neededHeight,
   });
   const maxHeight = Math.max(
-    Math.min(placement === 'top' ? availableAbove : availableBelow, 320),
+    Math.min(
+      placement === 'top' ? availableAbove : availableBelow,
+      DROPDOWN_MAX_HEIGHT
+    ),
     96
   );
 
@@ -215,19 +241,34 @@ const triggerColor = computed(() => {
 });
 
 const hasAppendSlot = computed(() => !!slots.append);
+const isSmallTrigger = computed(() => props.size === 'sm');
 
-const triggerClass = computed(() => [
-  'w-full !px-2 text-n-slate-12 font-normal focus:outline-n-brand',
-  props.inputLike
-    ? `${props.wrapLabel || props.clampSelectedLabel ? '!h-auto min-h-10' : '!h-10'} !rounded-lg !bg-n-alpha-black2 !py-2.5 !outline-n-weak hover:!outline-n-slate-6 dark:hover:!outline-n-slate-6`
-    : '!py-2.5 group-hover/combobox:border-n-slate-6',
-  hasAppendSlot.value ? '!pr-[4.25rem]' : '!pr-2',
-  {
-    focused: open.value,
-    '[&:not(.focused)]:dark:outline-n-weak [&:not(.focused)]:hover:enabled:outline-n-slate-6 [&:not(.focused)]:dark:hover:enabled:outline-n-slate-6':
-      !props.hasError && !props.inputLike,
-  },
-]);
+const triggerClass = computed(() => {
+  const paddingYClass = isSmallTrigger.value ? '!py-1' : '!py-2.5';
+  const isFlexibleHeight =
+    props.wrapLabel ||
+    props.clampSelectedLabel ||
+    (props.showOptionDescription && selectedOption.value?.description);
+  let inputLikeHeightClass = isSmallTrigger.value ? '!h-8' : '!h-10';
+  if (isFlexibleHeight) {
+    inputLikeHeightClass = isSmallTrigger.value
+      ? '!h-auto min-h-8'
+      : '!h-auto min-h-10';
+  }
+
+  return [
+    'w-full !px-2 text-n-slate-12 font-normal focus:outline-n-brand',
+    props.inputLike
+      ? `${inputLikeHeightClass} !rounded-lg !bg-n-alpha-black2 ${paddingYClass} !outline-n-weak hover:!outline-n-slate-6 dark:hover:!outline-n-slate-6`
+      : `${paddingYClass} group-hover/combobox:border-n-slate-6`,
+    hasAppendSlot.value ? '!pr-[4.25rem]' : '!pr-2',
+    {
+      focused: open.value,
+      '[&:not(.focused)]:dark:outline-n-weak [&:not(.focused)]:hover:enabled:outline-n-slate-6 [&:not(.focused)]:dark:hover:enabled:outline-n-slate-6':
+        !props.hasError && !props.inputLike,
+    },
+  ];
+});
 
 const selectOption = option => {
   if (selectedValue.value === option.value) {
@@ -302,6 +343,33 @@ watch(
   { deep: true }
 );
 
+const focusTriggerButton = () => {
+  const triggerEl =
+    triggerButtonRef.value?.$el instanceof HTMLElement
+      ? triggerButtonRef.value.$el
+      : comboboxRef.value?.querySelector('button');
+  triggerEl?.focus?.();
+};
+
+const handleEscape = event => {
+  if (!open.value || event.key !== 'Escape' || event.defaultPrevented) return;
+  if (hasBlockingModalDialog(comboboxRef.value)) return;
+  const activeElement = document.activeElement;
+  const shouldRestoreTriggerFocus =
+    !props.searchInTrigger &&
+    (Boolean(dropdownRef.value?.contains?.(activeElement)) ||
+      !activeElement ||
+      activeElement === document.body);
+  closeDropdown();
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (shouldRestoreTriggerFocus) {
+    focusTriggerButton();
+  }
+};
+
+useEventListener(window, 'keydown', handleEscape, { capture: true });
 useEventListener(window, 'resize', updateDropdownPosition);
 useEventListener(window, 'scroll', updateDropdownPosition, {
   capture: true,
@@ -362,9 +430,11 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
         <Button
           v-else
           :id="triggerId"
+          ref="triggerButtonRef"
           :aria-label="attrs['aria-label']"
           variant="outline"
           :color="triggerColor"
+          :size="size"
           justify="start"
           :disabled="disabled"
           no-animation
@@ -373,7 +443,13 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
         >
           <span
             class="relative flex min-w-0 flex-1 items-center gap-2 text-left"
-            :class="isIconOnlyTrigger ? 'justify-center' : 'justify-start'"
+            :class="[
+              {
+                'items-start':
+                  showOptionDescription && selectedOption?.description,
+              },
+              isIconOnlyTrigger ? 'justify-center' : 'justify-start',
+            ]"
           >
             <Avatar
               v-if="selectedOption?.thumbnail"
@@ -391,7 +467,15 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
             <span
               v-if="selectedIcon"
               class="size-4 shrink-0"
-              :class="[selectedIcon, selectedIconClass]"
+              :class="[
+                selectedIcon,
+                selectedOption?.iconColor ? '' : selectedIconClass,
+              ]"
+              :style="
+                selectedOption?.iconColor
+                  ? { color: selectedOption.iconColor }
+                  : undefined
+              "
               aria-hidden="true"
             />
             <span
@@ -406,7 +490,21 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
               ]"
               :title="selectedLabel"
             >
-              {{ selectedLabel }}
+              <span
+                :class="{
+                  'block truncate':
+                    showOptionDescription && selectedOption?.description,
+                }"
+              >
+                {{ selectedLabel }}
+              </span>
+              <span
+                v-if="showOptionDescription && selectedOption?.description"
+                class="block truncate text-xs leading-4 text-n-slate-11"
+                :title="selectedOption.description"
+              >
+                {{ selectedOption.description }}
+              </span>
             </span>
             <span
               class="size-4 shrink-0 text-n-slate-10"
@@ -435,6 +533,7 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
         :open="open"
         :inline="inlineDropdown"
         :options="filteredOptions"
+        :show-option-description="showOptionDescription"
         :local-title="localTitle"
         :local-loading="localLoading"
         :remote-options="remoteOptions"
@@ -460,12 +559,17 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
         :selected-values="selectedValue"
         :dropdown-style="dropdownStyle"
         :selected-label-preview="selectedLabelPreview"
+        :hide-selected-check="hideSelectedCheck"
         @create="createOption"
         @search="emit('search', $event)"
         @select-remote="emit('selectRemote', $event)"
         @retry-remote="emit('retryRemote')"
         @select="selectOption"
-      />
+      >
+        <template v-if="$slots['option-action']" #option-action="{ option }">
+          <slot name="option-action" :option="option" :close="closeDropdown" />
+        </template>
+      </ComboBoxDropdown>
 
       <p
         v-if="message"

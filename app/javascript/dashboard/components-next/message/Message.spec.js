@@ -4,6 +4,11 @@ import { ref } from 'vue';
 
 import Message from './Message.vue';
 import BaseBubble from './bubbles/Base.vue';
+import Button from 'dashboard/components-next/button/Button.vue';
+import { emitter } from 'shared/helpers/mitt';
+import { LocalStorage } from 'shared/helpers/localStorage';
+import { BUS_EVENTS } from 'shared/constants/busEvents';
+import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 import { MESSAGE_STATUS, MESSAGE_TYPES } from './constants';
 
 vi.mock('@vueuse/core', () => ({
@@ -105,10 +110,23 @@ const createWrapper = (customProps, stubOverrides = {}) =>
         ImageBubble: { template: '<div />' },
         FileBubble: { template: '<div />' },
         AudioBubble: { template: '<div />' },
-        VideoBubble: { template: '<div />' },
+        VideoBubble: {
+          name: 'VideoBubble',
+          template: '<div data-test-id="video-bubble" />',
+        },
         EmbedBubble: { template: '<div />' },
-        InstagramStoryBubble: { template: '<div />' },
-        EmailBubble: { template: '<div />' },
+        InstagramReelBubble: {
+          name: 'InstagramReelBubble',
+          template: '<div data-test-id="ig-reel-bubble" />',
+        },
+        InstagramStoryBubble: {
+          name: 'InstagramStoryBubble',
+          template: '<div data-test-id="ig-story-bubble" />',
+        },
+        EmailBubble: {
+          template:
+            '<div data-test-id="email-card"><slot name="actions" /></div>',
+        },
         UnsupportedBubble: {
           name: 'UnsupportedBubble',
           template: '<div data-test-id="unsupported-bubble" />',
@@ -161,6 +179,55 @@ describe('Message', () => {
       isATelegramChannel: ref(false),
       isATelegramPersonalChannel: ref(false),
     });
+  });
+
+  it.each([true, false])(
+    'offers Reply on email with cached channel flag %s',
+    isEmailInbox => {
+      const wrapper = createWrapper(
+        {
+          isEmailInbox,
+          contentAttributes: { email: { subject: 'Historical email' } },
+          inboxSupportsReplyTo: { outgoing: false },
+        },
+        { EmailBubble: { template: '<div data-test-id="email-bubble" />' } }
+      );
+      expect(wrapper.find('[data-test-id="email-bubble"]').exists()).toBe(true);
+      expect(
+        wrapper.findComponent({ name: 'ContextMenu' }).props('enabledOptions')
+          .replyTo
+      ).toBe(true);
+    }
+  );
+
+  it('renders a visible keyboard-accessible email Reply button that selects the message', async () => {
+    const wrapper = createWrapper(
+      { contentAttributes: { email: { subject: 'Older email' } } },
+      { Button: false }
+    );
+    const button = wrapper.find('[data-testid="email-reply-trigger"]');
+    expect(
+      wrapper
+        .find('[data-test-id="email-card"] [data-testid="email-reply-trigger"]')
+        .exists()
+    ).toBe(true);
+    expect(button.element.tagName).toBe('BUTTON');
+    expect(button.attributes('type')).toBe('button');
+    expect(button.attributes('aria-label')).toBe('Reply');
+    expect(button.isVisible()).toBe(true);
+    expect(button.element.disabled).toBe(false);
+    expect(button.element.tabIndex).toBe(0);
+    expect(wrapper.findComponent(Button).props('variant')).toBe('ghost');
+    await button.trigger('click');
+    expect(LocalStorage.updateJsonStore).toHaveBeenCalledWith(
+      LOCAL_STORAGE_KEYS.MESSAGE_REPLY_TO,
+      20,
+      10
+    );
+    expect(emitter.emit).toHaveBeenCalledWith(
+      BUS_EVENTS.TOGGLE_REPLY_TO_MESSAGE,
+      expect.objectContaining({ id: 10, conversationId: 20 })
+    );
   });
 
   it.each(['', 'Original album caption'])(
@@ -641,5 +708,145 @@ describe('Message', () => {
       name: 'Айгуль Смагулова',
       src: 'https://cdn.test/aigul.png',
     });
+  });
+  it('routes real video/mp4 ig_reel attachment to VideoBubble', () => {
+    const wrapper = createWrapper({
+      messageType: MESSAGE_TYPES.INCOMING,
+      content: '',
+      attachments: [
+        {
+          id: 101,
+          fileType: 'ig_reel',
+          contentType: 'video/mp4',
+          dataUrl: '/rails/active_storage/blobs/redirect/signed/reel.mp4',
+          externalUrl:
+            'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123',
+        },
+      ],
+    });
+
+    expect(wrapper.find('[data-test-id="video-bubble"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test-id="ig-reel-bubble"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('routes web-URL ig_reel and legacy text/html ig_reel attachments to InstagramReelBubble', () => {
+    const webReel = createWrapper({
+      messageType: MESSAGE_TYPES.INCOMING,
+      content: '',
+      attachments: [
+        {
+          id: 102,
+          fileType: 'ig_reel',
+          dataUrl: 'https://www.instagram.com/reel/WEB_REEL_1/',
+          externalUrl: 'https://www.instagram.com/reel/WEB_REEL_1/',
+        },
+      ],
+    });
+    expect(webReel.find('[data-test-id="ig-reel-bubble"]').exists()).toBe(true);
+
+    const legacyHtmlReel = createWrapper({
+      messageType: MESSAGE_TYPES.INCOMING,
+      content: '',
+      attachments: [
+        {
+          id: 103,
+          fileType: 'ig_reel',
+          contentType: 'text/html',
+          dataUrl: 'https://www.instagram.com/reel/LEGACY_REEL_2/',
+          externalUrl: 'https://www.instagram.com/reel/LEGACY_REEL_2/',
+        },
+      ],
+    });
+    expect(
+      legacyHtmlReel.find('[data-test-id="ig-reel-bubble"]').exists()
+    ).toBe(true);
+  });
+
+  it('routes web-URL ig_post to InstagramReelBubble while keeping CDN ig_post in InstagramStoryBubble', () => {
+    const webPost = createWrapper({
+      messageType: MESSAGE_TYPES.INCOMING,
+      content: 'Shared a post',
+      contentAttributes: { imageType: 'ig_post' },
+      attachments: [
+        {
+          id: 104,
+          fileType: 'ig_post',
+          dataUrl: 'https://www.instagram.com/p/POST_WEB_1/',
+          externalUrl: 'https://www.instagram.com/p/POST_WEB_1/',
+        },
+      ],
+    });
+    expect(webPost.find('[data-test-id="ig-reel-bubble"]').exists()).toBe(true);
+
+    const cdnPost = createWrapper({
+      messageType: MESSAGE_TYPES.INCOMING,
+      content: 'Shared a post',
+      contentAttributes: { imageType: 'ig_post' },
+      attachments: [
+        {
+          id: 105,
+          fileType: 'ig_post',
+          contentType: 'image/jpeg',
+          dataUrl: 'https://scontent.cdninstagram.com/v/t51/photo.jpg',
+        },
+      ],
+    });
+    expect(cdnPost.find('[data-test-id="ig-story-bubble"]').exists()).toBe(
+      true
+    );
+  });
+
+  it('routes captioned video/mp4 ig_reel and multi-attachment ig_reel/share messages to TextBubble', () => {
+    const textBubbleStub = {
+      TextBubble: {
+        name: 'TextBubble',
+        template: '<div data-test-id="text-bubble" />',
+      },
+    };
+    const captionedReel = createWrapper(
+      {
+        messageType: MESSAGE_TYPES.INCOMING,
+        content: 'Check out this reel!',
+        attachments: [
+          {
+            id: 106,
+            fileType: 'ig_reel',
+            contentType: 'video/mp4',
+            dataUrl: '/rails/active_storage/blobs/redirect/signed/reel.mp4',
+            externalUrl:
+              'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=106',
+          },
+        ],
+      },
+      textBubbleStub
+    );
+    expect(captionedReel.find('[data-test-id="text-bubble"]').exists()).toBe(
+      true
+    );
+
+    const multiAttachment = createWrapper(
+      {
+        messageType: MESSAGE_TYPES.INCOMING,
+        content: '',
+        attachments: [
+          {
+            id: 107,
+            fileType: 'ig_reel',
+            dataUrl: 'https://www.instagram.com/reel/MULTI_1/',
+          },
+          {
+            id: 108,
+            fileType: 'share',
+            dataUrl: 'https://www.instagram.com/p/MULTI_2/',
+          },
+        ],
+      },
+      textBubbleStub
+    );
+    expect(multiAttachment.find('[data-test-id="text-bubble"]').exists()).toBe(
+      true
+    );
   });
 });

@@ -7,7 +7,7 @@
     "LEARN_MORE": "Learn more about SLA",
     "COUNT": "{n} SLA | {n} SLAs",
     "LOADING": "Fetching SLAs",
-    "SEARCH_PLACEHOLDER": "Search SLA...",
+    "SEARCH_PLACEHOLDER": "Search",
     "SEARCH": {
       "NO_RESULTS": "No SLA found matching your search"
     },

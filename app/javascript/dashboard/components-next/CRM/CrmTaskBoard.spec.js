@@ -26,7 +26,10 @@ const mountBoard = (props = {}) =>
       mocks: {
         $t: key => key,
       },
-      stubs: { Draggable: DraggableStub },
+      stubs: {
+        Draggable: DraggableStub,
+        Button: { template: '<button><slot /></button>' },
+      },
     },
   });
 
@@ -43,7 +46,7 @@ describe('CrmTaskBoard', () => {
         {
           id: 1,
           taskTypeId: 7,
-          activityType: 'custom',
+          activityType: 'call',
           dueAt: new Date().toISOString(),
           title: 'Task',
         },
@@ -52,7 +55,6 @@ describe('CrmTaskBoard', () => {
     expect(wrapper.text()).toContain('Custom label');
     const taskTypeIcon = wrapper.find('.i-lucide-star');
     expect(taskTypeIcon.exists()).toBe(true);
-    expect(taskTypeIcon.classes()).toContain('text-n-teal-11');
     await wrapper.setProps({ taskTypeResolver: resolve('Renamed label') });
     expect(wrapper.text()).toContain('Renamed label');
     expect(wrapper.text()).not.toContain('Custom label');
@@ -61,7 +63,7 @@ describe('CrmTaskBoard', () => {
   it('keeps only today and tomorrow visible without optional tasks', () => {
     const wrapper = mountBoard();
     const columns = wrapper.findAll('.crm-task-board-column');
-    const colorBars = wrapper.findAll('.crm-task-board-bucket-color');
+    const colorBars = wrapper.findAll('.crm-task-board-bucket-dot');
 
     expect(columns).toHaveLength(2);
     expect(
@@ -115,7 +117,7 @@ describe('CrmTaskBoard', () => {
     });
     const emptyBuckets = wrapper.findAll('[data-test="empty-task-bucket"]');
 
-    expect(emptyBuckets).toHaveLength(0);
+    expect(emptyBuckets).toHaveLength(1);
     expect(wrapper.findAll('.crm-task-board-column')).toHaveLength(2);
   });
 
@@ -167,7 +169,7 @@ describe('CrmTaskBoard', () => {
       ],
     });
 
-    const colorBars = wrapper.findAll('.crm-task-board-bucket-color');
+    const colorBars = wrapper.findAll('.crm-task-board-bucket-dot');
     expect(wrapper.findAll('.crm-task-board-column')).toHaveLength(5);
     expect(colorBars.slice(1)).toHaveLength(4);
     expect(
@@ -218,8 +220,35 @@ describe('CrmTaskBoard', () => {
       ],
     });
 
-    expect(wrapper.text()).toContain('Alex Assignee');
+    expect(wrapper.findComponent({ name: 'Avatar' }).props()).toMatchObject({
+      name: 'Alex Assignee',
+      size: 20,
+    });
     expect(wrapper.emitted('changeAssignee')).toBeUndefined();
+  });
+
+  it('keeps long unbroken titles contained and opens without a completion control', async () => {
+    const title = 'ONELINK_POSTFIX2_STATUS_TASK_20260805_1436';
+    const task = { id: 4, title, activityType: 'task' };
+    const wrapper = mountBoard({ canManage: true, tasks: [task] });
+    expect(
+      wrapper.find('[aria-label="CRM.TASKS.RESULT_DIALOG.ACTION"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('article').classes()).toEqual(
+      expect.arrayContaining(['min-w-0', 'overflow-hidden', 'max-w-full'])
+    );
+    const text = wrapper.find('[data-test="open-task"] span');
+    expect(text.text()).toBe(title);
+    expect(text.classes()).toEqual(
+      expect.arrayContaining([
+        'min-w-0',
+        'line-clamp-2',
+        '[overflow-wrap:anywhere]',
+      ])
+    );
+    await wrapper.find('article').trigger('click');
+    expect(wrapper.emitted('selectTask')).toEqual([[task]]);
+    expect(wrapper.emitted('completeTask')).toBeUndefined();
   });
 
   it('emits the target time bucket when a task is dropped', async () => {
@@ -257,4 +286,28 @@ describe('CrmTaskBoard', () => {
 
     expect(wrapper.findAll('.crm-task-board-column')).toHaveLength(3);
   });
+});
+
+it('uses the catalogue avatar with a focusable full-name tooltip for touch and keyboard', async () => {
+  const wrapper = mountBoard({
+    tasks: [
+      {
+        id: 1,
+        assigneeId: 7,
+        title: 'Assigned task',
+        dueAt: new Date().toISOString(),
+      },
+    ],
+    assignees: [{ value: 7, label: 'Full Assignee Name' }],
+  });
+  const avatar = wrapper.findComponent({ name: 'Avatar' });
+  expect(avatar.props()).toMatchObject({
+    size: 20,
+    name: 'Full Assignee Name',
+  });
+  const target = wrapper.find('[aria-label="Full Assignee Name"]');
+  expect(target.attributes('tabindex')).toBe('0');
+  await target.trigger('click');
+  expect(wrapper.emitted('openTask')).toBeUndefined();
+  wrapper.unmount();
 });

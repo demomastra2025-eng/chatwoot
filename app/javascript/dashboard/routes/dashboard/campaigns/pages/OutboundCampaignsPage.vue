@@ -385,8 +385,11 @@ watch(
 </script>
 
 <template>
-  <OutboundWorkspaceLayout :title="pageTitle" :description="pageDescription">
-    <template #meta>
+  <OutboundWorkspaceLayout
+    :title="pageTitle"
+    :description="isTouchesMode ? pageDescription : ''"
+  >
+    <template v-if="isTouchesMode" #meta>
       <span class="text-sm text-n-slate-11">
         {{ metaCountLabel }}
       </span>

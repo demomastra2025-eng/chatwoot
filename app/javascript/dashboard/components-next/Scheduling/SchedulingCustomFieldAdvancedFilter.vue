@@ -216,7 +216,7 @@ useEventListener(window, 'scroll', updateDropdownPosition, {
       <Teleport :to="teleportTarget">
         <div
           v-if="isOpen"
-          class="scheduling-advanced-filter-dropdown fixed z-50 flex min-w-80 flex-col gap-3 rounded-2xl border border-n-weak bg-n-solid-2/95 p-3 shadow-xl outline outline-1 outline-n-container backdrop-blur-[16px]"
+          class="scheduling-advanced-filter-dropdown fixed z-50 flex min-w-80 flex-col gap-3 rounded-xl border border-n-weak bg-n-solid-2/95 p-3 shadow-lg outline outline-1 outline-n-container backdrop-blur-[16px]"
           :style="dropdownStyle"
         >
           <Select

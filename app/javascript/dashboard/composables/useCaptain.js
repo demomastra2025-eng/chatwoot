@@ -1,9 +1,5 @@
 import { computed } from 'vue';
-import {
-  useFunctionGetter,
-  useMapGetter,
-  useStore,
-} from 'dashboard/composables/store.js';
+import { useMapGetter, useStore } from 'dashboard/composables/store.js';
 import { useAccount } from 'dashboard/composables/useAccount';
 import { useConfig } from 'dashboard/composables/useConfig';
 import { useCamelCase } from 'dashboard/composables/useTransformKeys';
@@ -12,20 +8,46 @@ import { useI18n } from 'vue-i18n';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import TasksAPI from 'dashboard/api/captain/tasks';
 import { CAPTAIN_ERROR_TYPES } from 'dashboard/composables/captain/constants';
+import {
+  readOwnedDraft,
+  resolveMatchingDraftContext,
+} from 'dashboard/helper/draftHelper';
 
 export function useCaptain() {
   const store = useStore();
   const { t } = useI18n();
-  const { isCloudFeatureEnabled, currentAccount, isOnChatwootCloud } =
-    useAccount();
+  const {
+    accountId,
+    isCloudFeatureEnabled,
+    currentAccount,
+    isOnChatwootCloud,
+  } = useAccount();
   const { isEnterprise } = useConfig();
   const uiFlags = useMapGetter('accounts/getUIFlags');
   const currentChat = useMapGetter('getSelectedChat');
   const replyMode = useMapGetter('draftMessages/getReplyEditorMode');
+  const storeAccountId = useMapGetter('getCurrentAccountId');
+  const currentUser = useMapGetter('getCurrentUser');
+  const currentUserId = useMapGetter('getCurrentUserID');
+  const getDraftRecord = useMapGetter('draftMessages/getRecord');
+  const getDraftMessage = useMapGetter('draftMessages/get');
+  const activeDraftContext = useMapGetter(
+    'draftMessages/getActiveDraftContext'
+  );
   const draftConversationId = computed(() => currentChat.value?.id);
+  const matchingDraftContext = computed(() =>
+    resolveMatchingDraftContext(
+      activeDraftContext.value,
+      currentChat.value,
+      replyMode.value
+    )
+  );
   const conversationId = computed(() => {
     // The dialog of a person who has none yet has no conversation.
     if (currentChat.value?.is_draft) return null;
+    if (matchingDraftContext.value?.targetConversationId != null) {
+      return matchingDraftContext.value.targetConversationId;
+    }
     if (currentChat.value?.is_communication_thread) {
       return (
         currentChat.value?.active_reply_channel_conversation_id ||
@@ -36,10 +58,33 @@ export function useCaptain() {
     }
     return currentChat.value?.id;
   });
-  const draftKey = computed(
-    () => `draft-${draftConversationId.value}-${replyMode.value}`
+  const resolvedAccountId = computed(() => {
+    if (storeAccountId.value != null && storeAccountId.value !== '') {
+      return storeAccountId.value;
+    }
+    if (Number.isFinite(accountId?.value)) {
+      return accountId.value;
+    }
+    return currentAccount.value?.id ?? null;
+  });
+  const resolvedUserId = computed(
+    () => currentUser.value?.id ?? currentUserId.value ?? null
   );
-  const draftMessage = useFunctionGetter('draftMessages/get', draftKey);
+  const ownedDraft = computed(() =>
+    readOwnedDraft({
+      getRecord: getDraftRecord.value,
+      getMessage: getDraftMessage.value,
+      chat: currentChat.value,
+      conversationId: draftConversationId.value,
+      replyType: replyMode.value,
+
+      entityKind: matchingDraftContext.value?.entityKind,
+      contactId: matchingDraftContext.value?.contactId,
+      accountId: resolvedAccountId.value,
+      userId: resolvedUserId.value,
+    })
+  );
+  const draftMessage = computed(() => ownedDraft.value.message);
 
   // === Feature Flags ===
   const captainEnabled = computed(() => {
@@ -152,12 +197,16 @@ export function useCaptain() {
    * @returns {Promise<{message: string, followUpContext?: Object}>} The rewritten content and optional follow-up context.
    */
   const rewriteContent = async (content, operation, options = {}) => {
+    const resolvedContent = content || draftMessage.value;
+    if (!resolvedContent) {
+      return { message: '' };
+    }
     try {
       const result = await TasksAPI.rewrite(
         {
-          content: content || draftMessage.value,
+          content: resolvedContent,
           operation,
-          conversationId: conversationId.value,
+          conversationId: options.conversationId ?? conversationId.value,
         },
         options.signal
       );

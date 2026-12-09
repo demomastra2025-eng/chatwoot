@@ -10,6 +10,11 @@ import {
 } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import Button from 'dashboard/components-next/button/Button.vue';
+import {
+  hasOpenNestedOverlay,
+  registerModalDialog,
+  unregisterModalDialog,
+} from 'dashboard/components-next/ds/overlayLayer';
 
 const { modalType, closeOnBackdropClick, onClose } = defineProps({
   closeOnBackdropClick: { type: Boolean, default: true },
@@ -109,9 +114,21 @@ watch(
   { immediate: true }
 );
 
+watch(
+  dialogRef,
+  (nextEl, prevEl) => {
+    if (prevEl) unregisterModalDialog(prevEl);
+    if (nextEl) registerModalDialog(nextEl);
+  },
+  { flush: 'sync' }
+);
+
 // A nested modal's opener may belong to a parent that is also being removed.
 // Restore after removal so that a detached child opener cannot steal focus.
-onUnmounted(restoreFocus);
+onUnmounted(() => {
+  unregisterModalDialog(dialogRef.value);
+  restoreFocus();
+});
 
 const modalClassName = computed(() => {
   const modalClassNameMap = {
@@ -139,6 +156,7 @@ const handleBackdropClick = () => {
 const onKeydown = e => {
   if (!show.value || !isTopmost()) return;
   if (e.key === 'Escape' || e.code === 'Escape') {
+    if (e.defaultPrevented || hasOpenNestedOverlay(dialogRef.value)) return;
     close();
     e.preventDefault();
     e.stopPropagation();

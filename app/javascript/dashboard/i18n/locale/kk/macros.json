@@ -106,6 +106,7 @@
       "MEDIUM": "Medium",
       "HIGH": "High",
       "URGENT": "Urgent"
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу"
   }
 }

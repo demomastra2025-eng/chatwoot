@@ -228,7 +228,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="mt-5 min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+    class="mt-5 min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
     data-testid="daily-response-report"
   >
     <div
@@ -302,50 +302,64 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else class="overflow-x-auto">
-      <table class="w-full min-w-[54rem] text-left text-sm">
-        <thead class="bg-n-surface-2 text-xs text-n-slate-10">
-          <tr>
-            <th class="px-5 py-2.5 font-medium">
+      <table class="w-full min-w-[54rem] border-collapse text-left text-sm">
+        <thead
+          class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+        >
+          <tr class="h-9">
+            <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.DATE') }}
             </th>
-            <th class="px-4 py-2.5 font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.DAY') }}
             </th>
-            <th class="px-4 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.TOTAL') }}
             </th>
-            <th class="px-4 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.ANSWERED') }}
             </th>
-            <th class="px-4 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.UNANSWERED') }}
             </th>
-            <th class="px-4 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.ANSWERED_SHARE') }}
             </th>
-            <th class="px-4 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.AVG_FIRST_RESPONSE') }}
             </th>
-            <th class="px-5 py-2.5 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-5 py-0 text-right font-medium">
               {{ t('REPORT.DAILY_RESPONSE.COLUMNS.AVG_REPLY_WAIT') }}
             </th>
           </tr>
         </thead>
         <tbody class="divide-y divide-n-weak">
-          <tr v-for="row in rows" :key="row.date" class="text-n-slate-11">
-            <td class="whitespace-nowrap px-5 py-2.5 font-medium text-n-slate-12 tabular-nums">
+          <tr
+            v-for="row in rows"
+            :key="row.date"
+            class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
+          >
+            <td
+              class="whitespace-nowrap px-5 py-2.5 font-medium text-n-slate-12 tabular-nums"
+            >
               {{ formatDateLabel(row.date) }}
             </td>
             <td class="whitespace-nowrap px-4 py-2.5">
               {{ weekdayLabel(row.iso_weekday) }}
             </td>
-            <td class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums font-medium text-n-slate-12">
+            <td
+              class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums font-medium text-n-slate-12"
+            >
               {{ formatCount(row.total) }}
             </td>
-            <td class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-teal-11">
+            <td
+              class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-teal-11"
+            >
               {{ formatCount(row.answered) }}
             </td>
-            <td class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-amber-11">
+            <td
+              class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-amber-11"
+            >
               {{ formatCount(row.unanswered) }}
             </td>
             <td class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">

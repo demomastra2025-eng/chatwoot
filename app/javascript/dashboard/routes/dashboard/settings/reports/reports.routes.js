@@ -1,102 +1,27 @@
 import { frontendURL } from '../../../../helper/URLHelper';
-import { FEATURE_FLAGS } from 'dashboard/featureFlags';
+import { FEATURE_FLAGS } from '../../../../featureFlags';
 
 const ReportsWrapper = () => import('./components/ReportsWrapper.vue');
+const LiveReports = () => import('./LiveReports.vue');
+const SalesReports = () => import('./SalesReports.vue');
 const Index = () => import('./Index.vue');
 const AgentReportsIndex = () => import('./AgentReportsIndex.vue');
-const InboxReportsIndex = () => import('./InboxReportsIndex.vue');
-const LabelReportsIndex = () => import('./LabelReportsIndex.vue');
 const AgentReportsShow = () => import('./AgentReportsShow.vue');
-const InboxReportsShow = () => import('./InboxReportsShow.vue');
-const LabelReportsShow = () => import('./LabelReportsShow.vue');
-const AgentReports = () => import('./AgentReports.vue');
-const InboxReports = () => import('./InboxReports.vue');
-const LabelReports = () => import('./LabelReports.vue');
-const CsatResponses = () => import('./CsatResponses.vue');
 const BotReports = () => import('./BotReports.vue');
-const WhatsappReports = () => import('./WhatsappReports.vue');
-const DealReports = () => import('./DealReports.vue');
-const CallReports = () => import('./CallReports.vue');
-const LeadReports = () => import('./LeadReports.vue');
-const LiveReports = () => import('./LiveReports.vue');
-const SLAReports = () => import('./SLAReports.vue');
+
 const meta = {
   featureFlag: FEATURE_FLAGS.REPORTS,
   permissions: ['administrator', 'report_manage'],
 };
 
-const oldReportRoutes = [
-  {
-    path: 'agent',
-    name: 'agent_reports',
-    meta,
-    component: AgentReports,
-  },
-  {
-    path: 'inboxes',
-    name: 'inbox_reports',
-    meta,
-    component: InboxReports,
-  },
-  {
-    path: 'label',
-    name: 'label_reports',
-    meta,
-    component: LabelReports,
-  },
-];
-
-const revisedReportRoutes = [
-  {
-    path: 'agents_overview',
-    name: 'agent_reports_index',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: AgentReportsIndex,
-  },
-  {
-    path: 'agents/:id',
-    name: 'agent_reports_show',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: AgentReportsShow,
-  },
-
-  {
-    path: 'inboxes_overview',
-    name: 'inbox_reports_index',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: InboxReportsIndex,
-  },
-  {
-    path: 'inboxes/:id',
-    name: 'inbox_reports_show',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: InboxReportsShow,
-  },
-  {
-    path: 'labels_overview',
-    name: 'label_reports_index',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: LabelReportsIndex,
-  },
-  {
-    path: 'labels/:id',
-    name: 'label_reports_show',
-    meta: {
-      permissions: ['administrator', 'report_manage'],
-    },
-    component: LabelReportsShow,
-  },
-];
+const redirectToReport =
+  (targetName, extraQuery = {}) =>
+  to => ({
+    name: targetName,
+    params: { accountId: to.params.accountId },
+    query: { ...to.query, ...extraQuery },
+    hash: to.hash,
+  });
 
 export default {
   routes: [
@@ -106,74 +31,224 @@ export default {
       children: [
         {
           path: '',
-          redirect: to => {
-            return { name: 'account_overview_reports', params: to.params };
-          },
+          redirect: redirectToReport('account_overview_reports'),
         },
+        // 1. Сводка
         {
           path: 'overview',
           name: 'account_overview_reports',
           meta,
           component: LiveReports,
         },
+        // 2. Продажи и реклама (единый экран)
         {
-          path: 'conversation',
+          path: 'sales',
+          name: 'sales_reports',
+          meta,
+          component: SalesReports,
+        },
+        // 3. Обращения и звонки
+        {
+          path: 'chats/conversations',
           name: 'conversation_reports',
           meta,
           component: Index,
         },
+        // 4. Команда
         {
-          path: 'funnels',
-          name: 'funnel_reports',
-          redirect: to => ({
-            name: 'deal_reports',
-            params: to.params,
-            query: to.query,
-          }),
-        },
-        {
-          path: 'deals',
-          name: 'deal_reports',
+          path: 'agents_overview',
+          name: 'agent_reports_index',
           meta,
-          component: DealReports,
+          component: AgentReportsIndex,
         },
         {
-          path: 'calls',
-          name: 'call_reports',
+          path: 'agents/:id',
+          name: 'agent_reports_show',
           meta,
-          component: CallReports,
+          component: AgentReportsShow,
         },
-        {
-          path: 'leads',
-          name: 'lead_reports',
-          meta,
-          component: LeadReports,
-        },
-        ...oldReportRoutes,
-        ...revisedReportRoutes,
-        {
-          path: 'sla',
-          name: 'sla_reports',
-          meta,
-          component: SLAReports,
-        },
-        {
-          path: 'csat',
-          name: 'csat_reports',
-          meta,
-          component: CsatResponses,
-        },
+        // 5. Польза ИИ
         {
           path: 'bot',
           name: 'bot_reports',
           meta,
           component: BotReports,
         },
+
+        // Legacy Sales & Leads redirects -> sales_reports
+        {
+          path: 'sales/deals',
+          name: 'deal_reports',
+          meta,
+          redirect: redirectToReport('sales_reports'),
+        },
+        {
+          path: 'sales/leads',
+          name: 'lead_reports',
+          meta,
+          redirect: redirectToReport('sales_reports'),
+        },
+        {
+          path: 'funnels',
+          name: 'funnel_reports',
+          meta,
+          redirect: redirectToReport('sales_reports'),
+        },
+        {
+          path: 'crm-activity',
+          name: 'crm_activity_reports',
+          meta,
+          redirect: redirectToReport('sales_reports'),
+        },
+        {
+          path: 'deals',
+          redirect: redirectToReport('sales_reports'),
+        },
+        {
+          path: 'leads',
+          redirect: redirectToReport('sales_reports'),
+        },
+
+        // Legacy Calls redirects -> conversation_reports?view=calls
+        {
+          path: 'chats/calls',
+          name: 'call_reports',
+          meta,
+          redirect: redirectToReport('conversation_reports', { view: 'calls' }),
+        },
+        {
+          path: 'calls',
+          redirect: redirectToReport('conversation_reports', { view: 'calls' }),
+        },
+
+        // Legacy Chats / Inboxes / Labels / CSAT redirects -> conversation_reports
+        {
+          path: 'conversation',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/inboxes',
+          name: 'inbox_reports',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/inboxes_overview',
+          name: 'inbox_reports_index',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/inboxes/:id',
+          name: 'inbox_reports_show',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'inboxes',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'inboxes_overview',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'inboxes/:id',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/labels',
+          name: 'label_reports',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/labels_overview',
+          name: 'label_reports_index',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'chats/labels/:id',
+          name: 'label_reports_show',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'label',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'labels',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'labels_overview',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'labels/:id',
+          redirect: redirectToReport('conversation_reports'),
+        },
+        {
+          path: 'csat',
+          name: 'csat_reports',
+          meta,
+          redirect: redirectToReport('conversation_reports'),
+        },
+
+        // Legacy Agent / Team redirects -> agent_reports_index
+        {
+          path: 'agent',
+          name: 'agent_reports',
+          meta,
+          redirect: redirectToReport('agent_reports_index'),
+        },
+        {
+          path: 'agents',
+          redirect: redirectToReport('agent_reports_index'),
+        },
+        {
+          path: 'teams',
+          name: 'team_reports',
+          meta,
+          redirect: redirectToReport('agent_reports_index'),
+        },
+        {
+          path: 'teams_overview',
+          name: 'team_reports_index',
+          meta,
+          redirect: redirectToReport('agent_reports_index'),
+        },
+        {
+          path: 'teams/:id',
+          name: 'team_reports_show',
+          meta,
+          redirect: redirectToReport('agent_reports_index'),
+        },
+
+        // Legacy SLA & AI redirects
+        {
+          path: 'sla',
+          name: 'sla_reports',
+          meta,
+          redirect: redirectToReport('account_overview_reports'),
+        },
+        {
+          path: 'ai',
+          redirect: redirectToReport('bot_reports'),
+        },
+        {
+          path: 'ai_agents',
+          redirect: redirectToReport('bot_reports'),
+        },
+
+        // Billing WhatsApp template costs stays in Settings
         {
           path: 'whatsapp',
           name: 'whatsapp_reports',
           meta,
-          component: WhatsappReports,
+          redirect: redirectToReport('billing_whatsapp_reports'),
         },
       ],
     },

@@ -217,18 +217,37 @@ describe('ConversationHeader', () => {
     );
   });
 
-  it.each(['open', 'pending', 'resolved'])(
-    'keeps the actual %s status beside the primary identity on mobile',
+  it.each(['resolved'])(
+    'shows non-open %s status badge in the title row and primary identity on row 2',
     status => {
       storeState.selectedChat = { id: 7, status };
       const wrapper = mountComponent();
-      const context = wrapper.get(
-        '[data-test-id="conversation-header-mobile-context"]'
+      const titleRow = wrapper.get(
+        '[data-test-id="conversation-header-title-row"]'
       );
-      expect(context.text()).toContain('+770****1122');
-      expect(context.text()).toContain(
+      const identityRow = wrapper.get(
+        '[data-test-id="conversation-header-identity-row"]'
+      );
+      expect(identityRow.text()).toContain('+770****1122');
+      expect(titleRow.text()).toContain(
         translate(`CHAT_LIST.CHAT_STATUS_FILTER_ITEMS.${status}.TEXT`)
       );
+    }
+  );
+
+  it.each(['open', 'pending'])(
+    'hides the redundant %s status badge',
+    status => {
+      storeState.selectedChat = { id: 7, status };
+      const wrapper = mountComponent();
+      expect(
+        wrapper
+          .find('[data-test-id="conversation-header-status-badge"]')
+          .exists()
+      ).toBe(false);
+      expect(
+        wrapper.get('[data-test-id="conversation-header-identity-row"]').text()
+      ).toContain('+770****1122');
     }
   );
 
@@ -244,7 +263,7 @@ describe('ConversationHeader', () => {
         .attributes('title')
     ).toBe(name);
     expect(
-      wrapper.get('[data-test-id="conversation-header-mobile-context"]').text()
+      wrapper.get('[data-test-id="conversation-header-identity-row"]').text()
     ).toContain('+770****1122');
     expect(wrapper.find('[data-test-id="more-actions"]').exists()).toBe(true);
   });
@@ -293,12 +312,15 @@ describe('ConversationHeader', () => {
     expect(wrapper.text()).not.toContain('Отложено до');
   });
 
-  it('shows communication thread contact identities instead of target inbox names', () => {
+  it('shows strictly one primary human contact identity instead of target inbox names or double values', () => {
     const wrapper = mountComponent();
+    const identity = wrapper.get(
+      '[data-test-id="conversation-header-primary-identity"]'
+    );
 
     expect(wrapper.text()).toContain('Аружан');
-    expect(wrapper.text()).toContain('+77000001122');
-    expect(wrapper.text()).toContain('client_login');
+    expect(identity.text()).toBe('+770****1122');
+    expect(wrapper.text()).not.toContain('client_login');
     expect(wrapper.text()).not.toContain('Business Telegram');
     expect(wrapper.text()).not.toContain('Business WhatsApp');
     expect(wrapper.text()).not.toContain('Все каналы');
@@ -331,7 +353,8 @@ describe('ConversationHeader', () => {
     expect(wrapper.find('[data-test-id="more-actions"]').exists()).toBe(true);
   });
 
-  it('places the dialog status on the first line after the contact name', () => {
+  it('places resolved dialog status on the first line after the contact name', () => {
+    storeState.selectedChat = { id: 7, status: 'resolved' };
     const wrapper = mountComponent();
 
     const titleRow = wrapper.find(
@@ -342,8 +365,11 @@ describe('ConversationHeader', () => {
     );
 
     expect(titleRow.text()).toContain('Аружан');
-    expect(titleRow.text()).toContain('Открыт');
-    expect(identityRow.text()).not.toContain('Открыт');
+    const resolvedLabel = translate(
+      'CHAT_LIST.CHAT_STATUS_FILTER_ITEMS.resolved.TEXT'
+    );
+    expect(titleRow.text()).toContain(resolvedLabel);
+    expect(identityRow.text()).not.toContain(resolvedLabel);
   });
 
   it('renders compact deal and appointment chips with +N counters when multiple items exist', async () => {
@@ -414,10 +440,10 @@ describe('ConversationHeader', () => {
     expect(stageDot.classes()).not.toContain('w-0.5');
     expect(stages.html()).toContain('background-color: rgb(34, 197, 94)');
     expect(statuses.text()).not.toContain('Запись:');
-    expect(statuses.text()).toContain('Назначен');
-    expect(statuses.text()).toContain('+3');
-    expect(statuses.html()).toContain('i-lucide-clock-3');
-    expect(statuses.html()).toContain('text-n-amber-11');
+    expect(statuses.text()).not.toContain('Назначен');
+    expect(statuses.text().trim()).toBe('4');
+    expect(statuses.html()).toContain('i-lucide-clock');
+    expect(statuses.html()).toContain('text-n-slate-10');
     expect(identityRow.exists()).toBe(true);
     expect(identityRow.text()).toContain('+770****1122');
   });

@@ -590,6 +590,28 @@ describe('composeConversationHelper', () => {
           phone_number: '+919999999999',
         });
       });
+
+      it('normalizes local 8-prefixed KZ/RU phone number to E.164 +7', async () => {
+        const mockContact = {
+          id: 2,
+          name: '77014322114',
+          phone_number: '+77014322114',
+        };
+        ContactAPI.create.mockResolvedValue({
+          data: { payload: { contact: mockContact } },
+        });
+
+        const result = await helpers.createNewContact('87014322114');
+        expect(result).toEqual({
+          id: 2,
+          name: '77014322114',
+          phoneNumber: '+77014322114',
+        });
+        expect(ContactAPI.create).toHaveBeenCalledWith({
+          name: '77014322114',
+          phone_number: '+77014322114',
+        });
+      });
     });
 
     describe('fetchContactableInboxes', () => {

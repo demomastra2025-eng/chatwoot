@@ -76,7 +76,7 @@
         "TITLE": "Select locale",
         "PLACEHOLDER": "Select locale",
         "NO_RESULT": "No locale found",
-        "SEARCH_PLACEHOLDER": "Search locale"
+        "SEARCH_PLACEHOLDER": "Search"
       }
     },
     "EDIT_HEADER": {
@@ -110,14 +110,14 @@
           "TITLE": "Select category",
           "PLACEHOLDER": "Select category",
           "NO_RESULT": "No category found",
-          "SEARCH_PLACEHOLDER": "Search category"
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "AUTHOR": {
           "LABEL": "Author",
           "TITLE": "Select author",
           "PLACEHOLDER": "Select author",
           "NO_RESULT": "No authors found",
-          "SEARCH_PLACEHOLDER": "Search author"
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "META_TITLE": {
           "LABEL": "Meta title",
@@ -451,7 +451,7 @@
     },
     "SIDEBAR": {
       "SEARCH": {
-        "PLACEHOLDER": "Search for articles"
+        "PLACEHOLDER": "Search"
       }
     },
     "CATEGORY": {
@@ -526,7 +526,7 @@
     },
     "ARTICLE_SEARCH": {
       "TITLE": "Search articles",
-      "PLACEHOLDER": "Search articles",
+      "PLACEHOLDER": "Search",
       "NO_RESULT": "No articles found",
       "SEARCHING": "Searching...",
       "SEARCH_BUTTON": "Search",

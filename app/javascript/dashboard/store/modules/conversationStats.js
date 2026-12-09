@@ -16,6 +16,9 @@ const state = {
   unAssignedUnreadCount: 0,
   assignedUnreadCount: 0,
   allUnreadCount: 0,
+  awaitingReplyCount: 0,
+  hasCallsStream: false,
+  missedCallsCount: 0,
 };
 
 // Bumped whenever newer stats are known (a new request starts or `set` is called),
@@ -201,6 +204,9 @@ export const mutations = {
       unassigned_unread_count: unAssignedUnreadCount,
       assigned_unread_count: assignedUnreadCount,
       all_unread_count: allUnreadCount,
+      awaiting_reply_count: awaitingReplyCount,
+      has_calls_stream: hasCallsStream,
+      missed_calls_count: missedCallsCount,
       assignee_counts: assigneeCounts,
     } = {}
   ) {
@@ -217,6 +223,15 @@ export const mutations = {
     $state.unAssignedUnreadCount = toNumber(unAssignedUnreadCount);
     $state.assignedUnreadCount = toNumber(assignedUnreadCount);
     $state.allUnreadCount = toNumber(allUnreadCount);
+    if (awaitingReplyCount !== undefined) {
+      $state.awaitingReplyCount = toNumber(awaitingReplyCount);
+    }
+    if (hasCallsStream !== undefined) {
+      $state.hasCallsStream = Boolean(hasCallsStream);
+    }
+    if (missedCallsCount !== undefined) {
+      $state.missedCallsCount = toNumber(missedCallsCount);
+    }
     $state.updatedOn = new Date();
   },
 };

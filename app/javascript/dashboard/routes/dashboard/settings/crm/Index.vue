@@ -414,7 +414,12 @@ watch(routePipelineId, () => {
 watch(
   () => referencesStore.pipelines,
   () => {
-    if (!settingsSaving.value && !hasUnsavedStageChanges.value) {
+    // A bare URL is still selecting its first pipeline in loadSettings.
+    if (
+      routePipelineId.value &&
+      !settingsSaving.value &&
+      !hasUnsavedStageChanges.value
+    ) {
       syncSelectedPipelineState();
     }
   },
@@ -1083,7 +1088,7 @@ onMounted(async () => {
               class="grid min-h-[34rem] min-w-max grid-cols-[18rem_max-content] gap-5 px-6 pb-8"
             >
               <aside
-                class="h-fit overflow-hidden rounded-2xl border border-n-weak bg-n-solid-2"
+                class="h-fit overflow-hidden rounded-xl border border-n-weak bg-n-solid-2"
               >
                 <div class="border-b border-n-weak px-5 py-4">
                   <div

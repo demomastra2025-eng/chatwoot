@@ -68,6 +68,13 @@ export default {
     onDirectFileUpload(file) {
       if (!file) return;
 
+      if (this.isPrivateNoteUnavailable) {
+        useAlert(
+          this.$t('CONVERSATION.COMPOSER_STATE.PRIVATE_NOTE_UNAVAILABLE')
+        );
+        return;
+      }
+
       if (!this.isUploadFileTypeAllowed(file)) {
         this.alertUnsupportedFileType(file);
         return;
@@ -81,9 +88,23 @@ export default {
         return;
       }
 
+      const uploadContext = this.captureAttachmentUploadContext?.();
+      const uploadConversationId =
+        typeof this.resolveDirectUploadConversationId === 'function'
+          ? this.resolveDirectUploadConversationId(uploadContext)
+          : this.currentChat?.id;
+      if (!uploadConversationId) {
+        if (this.isPrivateNoteUnavailable) {
+          useAlert(
+            this.$t('CONVERSATION.COMPOSER_STATE.PRIVATE_NOTE_UNAVAILABLE')
+          );
+        }
+        return;
+      }
+
       const upload = new DirectUpload(
         file.file,
-        `/api/v1/accounts/${this.accountId}/conversations/${this.currentChat.id}/direct_uploads`,
+        `/api/v1/accounts/${this.accountId}/conversations/${uploadConversationId}/direct_uploads`,
         {
           directUploadWillCreateBlobWithXHR: xhr => {
             xhr.setRequestHeader(
@@ -98,13 +119,20 @@ export default {
         if (error) {
           useAlert(error);
         } else {
-          this.attachFile({ file, blob });
+          this.attachFile({ file, blob, uploadContext });
         }
       });
     },
 
     onIndirectFileUpload(file) {
       if (!file) return;
+
+      if (this.isPrivateNoteUnavailable) {
+        useAlert(
+          this.$t('CONVERSATION.COMPOSER_STATE.PRIVATE_NOTE_UNAVAILABLE')
+        );
+        return;
+      }
 
       if (!this.isUploadFileTypeAllowed(file)) {
         this.alertUnsupportedFileType(file);
@@ -119,7 +147,8 @@ export default {
         return;
       }
 
-      this.attachFile({ file });
+      const uploadContext = this.captureAttachmentUploadContext?.();
+      this.attachFile({ file, uploadContext });
     },
   },
 };

@@ -61,8 +61,8 @@ const emitNewAccount = () => {
         <!-- Collapsed view: Logo trigger -->
         <button
           v-if="isCollapsed"
-          class="grid flex-shrink-0 place-content-center size-9 rounded-xl cursor-pointer hover:bg-n-alpha-1"
-          :class="{ 'bg-n-alpha-1': isOpen }"
+          class="grid flex-shrink-0 place-content-center size-9 rounded-xl cursor-pointer bg-n-rail-surface ring-1 ring-inset ring-n-rail-border/80 transition-colors duration-150 hover:bg-n-rail-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
+          :class="{ 'bg-n-rail-hover': isOpen }"
           :title="currentAccount.name"
           @click="toggle"
         >

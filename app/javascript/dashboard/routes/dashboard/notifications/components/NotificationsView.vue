@@ -1,7 +1,7 @@
 <script>
 import { mapGetters } from 'vuex';
 import { useTrack } from 'dashboard/composables';
-import TableFooter from 'dashboard/components/widgets/TableFooter.vue';
+import PaginationFooter from 'dashboard/components-next/pagination/PaginationFooter.vue';
 
 import NotificationTable from './NotificationTable.vue';
 import { frontendURL, conversationUrl } from 'dashboard/helper/URLHelper.js';
@@ -11,7 +11,7 @@ import { ACCOUNT_EVENTS } from '../../../../helper/AnalyticsHelper/events';
 export default {
   components: {
     NotificationTable,
-    TableFooter,
+    PaginationFooter,
   },
   computed: {
     ...mapGetters({
@@ -73,22 +73,25 @@ export default {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto">
-    <div class="flex flex-col h-full">
-      <NotificationTable
-        :notifications="records"
-        :is-loading="uiFlags.isFetching"
-        :is-updating="uiFlags.isUpdating"
-        :on-click-notification="openConversation"
-        :on-mark-all-done-click="onMarkAllDoneClick"
+  <div
+    class="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-n-surface-1"
+  >
+    <NotificationTable
+      :notifications="records"
+      :is-loading="uiFlags.isFetching"
+      :is-updating="uiFlags.isUpdating"
+      :on-click-notification="openConversation"
+      :on-mark-all-done-click="onMarkAllDoneClick"
+    />
+    <footer v-if="meta.count" class="shrink-0">
+      <PaginationFooter
+        compact
+        class="w-full"
+        :current-page="Number(meta.currentPage) || 1"
+        :total-items="Number(meta.count) || 0"
+        :items-per-page="15"
+        @update:current-page="onPageChange"
       />
-      <TableFooter
-        class="border-t border-n-weak"
-        :current-page="Number(meta.currentPage)"
-        :total-count="meta.count"
-        :page-size="15"
-        @page-change="onPageChange"
-      />
-    </div>
+    </footer>
   </div>
 </template>

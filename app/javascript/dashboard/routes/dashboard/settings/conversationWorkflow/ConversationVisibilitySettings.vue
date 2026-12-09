@@ -53,11 +53,6 @@ const ASSIGNEE_GROUP = Object.freeze({
 
 const PRIMARY_NAVIGATION_ITEMS = Object.freeze([
   {
-    key: 'folders',
-    visibilityKey: 'Conversation:Folders',
-    labelKey: 'SIDEBAR.CUSTOM_VIEWS_FOLDER',
-  },
-  {
     key: 'labels',
     visibilityKey: 'Conversation:Labels',
     labelKey: 'SIDEBAR.LABELS',

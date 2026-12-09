@@ -86,7 +86,7 @@ export default {
 
 <template>
   <div class="w-full max-w-2xl">
-    <div class="rounded-2xl border border-n-weak bg-n-solid-1 p-6 shadow-sm">
+    <div class="rounded-xl border border-n-weak bg-n-solid-1 p-6 shadow-sm">
       <PageHeader
         :header-title="$t('INBOX_MGMT.ADD.TELEGRAM_PERSONAL_CHANNEL.TITLE')"
         :header-content="$t('INBOX_MGMT.ADD.TELEGRAM_PERSONAL_CHANNEL.DESC')"

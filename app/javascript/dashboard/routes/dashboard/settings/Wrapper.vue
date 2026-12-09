@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import SettingsHeader from './SettingsHeader.vue';
+
 const props = defineProps({
   headerTitle: { type: String, default: '' },
   icon: { type: String, default: '' },
@@ -18,17 +19,17 @@ const showSettingsHeader = computed(
 </script>
 
 <template>
-  <div class="flex flex-col h-full m-0 bg-n-surface-1 w-full">
+  <div class="flex flex-col h-full min-w-0 m-0 bg-n-surface-1 w-full">
     <SettingsHeader
       v-if="showSettingsHeader"
       :icon="icon"
       :header-title="t(headerTitle)"
       :show-back-button="showBackButton"
       :back-url="backUrl"
-      class="z-20 max-w-7xl w-full mx-auto"
+      class="z-20 w-full"
     />
 
-    <router-view v-slot="{ Component }" class="px-4 overflow-hidden">
+    <router-view v-slot="{ Component }" class="px-6 overflow-hidden">
       <component :is="Component" v-if="!keepAlive" :key="$route.fullPath" />
       <keep-alive v-else>
         <component :is="Component" :key="$route.fullPath" />

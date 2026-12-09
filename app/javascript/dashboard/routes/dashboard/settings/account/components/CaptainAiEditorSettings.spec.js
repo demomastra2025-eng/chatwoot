@@ -189,4 +189,16 @@ describe('CaptainAiEditorSettings', () => {
       wrapper.findAll('button').map(button => button.attributes('data-on'))
     ).toEqual(['false', 'false']);
   });
+
+  it('hides cleanly without hanging when Captain preferences return 404', async () => {
+    CaptainPreferencesAPI.get.mockRejectedValueOnce({
+      response: { status: 404 },
+    });
+    const wrapper = mountComponent();
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('CAPTAIN_SETTINGS.LOADING');
+    expect(wrapper.html()).toBe('<!--v-if-->');
+  });
 });

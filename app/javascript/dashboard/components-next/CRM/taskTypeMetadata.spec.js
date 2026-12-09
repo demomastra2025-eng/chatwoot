@@ -23,6 +23,7 @@ describe('task type metadata', () => {
       taskType: { id: 7, name: 'Old', icon: 'i-lucide-phone' },
     };
     expect(resolve(task)).toEqual({
+      color: '#D97706',
       colorClass: 'text-n-amber-11',
       label: 'Renamed',
       icon: 'i-lucide-star',
@@ -35,16 +36,19 @@ describe('task type metadata', () => {
     expect(
       resolve({ taskType: { name: 'Historical', icon: 'i-lucide-mail' } })
     ).toEqual({
+      color: '#0D9488',
       colorClass: 'text-n-teal-11',
       label: 'Historical',
       icon: 'i-lucide-mail',
     });
     expect(resolve({ activityType: 'call' })).toEqual({
+      color: '#D97706',
       colorClass: 'text-n-amber-11',
       label: 'CRM.TASKS.ACTIVITY_TYPE.call',
       icon: 'i-lucide-phone',
     });
     expect(resolve({})).toEqual({
+      color: '#0D9488',
       colorClass: 'text-n-teal-11',
       label: 'CRM.TASKS.ACTIVITY_TYPE.task',
       icon: 'i-lucide-list-todo',
@@ -91,5 +95,29 @@ describe('task type metadata', () => {
     const resolve = buildTaskTypeResolver(types, t);
     Array.from({ length: 1000 }, () => resolve({ taskTypeId: 7 }));
     expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses configured hex color and ignores invalid color values', () => {
+    const resolve = buildTaskTypeResolver(
+      [
+        {
+          id: 11,
+          code: 'vip',
+          name: 'VIP',
+          icon: 'i-lucide-star',
+          color: '#7c3aed',
+        },
+        {
+          id: 12,
+          code: 'bad',
+          name: 'Bad',
+          icon: 'i-lucide-flag',
+          color: 'not-a-hex-color',
+        },
+      ],
+      t
+    );
+    expect(resolve({ taskTypeId: 11 }).color).toBe('#7C3AED');
+    expect(resolve({ taskTypeId: 12 }).color).toBe('#0D9488');
   });
 });

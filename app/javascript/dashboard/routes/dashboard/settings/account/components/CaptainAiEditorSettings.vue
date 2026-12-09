@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   TEXT_IMPROVEMENT_SETTING_KEY,
@@ -16,15 +16,19 @@ const props = defineProps({
   },
 });
 
+const CAPTAIN_LOAD_TIMEOUT_MS = 8000;
+
 const { t } = useI18n();
 const captainConfigStore = useCaptainConfigStore();
 const { saveCaptainFeatures } = useCaptainFeatureSettings();
 const isLoading = ref(true);
 const savingKey = ref('');
 const loadFailed = ref(false);
+const isUnavailable = ref(false);
 const saveFailed = ref(false);
 const features = computed(() => captainConfigStore.features);
 const featureValues = ref({ textImprovement: false, labelSuggestion: false });
+let loadTimeoutId = null;
 
 const featureValuesFromStore = () => ({
   // The preferences serializer exposes captain_features.text_improvement as editor.enabled.
@@ -40,6 +44,13 @@ const isLabelSuggestionEnabled = computed(
 
 let saveQueue = Promise.resolve();
 let pendingSaveCount = 0;
+
+const clearLoadTimeout = () => {
+  if (loadTimeoutId !== null) {
+    clearTimeout(loadTimeoutId);
+    loadTimeoutId = null;
+  }
+};
 
 const saveFeature = async (key, enabled) => {
   const requestedValues = { ...featureValues.value, [key]: enabled };
@@ -72,39 +83,79 @@ const saveFeature = async (key, enabled) => {
 };
 
 const loadSettings = async ({ force = false } = {}) => {
+  clearLoadTimeout();
   isLoading.value = true;
   loadFailed.value = false;
+  isUnavailable.value = false;
+  let timedOut = false;
+
+  const timeoutPromise = new Promise(resolve => {
+    loadTimeoutId = setTimeout(() => {
+      timedOut = true;
+      resolve(null);
+    }, CAPTAIN_LOAD_TIMEOUT_MS);
+  });
+
   try {
-    await captainConfigStore.fetch(
-      force
-        ? { clientMetadataOnly: true, force: true }
-        : { clientMetadataOnly: true }
-    );
+    const result = await Promise.race([
+      captainConfigStore.fetch(
+        force
+          ? { clientMetadataOnly: true, force: true }
+          : { clientMetadataOnly: true }
+      ),
+      timeoutPromise,
+    ]);
+    if (timedOut) {
+      loadFailed.value = true;
+      return;
+    }
+    const status =
+      result?.status ?? captainConfigStore.uiFlags.fetchErrorStatus;
+    if (status === 403 || status === 404) {
+      isUnavailable.value = true;
+      return;
+    }
     loadFailed.value = captainConfigStore.uiFlags.fetchError === true;
     if (!loadFailed.value && pendingSaveCount === 0) {
       featureValues.value = featureValuesFromStore();
     }
   } catch (error) {
-    loadFailed.value = true;
+    const status = error?.response?.status;
+    if (status === 403 || status === 404) {
+      isUnavailable.value = true;
+    } else {
+      loadFailed.value = true;
+    }
   } finally {
+    clearLoadTimeout();
     isLoading.value = false;
   }
 };
 
 onMounted(loadSettings);
+onBeforeUnmount(clearLoadTimeout);
 </script>
 
 <template>
   <SectionLayout
+    v-if="!isUnavailable"
     :title="t('CAPTAIN_SETTINGS.FEATURES.TITLE')"
     :description="t('CAPTAIN_SETTINGS.FEATURES.DESCRIPTION')"
     with-border
   >
-    <div v-if="isLoading" class="text-sm text-n-slate-11" role="status">
-      {{ t('CAPTAIN_SETTINGS.LOADING') }}
+    <div
+      v-if="isLoading"
+      class="flex items-center gap-2 py-2 text-sm text-n-slate-11"
+      role="status"
+    >
+      <span
+        class="i-lucide-loader-circle size-4 animate-spin text-n-slate-10"
+        aria-hidden="true"
+      />
+      <span>{{ t('CAPTAIN_SETTINGS.LOADING') }}</span>
     </div>
-    <div v-else-if="loadFailed" class="flex flex-wrap items-center gap-3">
-      <p class="m-0 text-sm text-n-ruby-9" role="alert">
+    <div v-else-if="loadFailed" class="flex flex-wrap items-center gap-3 py-1">
+      <p class="m-0 text-sm text-n-ruby-11" role="alert">
         {{ t('CAPTAIN_SETTINGS.API.ERROR') }}
       </p>
       <button
@@ -115,12 +166,10 @@ onMounted(loadSettings);
         {{ t('DESIGN_SYSTEM.STATE.RETRY') }}
       </button>
     </div>
-    <div v-else class="grid gap-4">
-      <div
-        class="divide-y divide-n-weak rounded-xl outline outline-1 -outline-offset-1 outline-n-weak"
-      >
+    <div v-else class="grid gap-3">
+      <div class="divide-y divide-n-weak border-t border-n-weak">
         <div
-          class="flex flex-col gap-1 px-4 py-3"
+          class="flex flex-col gap-1 py-3"
           data-test="captain-text-improvement"
         >
           <div class="flex items-center justify-between gap-3">
@@ -138,7 +187,7 @@ onMounted(loadSettings);
           </p>
         </div>
         <div
-          class="flex flex-col gap-1 px-4 py-3"
+          class="flex flex-col gap-1 py-3 pb-0"
           data-test="captain-label-suggestion"
         >
           <div class="flex items-center justify-between gap-3">
@@ -156,7 +205,7 @@ onMounted(loadSettings);
           </p>
         </div>
       </div>
-      <p v-if="saveFailed" class="m-0 text-sm text-n-ruby-9" role="alert">
+      <p v-if="saveFailed" class="m-0 text-sm text-n-ruby-11" role="alert">
         {{ t('CAPTAIN_SETTINGS.API.ERROR') }}
       </p>
     </div>

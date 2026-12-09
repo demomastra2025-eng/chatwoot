@@ -14,6 +14,8 @@ import { MESSAGE_VARIANTS, ORIENTATION } from '../constants';
 
 const props = defineProps({
   hideMeta: { type: Boolean, default: false },
+  headerClass: { type: [String, Array, Object], default: '' },
+  footerClass: { type: [String, Array, Object], default: '' },
 });
 
 const {
@@ -132,6 +134,16 @@ const shouldShowReactions = computed(
   () => variant.value !== MESSAGE_VARIANTS.ACTIVITY
 );
 
+const resolvedHeaderClass = computed(() => props.headerClass || 'mb-1');
+
+const resolvedFooterClass = computed(() => {
+  if (props.footerClass) return props.footerClass;
+  if (variant.value === MESSAGE_VARIANTS.EMAIL) {
+    return 'mt-1.5 px-3 pb-3';
+  }
+  return 'mt-1.5';
+});
+
 const replyToPreview = computed(() => {
   if (!inReplyTo) return '';
 
@@ -151,7 +163,7 @@ const replyToPreview = computed(() => {
 
 <template>
   <div
-    class="text-sm min-w-0 max-w-full"
+    class="message-bubble-card text-sm min-w-0 max-w-full"
     :class="[
       messageClass,
       {
@@ -162,7 +174,8 @@ const replyToPreview = computed(() => {
     <div
       v-if="shouldShowGroupSender"
       data-testid="group-sender-header"
-      class="mb-1 flex items-baseline gap-1.5 text-xs leading-4"
+      class="flex items-baseline gap-1.5 text-xs leading-4"
+      :class="resolvedHeaderClass"
     >
       <span class="truncate font-semibold" :class="groupSenderColorClass">
         {{ groupSender.name }}
@@ -187,11 +200,9 @@ const replyToPreview = computed(() => {
     <slot />
     <div
       v-if="shouldShowReactions || shouldShowMeta"
-      class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-1.5 [&:not(:has(*))]:hidden"
-      :class="[
-        flexOrientationClass,
-        variant === MESSAGE_VARIANTS.EMAIL ? 'px-3 pb-3' : '',
-      ]"
+      data-testid="message-bubble-footer"
+      class="message-bubble-footer flex flex-wrap items-center justify-between gap-x-2 gap-y-1 [&:not(:has(*))]:hidden"
+      :class="[flexOrientationClass, resolvedFooterClass]"
     >
       <MessageReactions v-if="shouldShowReactions" />
       <MessageMeta

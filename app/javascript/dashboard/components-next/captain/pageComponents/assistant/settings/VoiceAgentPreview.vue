@@ -123,12 +123,9 @@ const barHeight = index => {
 
 <template>
   <section
-    class="relative overflow-hidden rounded-2xl border border-n-weak bg-n-solid-1"
+    class="relative overflow-hidden rounded-xl border border-n-weak bg-n-solid-1"
     data-test-id="voice-agent-preview"
   >
-    <div
-      class="pointer-events-none absolute inset-0 bg-gradient-to-br from-n-violet-2 via-transparent to-n-blue-2 opacity-70"
-    />
     <div
       class="relative flex flex-col items-center gap-6 p-5 text-center md:p-8"
     >
@@ -177,11 +174,15 @@ const barHeight = index => {
           :class="{ 'animate-ping': status === 'connecting' }"
         />
         <div
-          class="relative flex size-28 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-blue-500 to-cyan-400 shadow-xl shadow-blue-500/25 transition-transform duration-100"
+          class="relative flex size-28 shrink-0 items-center justify-center rounded-full border border-n-brand/30 bg-n-brand-solid shadow-sm transition-transform duration-100"
           :style="{ transform: `scale(${1 + level * 0.08})` }"
         >
-          <div class="size-14 rounded-full bg-white/20 backdrop-blur-md" />
-          <i class="i-lucide-audio-waveform absolute size-7 text-white" />
+          <div
+            class="size-14 rounded-full bg-n-brand-contrast/20 backdrop-blur-md"
+          />
+          <i
+            class="i-lucide-audio-waveform absolute size-7 text-n-brand-contrast"
+          />
         </div>
       </div>
 
@@ -225,7 +226,7 @@ const barHeight = index => {
           :disabled="!isConnected"
           :class="[
             isMuted
-              ? 'border-n-ruby-9 bg-n-ruby-9 text-white hover:bg-n-ruby-10'
+              ? 'border-n-ruby-9 bg-n-ruby-9 text-n-brand-contrast hover:bg-n-ruby-10'
               : 'border-n-weak bg-n-solid-1 text-n-slate-12 hover:bg-n-alpha-2',
             { 'cursor-not-allowed opacity-50': !isConnected },
           ]"

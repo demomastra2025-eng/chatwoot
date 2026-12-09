@@ -13,9 +13,9 @@
     "ACTION_APPOINTMENT": "Жазылу",
     "ACTION_MORE": "Тағы",
     "TASK_ERROR": "Тапсырма жасалмады",
-    "CHANNEL_WEB": "Сайттағы чат",
+    "CHANNEL_WEB": "Веб-сайт",
     "CHANNEL_CALLS": "Қоңыраулар",
-    "CHANNEL_OTHER": "Арна",
+    "CHANNEL_OTHER": "Басқа",
     "PATIENT_HINT": "AI және жазылу таңдалған пациентке арналған",
     "THIS_DIALOG": "Бұл диалог",
     "ASSIGNEE_LABEL": "Жауапты",
@@ -89,7 +89,7 @@
       },
       "LABEL_SELECT": {
         "TITLE": "Add Tags",
-        "PLACEHOLDER": "Search tags",
+        "PLACEHOLDER": "Іздеу",
         "NO_RESULT": "No tags found",
         "CREATE_LABEL": "Create new tag"
       }
@@ -110,9 +110,9 @@
     }
   },
   "EDIT_CONTACT": {
-    "BUTTON_LABEL": "Edit Contact",
-    "TITLE": "Edit contact",
-    "DESC": "Edit contact details"
+    "BUTTON_LABEL": "Контактіні өңдеу",
+    "TITLE": "Контактіні өңдеу",
+    "DESC": "Контакт деректерін өңдеу"
   },
   "DELETE_CONTACT": {
     "BUTTON_LABEL": "Delete Contact",
@@ -291,13 +291,13 @@
       },
       "ATTRIBUTE_SELECT": {
         "TITLE": "Add attributes",
-        "PLACEHOLDER": "Search attributes",
+        "PLACEHOLDER": "Іздеу",
         "NO_RESULT": "No attributes found"
       },
       "ATTRIBUTE_TYPE": {
         "LIST": {
           "PLACEHOLDER": "Select value",
-          "SEARCH_INPUT_PLACEHOLDER": "Search value",
+          "SEARCH_INPUT_PLACEHOLDER": "Іздеу",
           "NO_RESULT": "No result found"
         }
       }
@@ -317,7 +317,7 @@
     },
     "PARENT": {
       "TITLE": "Contact to merge",
-      "PLACEHOLDER": "Search for a contact",
+      "PLACEHOLDER": "Іздеу",
       "HELP_LABEL": "To be kept"
     },
     "SUMMARY": {
@@ -343,127 +343,127 @@
   },
   "CONTACTS_LAYOUT": {
     "HEADER": {
-      "TITLE": "Contacts",
-      "SEARCH_TITLE": "Search contacts",
-      "ACTIVE_TITLE": "Active contacts",
-      "SEARCH_PLACEHOLDER": "Search...",
+      "TITLE": "Контактілер",
+      "SEARCH_TITLE": "Контактілерді іздеу",
+      "ACTIVE_TITLE": "Белсенді контактілер",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "COMPANY_FILTER": {
-        "PLACEHOLDER": "All organizations",
-        "SEARCH_PLACEHOLDER": "Search organizations"
+        "PLACEHOLDER": "Барлық ұйымдар",
+        "SEARCH_PLACEHOLDER": "Іздеу"
       },
-      "MESSAGE_BUTTON": "Message",
+      "MESSAGE_BUTTON": "Хабарлама",
       "SEND_MESSAGE": "Жазу",
-      "BLOCK_CONTACT": "Block contact",
-      "UNBLOCK_CONTACT": "Unblock contact",
+      "BLOCK_CONTACT": "Контактіні бұғаттау",
+      "UNBLOCK_CONTACT": "Контактіні бұғаттан шығару",
       "BREADCRUMB": {
-        "CONTACTS": "Contacts"
+        "CONTACTS": "Контактілер"
       },
       "ACTIONS": {
         "CONTACT_CREATION": {
-          "ADD_CONTACT": "Add contact",
-          "EXPORT_CONTACT": "Export contacts",
-          "IMPORT_CONTACT": "Import contacts",
-          "SAVE_CONTACT": "Save contact",
-          "EMAIL_ADDRESS_DUPLICATE": "This email address is in use for another contact.",
-          "PHONE_NUMBER_DUPLICATE": "This phone number is in use for another contact.",
-          "SUCCESS_MESSAGE": "Contact saved successfully",
-          "ERROR_MESSAGE": "Unable to save contact. Please try again later."
+          "ADD_CONTACT": "Контакт қосу",
+          "EXPORT_CONTACT": "Контактілерді экспорттау",
+          "IMPORT_CONTACT": "Контактілерді импорттау",
+          "SAVE_CONTACT": "Контактіні сақтау",
+          "EMAIL_ADDRESS_DUPLICATE": "Бұл эл. пошта басқа контактіде қолданылады.",
+          "PHONE_NUMBER_DUPLICATE": "Бұл телефон нөмірі басқа контактіде қолданылады.",
+          "SUCCESS_MESSAGE": "Контакт сәтті сақталды",
+          "ERROR_MESSAGE": "Контактіні сақтау мүмкін болмады. Кейінірек қайталап көріңіз."
         },
-        "BLOCK_SUCCESS_MESSAGE": "This contact is blocked successfully",
-        "BLOCK_ERROR_MESSAGE": "Unable to block contact. Please try again later.",
-        "UNBLOCK_SUCCESS_MESSAGE": "This contact is unblocked successfully",
-        "UNBLOCK_ERROR_MESSAGE": "Unable to unblock contact. Please try again later.",
+        "BLOCK_SUCCESS_MESSAGE": "Контакт сәтті бұғатталды",
+        "BLOCK_ERROR_MESSAGE": "Контактіні бұғаттау мүмкін болмады. Кейінірек қайталап көріңіз.",
+        "UNBLOCK_SUCCESS_MESSAGE": "Контакт бұғаттан сәтті шығарылды",
+        "UNBLOCK_ERROR_MESSAGE": "Контактіні бұғаттан шығару мүмкін болмады. Кейінірек қайталап көріңіз.",
         "IMPORT_CONTACT": {
-          "TITLE": "Import contacts",
-          "DESCRIPTION": "Import contacts through a CSV file.",
-          "DOWNLOAD_LABEL": "Download a sample csv.",
-          "LABEL": "CSV File:",
-          "CHOOSE_FILE": "Choose file",
-          "CHANGE": "Change",
-          "CANCEL": "Cancel",
-          "IMPORT": "Import",
-          "SUCCESS_MESSAGE": "You will be notified via email when the import is complete.",
-          "ERROR_MESSAGE": "There was an error, please try again"
+          "TITLE": "Контактілерді импорттау",
+          "DESCRIPTION": "Контактілерді CSV файлы арқылы импорттаңыз.",
+          "DOWNLOAD_LABEL": "Үлгі CSV жүктеп алу.",
+          "LABEL": "CSV файлы:",
+          "CHOOSE_FILE": "Файлды таңдау",
+          "CHANGE": "Өзгерту",
+          "CANCEL": "Бас тарту",
+          "IMPORT": "Импорттау",
+          "SUCCESS_MESSAGE": "Импорт аяқталғанда сізге эл. пошта арқылы хабарланады.",
+          "ERROR_MESSAGE": "Қате орын алды, қайталап көріңіз"
         },
         "EXPORT_CONTACT": {
-          "TITLE": "Export contacts",
-          "DESCRIPTION": "Quickly export a csv file with comprehensive details of your contacts",
-          "CONFIRM": "Export",
-          "SUCCESS_MESSAGE": "Export is in progress. You will be notified on email when the export file is ready to download.",
-          "ERROR_MESSAGE": "There was an error, please try again"
+          "TITLE": "Контактілерді экспорттау",
+          "DESCRIPTION": "Контактілер туралы толық деректермен CSV файлын жылдам экспорттаңыз",
+          "CONFIRM": "Экспорттау",
+          "SUCCESS_MESSAGE": "Экспорт орындалуда. Файл дайын болғанда эл. пошта арқылы хабарланады.",
+          "ERROR_MESSAGE": "Қате орын алды, қайталап көріңіз"
         },
         "SORT_BY": {
-          "LABEL": "Sort by",
+          "LABEL": "Сұрыптау",
           "OPTIONS": {
-            "NAME": "Name",
-            "EMAIL": "Email",
-            "PHONE_NUMBER": "Phone number",
-            "COMPANY": "Organization",
-            "COUNTRY": "Country",
-            "CITY": "City",
-            "LAST_ACTIVITY": "Last activity",
-            "CREATED_AT": "Created at"
+            "NAME": "Аты",
+            "EMAIL": "Эл. пошта",
+            "PHONE_NUMBER": "Телефон нөмірі",
+            "COMPANY": "Ұйым",
+            "COUNTRY": "Ел",
+            "CITY": "Қала",
+            "LAST_ACTIVITY": "Соңғы белсенділік",
+            "CREATED_AT": "Құрылған күні"
           }
         },
         "ORDER": {
-          "LABEL": "Ordering",
+          "LABEL": "Реті",
           "OPTIONS": {
-            "ASCENDING": "Ascending",
-            "DESCENDING": "Descending"
+            "ASCENDING": "Өсу ретімен",
+            "DESCENDING": "Кему ретімен"
           }
         },
         "FILTERS": {
           "CREATE_SEGMENT": {
-            "TITLE": "Do you want to save this filter?",
-            "CONFIRM": "Save filter",
-            "LABEL": "Name",
-            "PLACEHOLDER": "Enter the name of the filter",
-            "ERROR": "Enter a valid name",
-            "SUCCESS_MESSAGE": "Filter saved successfully",
-            "ERROR_MESSAGE": "Unable to save filter. Please try again later."
+            "TITLE": "Бұл сүзгіні сақтағыңыз келе ме?",
+            "CONFIRM": "Сүзгіні сақтау",
+            "LABEL": "Атауы",
+            "PLACEHOLDER": "Сүзгі атауын енгізіңіз",
+            "ERROR": "Дұрыс атау енгізіңіз",
+            "SUCCESS_MESSAGE": "Сүзгі сәтті сақталды",
+            "ERROR_MESSAGE": "Сүзгіні сақтау мүмкін болмады. Кейінірек қайталап көріңіз."
           },
           "DELETE_SEGMENT": {
-            "TITLE": "Confirm Deletion",
-            "DESCRIPTION": "Are you sure you want to delete this filter?",
-            "CONFIRM": "Yes, Delete",
-            "CANCEL": "No, Cancel",
-            "SUCCESS_MESSAGE": "Filter deleted successfully",
-            "ERROR_MESSAGE": "Unable to delete filter. Please try again later."
+            "TITLE": "Жоюды растау",
+            "DESCRIPTION": "Бұл сүзгіні жойғыңыз келетініне сенімдісіз бе?",
+            "CONFIRM": "Иә, жою",
+            "CANCEL": "Жоқ, бас тарту",
+            "SUCCESS_MESSAGE": "Сүзгі сәтті жойылды",
+            "ERROR_MESSAGE": "Сүзгіні жою мүмкін болмады. Кейінірек қайталап көріңіз."
           }
         }
       }
     },
     "PAGINATION_FOOTER": {
-      "SHOWING": "Showing {startItem} - {endItem} of {totalItems} contact | Showing {startItem} - {endItem} of {totalItems} contacts"
+      "SHOWING": "{totalItems} контактінің {startItem}–{endItem} көрсетілді | {totalItems} контактінің {startItem}–{endItem} көрсетілді"
     },
     "FILTER": {
-      "NAME": "Name",
-      "EMAIL": "Email",
-      "PHONE_NUMBER": "Phone number",
-      "IDENTIFIER": "Identifier",
-      "COUNTRY": "Country",
-      "CITY": "City",
-      "CREATED_AT": "Created at",
-      "LAST_ACTIVITY": "Last activity",
-      "REFERER_LINK": "Referer link",
-      "BLOCKED": "Blocked",
-      "BLOCKED_TRUE": "True",
-      "BLOCKED_FALSE": "False",
+      "NAME": "Аты",
+      "EMAIL": "Эл. пошта",
+      "PHONE_NUMBER": "Телефон нөмірі",
+      "IDENTIFIER": "Идентификатор",
+      "COUNTRY": "Ел",
+      "CITY": "Қала",
+      "CREATED_AT": "Құрылған күні",
+      "LAST_ACTIVITY": "Соңғы белсенділік",
+      "REFERER_LINK": "Сілтеме көзі",
+      "BLOCKED": "Бұғатталған",
+      "BLOCKED_TRUE": "Иә",
+      "BLOCKED_FALSE": "Жоқ",
       "BUTTONS": {
-        "CLEAR_FILTERS": "Clear filters",
-        "UPDATE_SEGMENT": "Update segment",
-        "APPLY_FILTERS": "Apply filters",
-        "ADD_FILTER": "Add filter"
+        "CLEAR_FILTERS": "Сүзгілерді тазарту",
+        "UPDATE_SEGMENT": "Сегментті жаңарту",
+        "APPLY_FILTERS": "Сүзгілерді қолдану",
+        "ADD_FILTER": "Сүзгі қосу"
       },
-      "TITLE": "Filter contacts",
-      "EDIT_SEGMENT": "Edit segment",
+      "TITLE": "Контактілерді сүзу",
+      "EDIT_SEGMENT": "Сегментті өңдеу",
       "SEGMENT": {
-        "LABEL": "Segment name",
-        "INPUT_PLACEHOLDER": "Enter the name of the segment"
+        "LABEL": "Сегмент атауы",
+        "INPUT_PLACEHOLDER": "Сегмент атауын енгізіңіз"
       },
       "ACTIVE_FILTERS": {
-        "MORE_FILTERS": "+ {count} more filters",
-        "CLEAR_FILTERS": "Clear filters"
+        "MORE_FILTERS": "+ тағы {count} сүзгі",
+        "CLEAR_FILTERS": "Сүзгілерді тазарту"
       },
       "META_AD_REFERRAL": "Жарнама бойынша өтініш (Meta Ads)",
       "META_AD_REFERRAL_TRUE": "Иә",
@@ -471,68 +471,71 @@
       "META_AD_SOURCE_ID": "Жарнамалық хабарландыру (ID / тақырып)"
     },
     "CARD": {
-      "OF": "of",
-      "VIEW_DETAILS": "View details",
+      "OF": "ішінен",
+      "VIEW_DETAILS": "Толығырақ",
       "EDIT_DETAILS_FORM": {
-        "TITLE": "Edit contact details",
+        "TITLE": "Контакт деректерін өңдеу",
         "FORM": {
           "FIRST_NAME": {
-            "PLACEHOLDER": "Enter the first name"
+            "PLACEHOLDER": "Атын енгізіңіз"
           },
           "LAST_NAME": {
-            "PLACEHOLDER": "Enter the last name"
+            "PLACEHOLDER": "Тегін енгізіңіз"
           },
           "EMAIL_ADDRESS": {
-            "PLACEHOLDER": "Enter the email address",
-            "DUPLICATE": "This email address is in use for another contact."
+            "PLACEHOLDER": "Эл. поштаны енгізіңіз",
+            "DUPLICATE": "Бұл эл. пошта басқа контактіде қолданылады."
           },
           "PHONE_NUMBER": {
-            "PLACEHOLDER": "Enter the phone number",
-            "DUPLICATE": "This phone number is in use for another contact."
+            "PLACEHOLDER": "Телефон нөмірін енгізіңіз",
+            "DUPLICATE": "Бұл телефон нөмірі басқа контактіде қолданылады."
           },
           "CITY": {
-            "PLACEHOLDER": "Enter the city name"
+            "PLACEHOLDER": "Қала атауын енгізіңіз"
           },
           "COUNTRY": {
-            "PLACEHOLDER": "Select country"
+            "PLACEHOLDER": "Елді таңдаңыз"
           },
           "BIO": {
-            "PLACEHOLDER": "Enter the bio"
+            "PLACEHOLDER": "Сипаттаманы енгізіңіз"
           },
           "COMPANY_NAME": {
-            "PLACEHOLDER": "Enter the organization name"
+            "PLACEHOLDER": "Ұйым атауын енгізіңіз"
           }
         },
-        "UPDATE_BUTTON": "Update contact",
-        "SUCCESS_MESSAGE": "Contact updated successfully",
-        "ERROR_MESSAGE": "Unable to update contact. Please try again later."
+        "UPDATE_BUTTON": "Контактіні жаңарту",
+        "SUCCESS_MESSAGE": "Контакт сәтті жаңартылды",
+        "ERROR_MESSAGE": "Контактіні жаңарту мүмкін болмады. Кейінірек қайталап көріңіз."
       },
       "SOCIAL_MEDIA": {
-        "TITLE": "Edit social links",
+        "TITLE": "Әлеуметтік желі сілтемелерін өңдеу",
         "FORM": {
           "FACEBOOK": {
-            "PLACEHOLDER": "Add Facebook"
+            "PLACEHOLDER": "Facebook қосу"
           },
           "GITHUB": {
-            "PLACEHOLDER": "Add Github"
+            "PLACEHOLDER": "Github қосу"
           },
           "INSTAGRAM": {
-            "PLACEHOLDER": "Add Instagram"
+            "PLACEHOLDER": "Instagram қосу"
           },
           "TIKTOK": {
-            "PLACEHOLDER": "Add TikTok"
+            "PLACEHOLDER": "TikTok қосу"
           },
           "LINKEDIN": {
-            "PLACEHOLDER": "Add LinkedIn"
+            "PLACEHOLDER": "LinkedIn қосу"
           },
           "TWITTER": {
-            "PLACEHOLDER": "Add Twitter"
+            "PLACEHOLDER": "Twitter қосу"
+          },
+          "TELEGRAM": {
+            "PLACEHOLDER": "Telegram қосу"
           }
         }
       },
       "DELETE_CONTACT": {
-        "MESSAGE": "This action is permanent and irreversible.",
-        "BUTTON": "Delete now"
+        "MESSAGE": "Бұл әрекет біржола орындалады және қайтарылмайды.",
+        "BUTTON": "Жою"
       }
     },
     "DETAILS": {
@@ -565,7 +568,8 @@
         "ATTRIBUTES": "Қосымша өрістер",
         "HISTORY": "History",
         "NOTES": "Notes",
-        "MERGE": "Merge"
+        "MERGE": "Merge",
+        "TASKS": "Міндеттер"
       },
       "HISTORY": {
         "EMPTY_STATE": "There are no previous conversations associated to this contact"
@@ -600,7 +604,7 @@
         "PROMOTION_DISABLED": "Нөмірді әзірге негізгі ету мүмкін емес: бұл функцияны әкімші өшірген."
       },
       "ATTRIBUTES": {
-        "SEARCH_PLACEHOLDER": "Өрістерді іздеу",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "UNUSED_ATTRIBUTES": "{count} қолданылған өріс | {count} қолданылмаған өріс",
         "EMPTY_STATE": "Контактілер үшін қосымша өрістер жоқ. Оларды контакт баптауларында жасаңыз.",
         "YES": "Yes",
@@ -633,8 +637,8 @@
         "PARENT": "To be merged",
         "PARENT_HELP_LABEL": "To be deleted",
         "EMPTY_STATE": "No contacts found",
-        "PLACEHOLDER": "Search for primary contact",
-        "SEARCH_PLACEHOLDER": "Search for a contact",
+        "PLACEHOLDER": "Іздеу",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "SEARCH_ERROR_MESSAGE": "Could not search for contacts. Please try again later.",
         "SUCCESS_MESSAGE": "Contact merged successfully",
         "ERROR_MESSAGE": "Could not merge contacts, try again!",
@@ -659,34 +663,87 @@
       }
     },
     "EMPTY_STATE": {
-      "TITLE": "No contacts found in this account",
-      "SUBTITLE": "Start adding new contacts by clicking on the button below",
-      "BUTTON_LABEL": "Add contact",
-      "SEARCH_EMPTY_STATE_TITLE": "No contacts matches your search 🔍",
-      "LIST_EMPTY_STATE_TITLE": "No contacts available in this view 📋",
-      "ACTIVE_EMPTY_STATE_TITLE": "No contacts are active at the moment 🌙"
+      "TITLE": "Бұл аккаунтта контактілер табылмады",
+      "SUBTITLE": "Төмендегі батырма арқылы жаңа контактілер қосуды бастаңыз",
+      "BUTTON_LABEL": "Контакт қосу",
+      "SEARCH_EMPTY_STATE_TITLE": "Сұранысыңыз бойынша контактілер табылмады 🔍",
+      "LIST_EMPTY_STATE_TITLE": "Бұл бөлімде контактілер жоқ 📋",
+      "ACTIVE_EMPTY_STATE_TITLE": "Қазіргі уақытта белсенді контактілер жоқ 🌙"
     },
-    "LOAD_MORE": "Load more"
+    "LOAD_MORE": "Тағы жүктеу",
+    "TABLE": {
+      "COLUMNS": {
+        "CONTACT": "Байланыс",
+        "PHONE": "Телефон",
+        "EMAIL": "Email",
+        "COMPANY": "Компания",
+        "CHANNELS": "Арналар",
+        "OWNER": "Жауапты",
+        "ACTIVITY": "Белсенділік"
+      },
+      "COPY_PHONE": "Телефонды көшіру",
+      "PHONE_COPIED": "Телефон көшірілді",
+      "EMAIL_COPIED": "Email көшірілді",
+      "UNNAMED": "Аты жоқ байланыс"
+    },
+    "DRAWER": {
+      "TABS": {
+        "OVERVIEW": "Қасиеттер",
+        "CONVERSATIONS": "Диалогтар",
+        "NOTES": "Жазбалар"
+      },
+      "FIELDS": {
+        "PHONE": "Телефон",
+        "EMAIL": "Эл. пошта",
+        "COMPANY": "Компания",
+        "LOCATION": "Орналасқан жері",
+        "CHANNELS": "Арналар",
+        "OWNER": "Жауапты",
+        "LAST_ACTIVITY": "Белсенділік",
+        "CREATED_AT": "Құрылған",
+        "DESCRIPTION": "Сипаттама"
+      },
+      "OPEN_FULL_PROFILE": "Карточканы ашу",
+      "OPEN_CONVERSATION": "Диалогты ашу",
+      "EMPTY_CONVERSATIONS": "Әзірге диалогтар жоқ",
+      "EMPTY_NOTES": "Әзірге жазбалар жоқ",
+      "CUSTOM_ATTRIBUTES": "Қосымша өрістер",
+      "SOCIAL_PROFILES": "Әлеуметтік желілер",
+      "OPEN_CHAT": "Чатқа өту"
+    },
+    "DETAIL": {
+      "PROFILE_TAB": "Профиль",
+      "CHAT_TAB": "Чат",
+      "EDIT_BUTTON": "Өзгерту",
+      "MERGE_DUPLICATES": "Қайталанатындарды біріктіру",
+      "EMPTY_CHAT_TITLE": "Әзірге хат алмасу жоқ",
+      "EMPTY_CHAT_DESC": "Байланыспен диалогты осы карточкадан бастаңыз",
+      "START_DIALOG": "Диалог бастау",
+      "SHOW_MORE_FIELDS": "Тағы {count} көрсету",
+      "SHOW_LESS_FIELDS": "Жасыру",
+      "LOAD_CHAT_ERROR": "Хат алмасуды жүктеу мүмкін болмады",
+      "RETRY": "Қайталау"
+    }
   },
   "CONTACTS_BULK_ACTIONS": {
-    "ASSIGN_LABELS": "Assign Tags",
-    "ASSIGN_LABELS_SUCCESS": "Tags assigned successfully.",
-    "ASSIGN_LABELS_FAILED": "Failed to assign tags",
-    "DESCRIPTION": "Select the tags you want to add to the selected contacts.",
-    "NO_LABELS_FOUND": "No tags available yet.",
-    "SELECTED_COUNT": "{count} selected",
-    "CLEAR_SELECTION": "Clear selection",
-    "SELECT_ALL": "Select all ({count})",
-    "DELETE_CONTACTS": "Delete",
-    "DELETE_SUCCESS": "Contacts deleted successfully.",
-    "DELETE_FAILED": "Failed to delete contacts.",
+    "ASSIGN_LABELS": "Тегтерді тағайындау",
+    "ASSIGN_LABELS_SUCCESS": "Тегтер сәтті тағайындалды.",
+    "ASSIGN_LABELS_FAILED": "Тегтерді тағайындау мүмкін болмады",
+    "DESCRIPTION": "Таңдалған контактілерге қосылатын тегтерді таңдаңыз.",
+    "NO_LABELS_FOUND": "Қолжетімді тегтер әлі жоқ.",
+    "SELECTED_COUNT": "Таңдалды: {count}",
+    "CLEAR_SELECTION": "Таңдауды тазарту",
+    "SELECT_ALL": "Барлығын таңдау ({count})",
+    "DELETE_CONTACTS": "Жою",
+    "DELETE_SUCCESS": "Контактілер сәтті жойылды.",
+    "DELETE_FAILED": "Контактілерді жою мүмкін болмады.",
     "DELETE_DIALOG": {
-      "TITLE": "Delete selected contacts",
-      "SINGULAR_TITLE": "Delete selected contact",
-      "DESCRIPTION": "This will permanently delete {count} selected contacts. This action cannot be undone.",
-      "SINGULAR_DESCRIPTION": "This will permanently delete the selected contact. This action cannot be undone.",
-      "CONFIRM_MULTIPLE": "Delete contacts",
-      "CONFIRM_SINGLE": "Delete contact"
+      "TITLE": "Таңдалған контактілерді жою",
+      "SINGULAR_TITLE": "Таңдалған контактіні жою",
+      "DESCRIPTION": "Бұл {count} таңдалған контактіні біржола жояды. Бұл әрекетті қайтару мүмкін емес.",
+      "SINGULAR_DESCRIPTION": "Бұл таңдалған контактіні біржола жояды. Бұл әрекетті қайтару мүмкін емес.",
+      "CONFIRM_MULTIPLE": "Контактілерді жою",
+      "CONFIRM_SINGLE": "Контактіні жою"
     }
   },
   "COMPOSE_NEW_CONVERSATION": {
@@ -696,7 +753,7 @@
     "FORM": {
       "CONTACT_SELECTOR": {
         "LABEL": "To:",
-        "TAG_INPUT_PLACEHOLDER": "Search for a contact with name, email or phone number",
+        "TAG_INPUT_PLACEHOLDER": "Іздеу",
         "CONTACT_CREATING": "Creating contact..."
       },
       "INBOX_SELECTOR": {
@@ -708,7 +765,7 @@
   "CONTACTS_DUPLICATES": {
     "TITLE": "Қайталанатын контактілер",
     "DESCRIPTION": "Бір адамға тиесілі контакт жұптары. Дубликаттарды біріктіріңіз немесе бөлек адамдар ретінде белгілеңіз.",
-    "SEARCH_PLACEHOLDER": "Аты, телефоны, ЖСН немесе карта коды бойынша іздеу...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "REFRESH": "Жаңарту",
     "EMPTY_TITLE": "Қайталанатын контактілер табылмады",
     "EMPTY_DESCRIPTION": "Барлық контакт карточкалары реттелген — біріктіруді қажет ететін сәйкестіктер жоқ.",
@@ -721,7 +778,12 @@
       "same_iin": "ЖСН сәйкес",
       "shared_phone": "Ортақ телефон",
       "same_full_name": "Аты-жөні сәйкес",
-      "same_birth_date": "Туған күні сәйкес"
+      "same_birth_date": "Туған күні сәйкес",
+      "same_email": "Email",
+      "name_birth_date": "Аты-жөні + туған күні",
+      "name_patient_code": "Аты-жөні + пациент коды",
+      "name_company": "Аты-жөні + компания",
+      "short_name": "Аты"
     },
     "FIELDS": {
       "PHONE": "Телефон",
@@ -746,7 +808,12 @@
       "MERGE_ERROR": "Контактілерді біріктіру мүмкін болмады",
       "DISMISS_SUCCESS": "Жұп бөлек контактілер ретінде белгіленді",
       "DISMISS_ERROR": "Контакт жұбын жасыру мүмкін болмады"
-    }
+    },
+    "FILTER_ALL": "Барлығы",
+    "FILTER_EXACT": "Дәл (95%+)",
+    "FILTER_REVIEW": "Тексеру",
+    "BULK_MERGE": "Барлық дәл көшірмені біріктіру ({count})",
+    "BULK_CONFIRM": "Таңдалған жұптарды тексеріңіз. Біріктіруді қайтару мүмкін емес."
   },
   "CONTACT_PHONES": {
     "TITLE": "Телефондар",
@@ -782,6 +849,10 @@
     "MODAL_TITLE": "Жаңа отбасылық карточка",
     "MODAL_DESCRIPTION": "Карточка бос қосарланған диалог құрмай-ақ осы чаттың үстінде қойынды ретінде қолжетімді болады.",
     "OWN_PHONE_OPTIONAL": "Жеке телефон (міндетті емес, өз нөмірі болса)",
-    "CREATE_SUCCESS": "Отбасылық карточка құрылды"
+    "CREATE_SUCCESS": "Отбасылық карточка құрылды",
+    "LINKED_CONTACTS_ONE": "{count} контакт",
+    "LINKED_CONTACTS_FEW": "{count} контакт",
+    "LINKED_CONTACTS_MANY": "{count} контакт",
+    "LINK_CONTACT": "Контактіні байланыстыру"
   }
 }

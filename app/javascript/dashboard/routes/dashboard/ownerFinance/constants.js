@@ -63,7 +63,7 @@ export const UI = Object.freeze({
   },
 
   DEADLINES: {
-    SEARCH_PLACEHOLDER: 'Поиск по названию, домену, клиенту или провайдеру...',
+    SEARCH_PLACEHOLDER: 'Поиск',
     ONLY_REBILL: 'Только перевыставить клиенту',
     SHOW_COMPLETED: 'Показать закрытые',
     RUN_REMINDERS_BTN: 'Проверить и создать задачи (7/3/2/1/0 дн.)',
@@ -96,7 +96,7 @@ export const UI = Object.freeze({
     FILTER_INCOME: 'Доходы',
     FILTER_EXPENSE: 'Расходы',
     FILTER_TRANSFER: 'Подотчёт',
-    SEARCH_PLACEHOLDER: 'Поиск по контрагенту или назначению...',
+    SEARCH_PLACEHOLDER: 'Поиск',
     COL_DATE: 'Дата',
     COL_MERCHANT: 'Контрагент / Назначение',
     COL_CATEGORY: 'Статья P&L',

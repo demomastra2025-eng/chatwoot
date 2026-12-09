@@ -1,4 +1,5 @@
 <script setup>
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 import Input from 'dashboard/components-next/input/Input.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -18,23 +19,37 @@ const emit = defineEmits(['search', 'update:sort', 'create']);
 </script>
 
 <template>
-  <header class="sticky top-0 z-10 px-6">
-    <div
-      class="flex min-w-0 flex-col justify-between w-full py-6 gap-4 mx-auto max-w-5xl lg:flex-row lg:items-center"
-    >
-      <div class="flex min-w-0 items-center gap-0.5">
-        <span class="text-heading-1 truncate text-n-slate-12">
-          {{ headerTitle }}
-        </span>
+  <DsPageHeader :title="headerTitle">
+    <template #actions>
+      <div v-if="showSearch" class="flex min-w-0 items-center">
+        <Input
+          :model-value="searchValue"
+          type="search"
+          size="sm"
+          :aria-label="$t('COMPANIES.SEARCH_PLACEHOLDER')"
+          :placeholder="$t('COMPANIES.SEARCH_PLACEHOLDER')"
+          :custom-input-class="[
+            '!h-8 bg-n-solid-1 ltr:!pl-3 ltr:!pr-8 !py-1 rtl:!pr-3 rtl:!pl-8',
+          ]"
+          class="w-56 min-w-0"
+          @input="emit('search', $event.target.value)"
+        >
+          <template #suffix>
+            <Icon
+              icon="i-lucide-search"
+              class="pointer-events-none absolute top-1/2 size-4 -translate-y-1/2 text-n-slate-10 dark:text-n-slate-11 ltr:right-2 rtl:left-2"
+            />
+          </template>
+        </Input>
       </div>
-      <div class="flex min-w-0 w-full flex-wrap items-center gap-2 lg:w-auto">
-        <div class="flex items-center">
-          <CompanySortMenu
-            :active-sort="activeSort"
-            :active-ordering="activeOrdering"
-            @update:sort="emit('update:sort', $event)"
-          />
-        </div>
+
+      <div class="flex shrink-0 items-center gap-2">
+        <CompanySortMenu
+          :active-sort="activeSort"
+          :active-ordering="activeOrdering"
+          @update:sort="emit('update:sort', $event)"
+        />
+        <div v-if="showCreateButton" class="h-4 w-px bg-n-weak" />
         <Button
           v-if="showCreateButton"
           size="sm"
@@ -42,27 +57,7 @@ const emit = defineEmits(['search', 'update:sort', 'create']);
           :label="createButtonLabel || $t('COMPANIES.ACTIONS.ADD')"
           @click="emit('create')"
         />
-        <div
-          v-if="showSearch"
-          class="flex min-w-0 w-full items-center gap-2 sm:flex-1 lg:w-64"
-        >
-          <Input
-            :model-value="searchValue"
-            type="search"
-            :aria-label="$t('COMPANIES.SEARCH_PLACEHOLDER')"
-            :placeholder="$t('COMPANIES.SEARCH_PLACEHOLDER')"
-            class="w-full"
-            @input="emit('search', $event.target.value)"
-          >
-            <template #suffix>
-              <Icon
-                icon="i-lucide-search"
-                class="absolute -translate-y-1/2 text-n-slate-11 size-4 top-1/2 ltr:right-2 rtl:left-2"
-              />
-            </template>
-          </Input>
-        </div>
       </div>
-    </div>
-  </header>
+    </template>
+  </DsPageHeader>
 </template>

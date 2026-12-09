@@ -1,10 +1,16 @@
 <script setup>
-import { ref, computed, useId } from 'vue';
+import { ref, computed, nextTick, onBeforeUnmount, useId } from 'vue';
 import { OnClickOutside } from '@vueuse/components';
 import { useI18n } from 'vue-i18n';
 
 import Button from 'dashboard/components-next/button/Button.vue';
 import TeleportWithDirection from 'dashboard/components-next/TeleportWithDirection.vue';
+import {
+  getTopmostModalDialog,
+  isFocusLost,
+  registerModalDialog,
+  unregisterModalDialog,
+} from 'dashboard/components-next/ds/overlayLayer';
 
 const props = defineProps({
   type: {
@@ -84,6 +90,7 @@ const dialogRef = ref(null);
 const dialogContentRef = ref(null);
 const isOpen = ref(false);
 const clickOutsideIgnore = ['[data-modal-safe-interaction]'];
+let previouslyFocusedElement = null;
 
 const maxWidthClass = computed(() => {
   const classesMap = {
@@ -110,7 +117,16 @@ const open = () => {
     return;
   }
 
+  const activeElement = document.activeElement;
+  previouslyFocusedElement =
+    activeElement instanceof HTMLElement &&
+    !isFocusLost(activeElement) &&
+    !dialogRef.value?.contains(activeElement)
+      ? activeElement
+      : null;
+
   isOpen.value = true;
+  registerModalDialog(dialogRef.value);
   dialogRef.value?.showModal();
 };
 
@@ -119,13 +135,43 @@ const close = () => {
     return;
   }
 
+  const activeElement = document.activeElement;
+  const shouldRestoreFocus = Boolean(
+    isFocusLost(activeElement) || dialogRef.value?.contains(activeElement)
+  );
+  const returnTarget = previouslyFocusedElement;
+  previouslyFocusedElement = null;
+
   isOpen.value = false;
+  unregisterModalDialog(dialogRef.value);
   emit('close');
 
   if (dialogRef.value?.open) {
     dialogRef.value.close();
   }
+
+  if (
+    shouldRestoreFocus &&
+    returnTarget instanceof HTMLElement &&
+    returnTarget.isConnected
+  ) {
+    nextTick(() => {
+      const currentActive = document.activeElement;
+      if (
+        (isFocusLost(currentActive) ||
+          dialogRef.value?.contains(currentActive)) &&
+        returnTarget.isConnected
+      ) {
+        returnTarget.focus?.();
+      }
+    });
+  }
 };
+
+onBeforeUnmount(() => {
+  unregisterModalDialog(dialogRef.value);
+  previouslyFocusedElement = null;
+});
 
 // Only close if the close event originated from this dialog,
 // not from a child dialog (e.g. ProseMirror prompt) bubbling up.
@@ -134,8 +180,7 @@ const handleDialogClose = e => e.target === dialogRef.value && close();
 // Only close on click-outside if this dialog is the topmost one.
 // If another dialog (e.g. ProseMirror prompt) is open on top, ignore.
 const handleClickOutside = () => {
-  const dialogs = document.querySelectorAll('dialog[open]');
-  if (dialogs[dialogs.length - 1] === dialogRef.value) close();
+  if (getTopmostModalDialog() === dialogRef.value) close();
 };
 
 const confirm = () => {

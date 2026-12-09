@@ -96,6 +96,7 @@ export default {
     return {
       showSearchModal: false,
       isLeavingConversationRoute: false,
+      lastHandledJumpKey: null,
     };
   },
   computed: {
@@ -355,24 +356,38 @@ export default {
         if (!selectedConversation) {
           return;
         }
+        const { messageId } = this.$route.query;
+        const selectedKey = `${isCommunicationThread(selectedConversation) ? 'thread' : 'conv'}:${selectedConversation.id}:${messageId || ''}`;
         const isSameActiveChat =
           String(selectedConversation.id) === String(this.currentChat.id) &&
           isCommunicationThread(selectedConversation) ===
             isCommunicationThread(this.currentChat);
         if (isSameActiveChat) {
-          const { messageId } = this.$route.query;
-          emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, { messageId });
+          if (messageId) {
+            if (this.lastHandledJumpKey !== selectedKey) {
+              this.lastHandledJumpKey = selectedKey;
+              emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, {
+                messageId,
+                highlight: true,
+              });
+            }
+          } else {
+            this.lastHandledJumpKey = null;
+          }
           return;
         }
-        const { messageId } = this.$route.query;
+        this.lastHandledJumpKey = messageId ? selectedKey : null;
         this.$store
           .dispatch('setActiveChat', {
             data: selectedConversation,
-            after: messageId,
+            ...(messageId ? { around: messageId } : {}),
           })
           .then(() => {
             this.normalizeConversationRoute();
-            emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, { messageId });
+            emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, {
+              messageId,
+              highlight: Boolean(messageId),
+            });
           });
       } else {
         this.$store.dispatch('clearSelectedState');

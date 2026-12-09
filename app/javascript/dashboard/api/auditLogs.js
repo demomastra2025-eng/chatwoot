@@ -7,9 +7,16 @@ class AuditLogs extends ApiClient {
     super('audit_logs', { accountScoped: true });
   }
 
-  get({ page }) {
-    const url = page ? `${this.url}?page=${page}` : this.url;
-    return axios.get(url);
+  get({ page, q, from, to, actionType, auditableType } = {}) {
+    const params = {};
+    if (page) params.page = page;
+    if (q) params.q = q;
+    if (from) params.from = from;
+    if (to) params.to = to;
+    if (actionType) params.action_type = actionType;
+    if (auditableType) params.auditable_type = auditableType;
+
+    return axios.get(this.url, { params });
   }
 }
 

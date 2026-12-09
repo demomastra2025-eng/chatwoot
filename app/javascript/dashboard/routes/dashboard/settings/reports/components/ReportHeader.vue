@@ -1,5 +1,6 @@
 <script setup>
 import BackButton from 'dashboard/components/widgets/BackButton.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 
 defineProps({
   headerTitle: {
@@ -14,33 +15,27 @@ defineProps({
     type: Boolean,
     default: false,
   },
+  fullBleed: {
+    type: Boolean,
+    default: true,
+  },
 });
 </script>
 
 <template>
-  <section class="flex flex-col gap-1 pt-6 pb-5">
-    <div v-if="hasBackButton">
-      <BackButton compact />
-    </div>
-    <div class="flex justify-between w-full gap-5">
-      <div class="flex flex-col gap-2">
-        <div class="flex flex-col gap-3 items-start">
-          <span
-            class="text-heading-1 text-n-slate-12 min-h-10 flex items-center"
-          >
-            {{ headerTitle }}
-          </span>
-          <p
-            v-if="headerDescription"
-            class="text-n-slate-11 mb-0 line-clamp-5 sm:line-clamp-none text-body-main"
-          >
-            {{ headerDescription }}
-          </p>
-        </div>
-      </div>
-      <div class="flex-shrink-0">
+  <div :class="fullBleed ? '-mx-6 mb-5 min-w-0' : 'mb-5 min-w-0'">
+    <DsPageHeader
+      :title="headerTitle"
+      :description="headerDescription"
+      :sticky="false"
+      :class="fullBleed ? '' : '!px-0'"
+    >
+      <template v-if="hasBackButton" #back>
+        <BackButton compact />
+      </template>
+      <template v-if="$slots.default" #actions>
         <slot />
-      </div>
-    </div>
-  </section>
+      </template>
+    </DsPageHeader>
+  </div>
 </template>

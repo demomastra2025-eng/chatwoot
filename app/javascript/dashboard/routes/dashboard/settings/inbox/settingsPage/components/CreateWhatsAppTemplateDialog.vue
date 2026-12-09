@@ -13,6 +13,7 @@ import languages from 'dashboard/components/widgets/conversation/advancedFilterI
 import { uploadWhatsAppTemplateMedia } from 'dashboard/helper/uploadHelper';
 import WhatsAppTemplateCarouselEditor from './WhatsAppTemplateCarouselEditor.vue';
 import {
+  buildFormFromWhatsAppTemplate,
   buildWhatsAppTemplatePayload,
   createEmptyCarouselCard,
   createEmptyTemplateButton,
@@ -37,7 +38,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['created']);
+const emit = defineEmits(['created', 'updated']);
 
 const { t } = useI18n();
 const store = useStore();
@@ -51,7 +52,26 @@ const isUploadingCarouselMedia = ref(false);
 const selectedMediaFileName = ref('');
 const submitError = ref('');
 const form = reactive(createEmptyWhatsAppTemplateForm());
+const editingVariant = ref(null);
+const initialEditMetaSnapshot = ref('');
 let mediaUploadGeneration = 0;
+
+const isEditMode = computed(() => Boolean(editingVariant.value));
+const editingStatus = computed(() =>
+  String(editingVariant.value?.status || '').toUpperCase()
+);
+const isApprovedEdit = computed(
+  () => isEditMode.value && editingStatus.value === 'APPROVED'
+);
+const existingMediaHeaderType = computed(() => {
+  const header = Array.isArray(editingVariant.value?.components)
+    ? editingVariant.value.components.find(c => c?.type === 'HEADER')
+    : null;
+  const handle = Array.isArray(header?.example?.header_handle)
+    ? header.example.header_handle[0]
+    : '';
+  return handle ? String(header?.format || '').toLowerCase() : '';
+});
 
 function syncExampleMap(currentMap, variables, fallbackExamples = {}) {
   return Object.fromEntries(
@@ -455,8 +475,14 @@ const validationErrors = computed(() => {
     });
   }
 
+  const keepsExistingMediaHandle =
+    isEditMode.value &&
+    existingMediaHeaderType.value &&
+    existingMediaHeaderType.value === form.headerType;
+
   if (
     hasMediaHeader.value &&
+    !keepsExistingMediaHandle &&
     !form.sampleMediaUrl.trim() &&
     !form.sampleMediaBlobId.trim()
   ) {
@@ -657,9 +683,17 @@ watch(
   }
 );
 
+const buildMetaComparablePayload = () => {
+  const payload = buildWhatsAppTemplatePayload(form);
+  const { display_name: _unused, ...metaFields } = payload;
+  return JSON.stringify(metaFields);
+};
+
 const resetForm = () => {
   mediaUploadGeneration += 1;
   Object.assign(form, createEmptyWhatsAppTemplateForm());
+  editingVariant.value = null;
+  initialEditMetaSnapshot.value = '';
   isUploadingMedia.value = false;
   isUploadingCarouselMedia.value = false;
   selectedMediaFileName.value = '';
@@ -769,12 +803,50 @@ const open = () => {
   dialogRef.value?.open();
 };
 
+const openEdit = (variant, { displayName = '' } = {}) => {
+  resetForm();
+  editingVariant.value = variant;
+  Object.assign(form, buildFormFromWhatsAppTemplate(variant, displayName));
+  initialEditMetaSnapshot.value = buildMetaComparablePayload();
+  dialogRef.value?.open();
+};
+
 const close = () => {
   dialogRef.value?.close();
 };
 
 const handleSubmit = async () => {
   if (hasPendingMediaUpload.value) return;
+
+  if (isEditMode.value) {
+    const metaChanged =
+      buildMetaComparablePayload() !== initialEditMetaSnapshot.value;
+
+    if (!metaChanged) {
+      try {
+        isSubmitting.value = true;
+        const response = await store.dispatch(
+          'inboxes/updateWhatsAppTemplate',
+          {
+            inboxId: props.inboxId,
+            templateName: editingVariant.value.name,
+            template: {
+              display_name_only: true,
+              display_name: form.displayName,
+            },
+          }
+        );
+        useAlert(t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.SAVE_SUCCESS'));
+        emit('updated', response);
+        close();
+      } catch (error) {
+        submitError.value = error.message;
+      } finally {
+        isSubmitting.value = false;
+      }
+      return;
+    }
+  }
 
   submitError.value = validationErrors.value[0] || '';
   if (submitError.value) {
@@ -783,6 +855,23 @@ const handleSubmit = async () => {
 
   try {
     isSubmitting.value = true;
+    if (isEditMode.value) {
+      const response = await store.dispatch('inboxes/updateWhatsAppTemplate', {
+        inboxId: props.inboxId,
+        templateName: editingVariant.value.name,
+        template: {
+          ...buildWhatsAppTemplatePayload(form, {
+            includeEmptyDisplayName: true,
+          }),
+          id: editingVariant.value.id,
+        },
+      });
+      useAlert(t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_SUCCESS'));
+      emit('updated', response);
+      close();
+      return;
+    }
+
     const response = await store.dispatch('inboxes/createWhatsAppTemplate', {
       inboxId: props.inboxId,
       template: buildWhatsAppTemplatePayload(form),
@@ -801,6 +890,7 @@ const handleSubmit = async () => {
 defineExpose({
   dialogRef,
   open,
+  openEdit,
   close,
 });
 </script>
@@ -809,27 +899,67 @@ defineExpose({
   <Dialog
     ref="dialogRef"
     width="3xl"
-    :title="t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_TITLE')"
-    :description="t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_DESCRIPTION')"
+    :title="
+      isEditMode
+        ? t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_TITLE')
+        : t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_TITLE')
+    "
+    :description="
+      isEditMode
+        ? t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_DESCRIPTION')
+        : t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_DESCRIPTION')
+    "
     :show-cancel-button="false"
     :show-confirm-button="false"
     overflow-y-auto
   >
     <div class="space-y-6">
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div
+        v-if="isEditMode"
+        data-test="edit-meta-rules-notice"
+        class="rounded-xl border px-3.5 py-2.5 text-sm"
+        :class="
+          isApprovedEdit
+            ? 'border-n-amber-6 bg-n-amber-2 text-n-amber-11'
+            : 'border-n-weak bg-n-alpha-1 text-n-slate-11'
+        "
+      >
+        {{
+          isApprovedEdit
+            ? t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_APPROVED_NOTICE')
+            : t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_REJECTED_NOTICE')
+        }}
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <Input
+          v-model="form.displayName"
+          data-test="template-form-display-name"
+          :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.LABEL')"
+          :placeholder="
+            t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.PLACEHOLDER')
+          "
+          :message="t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.HINT')"
+        />
         <Input
           v-model="form.name"
+          data-test="template-form-name"
+          :disabled="isEditMode"
           :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.FIELDS.NAME.LABEL')"
           :placeholder="
             t('WHATSAPP_TEMPLATES.MANAGEMENT.FIELDS.NAME.PLACEHOLDER')
           "
         />
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div class="flex flex-col gap-1">
           <label class="mb-0.5 text-heading-3 text-n-slate-12">
             {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.FIELDS.LANGUAGE') }}
           </label>
           <ComboBox
             v-model="form.language"
+            :disabled="isEditMode"
             :placeholder="DEFAULT_TEMPLATE_LANGUAGE"
             :options="languageOptions"
             input-like
@@ -841,6 +971,7 @@ defineExpose({
           </label>
           <ComboBox
             v-model="form.category"
+            :disabled="isApprovedEdit"
             :options="categoryOptions"
             input-like
           />
@@ -1296,7 +1427,12 @@ defineExpose({
           @click="close"
         />
         <Button
-          :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_ACTION')"
+          data-test="template-form-submit"
+          :label="
+            isEditMode
+              ? t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_SUBMIT')
+              : t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_ACTION')
+          "
           :is-loading="isSubmitting"
           :disabled="hasPendingMediaUpload"
           @click="handleSubmit"

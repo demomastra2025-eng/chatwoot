@@ -116,6 +116,7 @@
         "LABEL": "Allow auto assign for this team."
       },
       "SUBMIT_CREATE": "Create team"
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу"
   }
 }

@@ -1,11 +1,11 @@
 <script setup>
-import { ref, useSlots } from 'vue';
+import { computed, ref, useSlots } from 'vue';
 import { vOnClickOutside } from '@vueuse/components';
 
-import Breadcrumb from 'dashboard/components-next/breadcrumb/Breadcrumb.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 
-defineProps({
+const props = defineProps({
   breadcrumbItems: {
     type: Array,
     default: () => [],
@@ -16,6 +16,13 @@ const emit = defineEmits(['back']);
 
 const slots = useSlots();
 const isSidebarOpen = ref(false);
+
+const backLabel = computed(() => props.breadcrumbItems?.[0]?.label || '');
+const pageTitle = computed(
+  () =>
+    props.breadcrumbItems?.[props.breadcrumbItems.length - 1]?.label ||
+    backLabel.value
+);
 
 const toggleSidebar = () => {
   isSidebarOpen.value = !isSidebarOpen.value;
@@ -31,32 +38,50 @@ const closeMobileSidebar = () => {
 </script>
 
 <template>
-  <section
-    class="flex w-full h-full overflow-hidden justify-evenly bg-n-surface-1"
-  >
-    <div
-      class="flex flex-col w-full h-full transition-all duration-300 ltr:2xl:ml-56 rtl:2xl:mr-56"
-    >
-      <header class="sticky top-0 z-10 px-6 3xl:px-0">
-        <div class="w-full mx-auto max-w-[40.625rem]">
-          <div
-            class="flex flex-col xs:flex-row items-start xs:items-center justify-between w-full py-7 gap-2"
-          >
-            <Breadcrumb :items="breadcrumbItems" @click="emit('back')" />
-          </div>
-        </div>
-      </header>
+  <section class="flex w-full h-full min-w-0 overflow-hidden bg-n-surface-1">
+    <div class="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
+      <DsPageHeader :title="pageTitle" :sticky="false">
+        <template v-if="backLabel" #back>
+          <Button
+            size="sm"
+            variant="faded"
+            color="slate"
+            icon="i-lucide-chevron-left"
+            data-testid="company-detail-back"
+            :label="backLabel"
+            @click="emit('back')"
+          />
+        </template>
 
-      <main class="flex-1 px-6 overflow-y-auto 3xl:px-px">
-        <div class="w-full py-4 mx-auto max-w-[40.625rem]">
+        <template v-if="slots.headerActions || slots.sidebar" #actions>
+          <slot name="headerActions" />
+          <Button
+            v-if="slots.sidebar"
+            class="lg:hidden"
+            variant="faded"
+            color="slate"
+            size="sm"
+            :icon="
+              isSidebarOpen
+                ? 'i-lucide-panel-right-close'
+                : 'i-lucide-panel-right-open'
+            "
+            data-details-sidebar-toggle
+            @click="toggleSidebar"
+          />
+        </template>
+      </DsPageHeader>
+
+      <main class="flex-1 min-w-0 overflow-y-auto px-6 py-6">
+        <div class="w-full min-w-0">
           <slot />
         </div>
       </main>
     </div>
 
-    <div
+    <aside
       v-if="slots.sidebar"
-      class="hidden lg:flex flex-col min-w-52 w-full max-w-md border-l border-n-weak bg-n-solid-2"
+      class="hidden lg:flex shrink-0 flex-col w-[24rem] xl:w-[26rem] ltr:border-l rtl:border-r border-n-weak bg-n-solid-2"
     >
       <div class="shrink-0">
         <slot name="sidebarHeader" />
@@ -64,54 +89,32 @@ const closeMobileSidebar = () => {
       <div class="flex-1 overflow-y-auto pb-6 pt-3">
         <slot name="sidebar" />
       </div>
-    </div>
+    </aside>
 
-    <div
-      v-if="slots.sidebar"
-      class="lg:hidden fixed top-0 ltr:right-0 rtl:left-0 h-full z-50 flex justify-end transition-all duration-200 ease-in-out"
-      :class="isSidebarOpen ? 'w-full' : 'w-16'"
+    <Transition
+      enter-active-class="transition-opacity duration-200 ease-out"
+      leave-active-class="transition-opacity duration-150 ease-in"
+      enter-from-class="opacity-0"
+      leave-to-class="opacity-0"
     >
       <div
-        v-on-click-outside="[
-          closeMobileSidebar,
-          { ignore: ['#details-sidebar-content'] },
-        ]"
-        class="flex items-start p-1 w-fit h-fit relative order-1 xs:top-24 top-28 transition-all bg-n-solid-2 border border-n-weak duration-500 ease-in-out"
-        :class="[
-          isSidebarOpen
-            ? 'justify-end ltr:rounded-l-full rtl:rounded-r-full ltr:rounded-r-none rtl:rounded-l-none'
-            : 'justify-center rounded-full ltr:mr-6 rtl:ml-6',
-        ]"
-      >
-        <Button
-          ghost
-          slate
-          sm
-          class="!rounded-full rtl:rotate-180"
-          :class="{ 'bg-n-alpha-2': isSidebarOpen }"
-          :icon="
-            isSidebarOpen
-              ? 'i-lucide-panel-right-close'
-              : 'i-lucide-panel-right-open'
-          "
-          data-details-sidebar-toggle
-          @click="toggleSidebar"
-        />
-      </div>
-
-      <Transition
-        enter-active-class="transition-transform duration-200 ease-in-out"
-        leave-active-class="transition-transform duration-200 ease-in-out"
-        enter-from-class="ltr:translate-x-full rtl:-translate-x-full"
-        enter-to-class="ltr:translate-x-0 rtl:-translate-x-0"
-        leave-from-class="ltr:translate-x-0 rtl:-translate-x-0"
-        leave-to-class="ltr:translate-x-full rtl:-translate-x-full"
+        v-if="slots.sidebar && isSidebarOpen"
+        class="lg:hidden fixed inset-0 z-50 flex justify-end bg-n-alpha-black1 backdrop-blur-[2px]"
       >
         <div
-          v-if="isSidebarOpen"
           id="details-sidebar-content"
-          class="order-2 w-[85%] sm:w-[50%] flex flex-col bg-n-solid-2 ltr:border-l rtl:border-r border-n-weak shadow-lg"
+          v-on-click-outside="closeMobileSidebar"
+          class="flex h-full w-[88%] max-w-md flex-col bg-n-solid-2 ltr:border-l rtl:border-r border-n-weak shadow-lg"
         >
+          <div class="flex items-center justify-end px-4 pt-3 shrink-0">
+            <Button
+              ghost
+              slate
+              sm
+              icon="i-lucide-x"
+              @click="closeMobileSidebar"
+            />
+          </div>
           <div class="shrink-0">
             <slot name="sidebarHeader" />
           </div>
@@ -119,7 +122,7 @@ const closeMobileSidebar = () => {
             <slot name="sidebar" />
           </div>
         </div>
-      </Transition>
-    </div>
+      </div>
+    </Transition>
   </section>
 </template>

@@ -12,12 +12,15 @@ import parsePhoneNumber from 'libphonenumber-js';
 import NextButton from 'dashboard/components-next/button/Button.vue';
 import Avatar from 'next/avatar/Avatar.vue';
 import ComboBox from 'dashboard/components-next/combobox/ComboBox.vue';
+import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
+import { isProviderOwnedAttribute } from 'dashboard/helper/providerOwnedAttributes';
 
 export default {
   components: {
     NextButton,
     Avatar,
     ComboBox,
+    Checkbox,
   },
   props: {
     contact: {
@@ -54,12 +57,15 @@ export default {
         name: '',
       },
       city: '',
+      customAttributes: {},
       socialProfileUserNames: {
         facebook: '',
         twitter: '',
         linkedin: '',
         github: '',
         telegram: '',
+        instagram: '',
+        tiktok: '',
       },
       socialProfileKeys: [
         { key: 'facebook', prefixURL: 'https://facebook.com/' },
@@ -67,6 +73,7 @@ export default {
         { key: 'linkedin', prefixURL: 'https://linkedin.com/' },
         { key: 'github', prefixURL: 'https://github.com/' },
         { key: 'telegram', prefixURL: 'https://t.me/' },
+        { key: 'instagram', prefixURL: 'https://instagram.com/' },
         { key: 'tiktok', prefixURL: 'https://tiktok.com/@' },
       ],
     };
@@ -133,6 +140,28 @@ export default {
         })),
       ];
     },
+    contactAttributeDefinitions() {
+      const getter = this.$store?.getters?.['attributes/getAttributesByModel'];
+      const rawList =
+        typeof getter === 'function' ? getter('contact_attribute') : [];
+      if (!Array.isArray(rawList)) return [];
+      return rawList
+        .map(def => ({
+          key: def.attribute_key || def.attributeKey || '',
+          label:
+            def.attribute_display_name ||
+            def.attributeDisplayName ||
+            def.attribute_key ||
+            def.attributeKey ||
+            '',
+          displayType:
+            def.attribute_display_type || def.attributeDisplayType || 'text',
+          values: Array.isArray(def.attribute_values || def.attributeValues)
+            ? def.attribute_values || def.attributeValues
+            : [],
+        }))
+        .filter(def => Boolean(def.key));
+    },
   },
   watch: {
     contact() {
@@ -144,6 +173,12 @@ export default {
     this.setDialCode();
     if (!this.agents.length) {
       this.$store.dispatch('agents/get');
+    }
+    if (
+      !this.contactAttributeDefinitions.length &&
+      typeof this.$store?.dispatch === 'function'
+    ) {
+      this.$store.dispatch('attributes/get', 0);
     }
   },
   methods: {
@@ -157,6 +192,37 @@ export default {
       if (!id) return name;
       if (!name && !id) return '';
       return `${name} (${id})`;
+    },
+    isCustomAttributeReadOnly(key) {
+      const rawSource =
+        this.contact.custom_attributes || this.contact.customAttributes || {};
+      return isProviderOwnedAttribute(key, rawSource);
+    },
+    getCustomAttributeValue(attr) {
+      const val = this.customAttributes?.[attr.key];
+      if (attr.displayType === 'checkbox') {
+        return val === true || val === 'true';
+      }
+      return val === null || val === undefined ? '' : String(val);
+    },
+    setCustomAttributeValue(attr, value) {
+      if (this.isCustomAttributeReadOnly(attr.key)) return;
+      if (attr.displayType === 'checkbox') {
+        this.customAttributes[attr.key] = Boolean(value);
+      } else if (attr.displayType === 'number') {
+        this.customAttributes[attr.key] = value === '' ? '' : Number(value);
+      } else {
+        this.customAttributes[attr.key] = value;
+      }
+    },
+    listOptionsForAttribute(attr) {
+      return [
+        { value: '', label: '—' },
+        ...attr.values.map(item => ({
+          value: String(item),
+          label: String(item),
+        })),
+      ];
     },
     onCountryChange(value) {
       const selected = this.countries.find(c => c.id === value);
@@ -210,6 +276,11 @@ export default {
         instagram: socialProfiles.instagram || '',
         tiktok: socialProfiles.tiktok || '',
       };
+      this.customAttributes = {
+        ...(this.contact.custom_attributes ||
+          this.contact.customAttributes ||
+          {}),
+      };
     },
     getContactObject() {
       if (this.country === null) {
@@ -238,6 +309,22 @@ export default {
           social_profiles: this.socialProfileUserNames,
         },
       };
+      if (this.contactAttributeDefinitions.length) {
+        const rawSource =
+          this.contact.custom_attributes || this.contact.customAttributes || {};
+        const editableCustomAttributes = {};
+        this.contactAttributeDefinitions.forEach(def => {
+          if (isProviderOwnedAttribute(def.key, rawSource)) return;
+          if (
+            Object.prototype.hasOwnProperty.call(this.customAttributes, def.key)
+          ) {
+            editableCustomAttributes[def.key] = this.customAttributes[def.key];
+          }
+        });
+        if (Object.keys(editableCustomAttributes).length) {
+          contactObject.custom_attributes = editableCustomAttributes;
+        }
+      }
       if (this.avatarFile) {
         contactObject.avatar = this.avatarFile;
         contactObject.isFormData = true;
@@ -455,6 +542,67 @@ export default {
           class="input-group-field ltr:!rounded-l-none rtl:!rounded-r-none !mb-0"
           type="text"
         />
+      </div>
+    </div>
+    <div
+      v-if="contactAttributeDefinitions.length"
+      data-test-id="contact-form-custom-attributes"
+      class="w-full mb-4"
+    >
+      <label class="mb-2 block text-sm font-medium text-n-slate-12">
+        {{ $t('CONTACTS_LAYOUT.DRAWER.CUSTOM_ATTRIBUTES') }}
+      </label>
+      <div class="flex flex-col gap-3">
+        <div
+          v-for="attr in contactAttributeDefinitions"
+          :key="attr.key"
+          class="w-full"
+        >
+          <div
+            v-if="attr.displayType === 'checkbox'"
+            class="flex items-center gap-2 py-1"
+          >
+            <Checkbox
+              :model-value="getCustomAttributeValue(attr)"
+              :disabled="isCustomAttributeReadOnly(attr.key)"
+              @update:model-value="val => setCustomAttributeValue(attr, val)"
+            />
+            <span class="text-sm text-n-slate-12">{{ attr.label }}</span>
+          </div>
+          <template v-else-if="attr.displayType === 'list'">
+            <label class="mb-1 block text-xs font-medium text-n-slate-11">
+              {{ attr.label }}
+            </label>
+            <ComboBox
+              :model-value="getCustomAttributeValue(attr)"
+              :options="listOptionsForAttribute(attr)"
+              :disabled="isCustomAttributeReadOnly(attr.key)"
+              :placeholder="attr.label"
+              class="[&>div>button]:!bg-n-alpha-black2"
+              @update:model-value="val => setCustomAttributeValue(attr, val)"
+            />
+          </template>
+          <label v-else class="w-full">
+            {{ attr.label }}
+            <input
+              :value="getCustomAttributeValue(attr)"
+              :type="
+                attr.displayType === 'number'
+                  ? 'number'
+                  : attr.displayType === 'date'
+                    ? 'date'
+                    : attr.displayType === 'link'
+                      ? 'url'
+                      : 'text'
+              "
+              :disabled="isCustomAttributeReadOnly(attr.key)"
+              :placeholder="attr.label"
+              @input="
+                event => setCustomAttributeValue(attr, event.target.value)
+              "
+            />
+          </label>
+        </div>
       </div>
     </div>
     <div class="flex flex-row justify-start w-full gap-2 px-0 py-2">

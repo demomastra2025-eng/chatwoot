@@ -133,10 +133,18 @@ export const actions = {
   },
 
   update: async ({ commit }, { id, isFormData = false, ...contactParams }) => {
-    const { avatar, customAttributes, ...paramsToDecamelize } = contactParams;
+    const {
+      avatar,
+      customAttributes,
+      custom_attributes: rawCustomAttributes,
+      ...paramsToDecamelize
+    } = contactParams;
+    const resolvedCustomAttributes = customAttributes ?? rawCustomAttributes;
     const decamelizedContactParams = {
       ...snakecaseKeys(paramsToDecamelize, { deep: true }),
-      ...(customAttributes && { custom_attributes: customAttributes }),
+      ...(resolvedCustomAttributes && {
+        custom_attributes: resolvedCustomAttributes,
+      }),
       ...(avatar && { avatar }),
     };
     commit(types.SET_CONTACT_UI_FLAG, { isUpdating: true });

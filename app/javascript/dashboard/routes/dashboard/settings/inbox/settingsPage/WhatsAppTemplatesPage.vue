@@ -1,75 +1,106 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useAlert } from 'dashboard/composables';
 import { useStore } from 'dashboard/composables/store';
-
-import Button from 'dashboard/components-next/button/Button.vue';
-import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
-import Input from 'dashboard/components-next/input/Input.vue';
-import SettingsFieldSection from 'dashboard/components-next/Settings/SettingsFieldSection.vue';
-import Switch from 'dashboard/components-next/switch/Switch.vue';
-import CreateWhatsAppTemplateDialog from './components/CreateWhatsAppTemplateDialog.vue';
+import { useAlert } from 'dashboard/composables';
 import {
-  groupWhatsAppTemplates,
+  canEditWhatsAppTemplateStatus,
   getTemplateBodyPreview,
   getTemplateFooterPreview,
   getTemplateHeaderPreview,
   getTemplateParameterDefinitions,
   getTemplateStatusTone,
+  groupWhatsAppTemplates,
   matchesWhatsAppTemplateSearch,
 } from 'dashboard/helper/whatsappTemplateLibrary';
-import { getIntlLocale, getLanguageName } from '../helpers/intlLocale';
+import { getLanguageName } from '../helpers/intlLocale';
+import Button from 'dashboard/components-next/button/Button.vue';
+import ComboBox from 'dashboard/components-next/combobox/ComboBox.vue';
+import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
+import Icon from 'dashboard/components-next/icon/Icon.vue';
+import Input from 'dashboard/components-next/input/Input.vue';
+import Switch from 'dashboard/components-next/switch/Switch.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
+import DsTable from 'dashboard/components-next/ds/DsTable.vue';
+import DsStatusDot from 'dashboard/components-next/ds/DsStatusDot.vue';
+import PaginationFooter from 'dashboard/components-next/pagination/PaginationFooter.vue';
+import CreateWhatsAppTemplateDialog from './components/CreateWhatsAppTemplateDialog.vue';
 
 const props = defineProps({
-  embedded: {
-    type: Boolean,
-    default: false,
-  },
   inbox: {
     type: Object,
     required: true,
   },
+  title: {
+    type: String,
+    default: '',
+  },
+  inboxOptions: {
+    type: Array,
+    default: () => [],
+  },
+  selectedInboxId: {
+    type: [Number, String],
+    default: null,
+  },
 });
 
-const { t, locale } = useI18n();
+const emit = defineEmits(['update:selectedInboxId']);
+
+const ITEMS_PER_PAGE = 20;
+const REVIEW_STATUSES = ['PENDING', 'IN_APPEAL'];
+
+const { t, locale: uiLocale } = useI18n();
 const store = useStore();
 
-// Dates and language names follow the interface language, not the browser's.
-const uiLocale = computed(() => locale?.value || 'en');
-
 const searchQuery = ref('');
+const currentPage = ref(1);
 const isSyncingTemplates = ref(false);
 const isDeletingTemplate = ref(false);
+const isSavingDisplayName = ref(false);
 const updatingVisibility = ref(new Set());
 const templatePendingDelete = ref(null);
+const selectedTemplateName = ref('');
+const selectedPreviewVariantLanguage = ref('');
+const previewDisplayNameDraft = ref('');
 const createDialogRef = ref(null);
 const deleteDialogRef = ref(null);
+const previewDialogRef = ref(null);
 
-const templateGroups = computed(() =>
-  groupWhatsAppTemplates(
-    Array.isArray(props.inbox?.message_templates)
-      ? props.inbox.message_templates
-      : []
-  )
+const headerTitle = computed(
+  () => props.title || t('WHATSAPP_TEMPLATES.MANAGEMENT.PAGE_TITLE')
 );
 
+const templateGroups = computed(() =>
+  groupWhatsAppTemplates(props.inbox?.message_templates || [])
+);
 const csatTemplateName = computed(
   () => props.inbox?.csat_config?.template?.name || ''
 );
 
-const lastUpdatedText = computed(() => {
-  if (!props.inbox?.message_templates_last_updated) {
-    return t('WHATSAPP_TEMPLATES.MANAGEMENT.NOT_SYNCED_YET');
-  }
-
-  return new Intl.DateTimeFormat(getIntlLocale(uiLocale.value), {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(props.inbox.message_templates_last_updated));
+const selectedTemplateForPreview = computed(() => {
+  if (!selectedTemplateName.value) return null;
+  return (
+    templateGroups.value.find(
+      group => group.name === selectedTemplateName.value
+    ) || null
+  );
 });
 
-// «ru» -> «Русский»; a code Intl does not know stays as it is.
+const activePreviewVariant = computed(() => {
+  const group = selectedTemplateForPreview.value;
+  if (!group) return null;
+
+  return (
+    group.variants.find(
+      variant => variant.language === selectedPreviewVariantLanguage.value
+    ) ||
+    group.primaryVariant ||
+    group.variants[0] ||
+    null
+  );
+});
+
 const getLanguageLabel = code => getLanguageName(code || 'en', uiLocale.value);
 
 const syncTemplates = async () => {
@@ -88,7 +119,24 @@ const openCreateDialog = () => {
   createDialogRef.value?.open();
 };
 
+const openPreviewDialog = templateGroup => {
+  selectedTemplateName.value = templateGroup.name;
+  selectedPreviewVariantLanguage.value =
+    templateGroup.primaryVariant?.language ||
+    templateGroup.variants[0]?.language ||
+    '';
+  previewDisplayNameDraft.value = templateGroup.displayName || '';
+  previewDialogRef.value?.open();
+};
+
+const closePreviewDialog = () => {
+  selectedTemplateName.value = '';
+  selectedPreviewVariantLanguage.value = '';
+  previewDisplayNameDraft.value = '';
+};
+
 const openDeleteDialog = template => {
+  previewDialogRef.value?.close();
   templatePendingDelete.value = template;
   deleteDialogRef.value?.open();
 };
@@ -114,13 +162,75 @@ const deleteTemplate = async () => {
   }
 };
 
+const isDisplayNameDirty = computed(() => {
+  if (!selectedTemplateForPreview.value) return false;
+  return (
+    previewDisplayNameDraft.value.trim() !==
+    (selectedTemplateForPreview.value.displayName || '').trim()
+  );
+});
+
+const saveDisplayName = async () => {
+  const group = selectedTemplateForPreview.value;
+  if (!group || isSavingDisplayName.value) return;
+
+  try {
+    isSavingDisplayName.value = true;
+    await store.dispatch('inboxes/updateWhatsAppTemplate', {
+      inboxId: props.inbox.id,
+      templateName: group.name,
+      template: {
+        display_name_only: true,
+        display_name: previewDisplayNameDraft.value.trim(),
+      },
+    });
+    useAlert(t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.SAVE_SUCCESS'));
+  } catch (error) {
+    useAlert(error.message);
+  } finally {
+    isSavingDisplayName.value = false;
+  }
+};
+
+const getEditDisabledReason = (templateGroup, variant) => {
+  if (!templateGroup || !variant) return '';
+  if (templateGroup.name === csatTemplateName.value) {
+    return t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_DISABLED_CSAT');
+  }
+  const status = String(variant.status || '').toUpperCase();
+  if (canEditWhatsAppTemplateStatus(status)) return '';
+  if (REVIEW_STATUSES.includes(status)) {
+    return t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_DISABLED_REVIEW');
+  }
+  return t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_DISABLED_STATUS');
+};
+
+const previewEditDisabledReason = computed(() =>
+  getEditDisabledReason(
+    selectedTemplateForPreview.value,
+    activePreviewVariant.value
+  )
+);
+
+const canEditActivePreviewVariant = computed(
+  () => Boolean(activePreviewVariant.value) && !previewEditDisabledReason.value
+);
+
+const openEditDialog = () => {
+  const group = selectedTemplateForPreview.value;
+  const variant = activePreviewVariant.value;
+  if (!group || !variant || !canEditActivePreviewVariant.value) return;
+
+  const displayName = group.displayName || '';
+  previewDialogRef.value?.close();
+  createDialogRef.value?.openEdit(variant, { displayName });
+};
+
 const getRejectedVariants = templateGroup =>
   templateGroup.variants.filter(
     variant => variant.rejected_reason && variant.rejected_reason !== 'NONE'
   );
 
-// vue-i18n answers an unknown key with the key itself, so a label that equals
-// its key means there is no translation and the plain value is shown instead.
 const translateOrFallback = (key, fallback) => {
   const label = t(key);
   return label === key ? fallback : label;
@@ -184,15 +294,19 @@ const getStatusLabel = status => {
     : humanize(normalized);
 };
 
-// Meta can send a reason this page has no text for. It is never shown as a raw
-// code: the generic «Другая причина» stands in for it.
+const getStatusDotTone = templateStatus => {
+  const tone = getTemplateStatusTone(templateStatus);
+  if (tone === 'teal') return 'good';
+  if (tone === 'ruby') return 'bad';
+  return 'warn';
+};
+
 const getRejectionReasonLabel = reason => {
   const normalized = String(reason || '').toUpperCase();
   const key = REJECTION_REASON_KEYS[normalized] || REJECTION_REASON_KEYS.OTHER;
   return translateOrFallback(key, humanize(normalized));
 };
 
-// Search also finds what the page shows: «Русский», «Одобрен», the reason text.
 const describeTemplateVariant = variant => [
   getLanguageLabel(variant.language),
   getCategoryLabel(variant.category),
@@ -210,21 +324,58 @@ const filteredTemplates = computed(() =>
   )
 );
 
-const getStatusClass = templateStatus => {
-  const tone = getTemplateStatusTone(templateStatus);
+watch([searchQuery, () => filteredTemplates.value.length], () => {
+  const maxPage = Math.max(
+    1,
+    Math.ceil(filteredTemplates.value.length / ITEMS_PER_PAGE)
+  );
+  if (currentPage.value > maxPage) {
+    currentPage.value = 1;
+  }
+});
 
-  return {
-    teal: 'bg-n-teal-9/10 text-n-teal-11',
-    amber: 'bg-n-amber-9/10 text-n-amber-11',
-    ruby: 'bg-n-ruby-9/10 text-n-ruby-11',
-  }[tone];
-};
+const paginatedTemplates = computed(() => {
+  const start = (currentPage.value - 1) * ITEMS_PER_PAGE;
+  return filteredTemplates.value.slice(start, start + ITEMS_PER_PAGE);
+});
+
+const tableColumns = computed(() => [
+  {
+    key: 'name',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.NAME'),
+    headerClass: 'w-[24%]',
+  },
+  {
+    key: 'category',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.CATEGORY'),
+    headerClass: 'w-[12%]',
+  },
+  {
+    key: 'language',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.LANGUAGE'),
+    headerClass: 'w-[14%]',
+  },
+  {
+    key: 'status',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.STATUS'),
+    headerClass: 'w-[13%]',
+  },
+  {
+    key: 'preview',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.PREVIEW'),
+    headerClass: 'w-[27%]',
+  },
+  {
+    key: 'visible',
+    label: t('WHATSAPP_TEMPLATES.MANAGEMENT.COLUMNS.IN_CONVERSATIONS'),
+    align: 'end',
+    headerClass: 'w-[10%]',
+  },
+]);
 
 const canDeleteTemplate = templateGroup =>
   templateGroup?.name && templateGroup.name !== csatTemplateName.value;
 
-// A template is offered in the conversation picker unless an admin hid it;
-// the flag is stored on every language variant of the template name.
 const isVisibleInConversations = templateGroup =>
   templateGroup.variants.some(
     variant => variant.visible_in_conversation_picker !== false
@@ -250,12 +401,25 @@ const updateTemplateVisibility = async (templateGroup, visible) => {
   }
 };
 
-const sectionComponent = computed(() =>
-  props.embedded ? 'div' : SettingsFieldSection
+const getLanguagesSummary = templateGroup =>
+  templateGroup.variants
+    .map(variant => getLanguageLabel(variant.language))
+    .join(', ');
+
+const previewDialogTitle = computed(
+  () =>
+    selectedTemplateForPreview.value?.displayName ||
+    selectedTemplateForPreview.value?.name ||
+    ''
 );
-const containerClass = computed(() =>
-  props.embedded ? 'space-y-3' : 'mx-6 max-w-7xl space-y-3'
-);
+
+const previewDialogDescription = computed(() => {
+  const group = selectedTemplateForPreview.value;
+  if (!group) return '';
+  const category = getCategoryLabel(group.category);
+  return group.displayName ? `${group.name} · ${category}` : category;
+});
+
 const getTemplateParameters = template =>
   getTemplateParameterDefinitions(template).map(parameter => parameter.label);
 const getTemplateButtons = template =>
@@ -296,344 +460,468 @@ const getTemplateCarouselCards = template => {
 </script>
 
 <template>
-  <div :class="containerClass">
-    <component
-      :is="sectionComponent"
-      v-bind="
-        embedded
-          ? {}
-          : {
-              label: t('WHATSAPP_TEMPLATES.MANAGEMENT.PAGE_TITLE'),
-              helpText: t('WHATSAPP_TEMPLATES.MANAGEMENT.PAGE_DESCRIPTION'),
-            }
-      "
-    >
-      <div class="space-y-3">
+  <section class="flex h-full w-full flex-col overflow-hidden bg-n-surface-1">
+    <DsPageHeader :title="headerTitle">
+      <template #actions>
         <div
-          class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+          class="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap"
           data-test="whatsapp-templates-toolbar"
         >
-          <div
-            class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+          <ComboBox
+            v-if="inboxOptions.length > 1"
+            :model-value="selectedInboxId"
+            :options="inboxOptions"
+            size="sm"
+            :placeholder="
+              t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.INBOX_PLACEHOLDER')
+            "
+            class="w-48"
+            @update:model-value="emit('update:selectedInboxId', $event)"
+          />
+          <Input
+            v-model="searchQuery"
+            type="search"
+            size="sm"
+            :placeholder="t('WHATSAPP_TEMPLATES.MANAGEMENT.SEARCH_PLACEHOLDER')"
+            :custom-input-class="[
+              '!h-8 bg-n-solid-1 ltr:!pl-3 ltr:!pr-8 !py-1 rtl:!pr-3 rtl:!pl-8',
+            ]"
+            class="w-56 min-w-0"
+            data-test="whatsapp-templates-search"
           >
-            <div class="w-full max-w-md shrink-0">
-              <Input
-                v-model="searchQuery"
-                size="sm"
-                type="search"
-                :placeholder="
-                  t('WHATSAPP_TEMPLATES.MANAGEMENT.SEARCH_PLACEHOLDER')
-                "
+            <template #suffix>
+              <Icon
+                icon="i-lucide-search"
+                class="pointer-events-none absolute top-1/2 size-4 -translate-y-1/2 text-n-slate-10 dark:text-n-slate-11 ltr:right-2 rtl:left-2"
               />
-            </div>
-            <span class="min-w-0 text-xs text-n-slate-10">
-              {{
-                t('WHATSAPP_TEMPLATES.MANAGEMENT.LAST_SYNC', {
-                  timestamp: lastUpdatedText,
-                })
-              }}
-            </span>
-          </div>
-          <div class="flex shrink-0 flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              color="slate"
-              size="sm"
-              icon="i-lucide-refresh-cw"
-              :label="
-                t('INBOX_MGMT.SETTINGS_POPUP.WHATSAPP_TEMPLATES_SYNC_BUTTON')
+            </template>
+          </Input>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2">
+          <Button
+            v-tooltip.top="
+              t('INBOX_MGMT.SETTINGS_POPUP.WHATSAPP_TEMPLATES_SYNC_BUTTON')
+            "
+            variant="outline"
+            color="slate"
+            size="sm"
+            icon="i-lucide-refresh-cw"
+            class="w-8 shrink-0"
+            data-test="sync-templates-button"
+            :aria-label="
+              t('INBOX_MGMT.SETTINGS_POPUP.WHATSAPP_TEMPLATES_SYNC_BUTTON')
+            "
+            :title="
+              t('INBOX_MGMT.SETTINGS_POPUP.WHATSAPP_TEMPLATES_SYNC_BUTTON')
+            "
+            :is-loading="isSyncingTemplates"
+            @click="syncTemplates"
+          />
+          <Button
+            size="sm"
+            icon="i-lucide-plus"
+            data-test="create-template-button"
+            :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_ACTION')"
+            @click="openCreateDialog"
+          />
+        </div>
+      </template>
+    </DsPageHeader>
+
+    <div class="relative flex min-h-0 flex-1 overflow-hidden">
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+          <div class="w-full">
+            <DsTable
+              variant="workspace"
+              :columns="tableColumns"
+              :rows="paginatedTemplates"
+              row-key="name"
+              clickable-rows
+              :empty-text="
+                templateGroups.length
+                  ? t('WHATSAPP_TEMPLATES.MANAGEMENT.NO_RESULTS_TITLE')
+                  : t('WHATSAPP_TEMPLATES.MANAGEMENT.EMPTY_TITLE')
               "
-              :is-loading="isSyncingTemplates"
-              @click="syncTemplates"
-            />
-            <Button
-              size="sm"
-              icon="i-lucide-plus"
-              :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.CREATE_ACTION')"
-              @click="openCreateDialog"
-            />
-          </div>
-        </div>
-
-        <div v-if="!templateGroups.length" class="p-6 text-center">
-          <p class="mb-1 text-sm font-medium text-n-slate-12">
-            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.EMPTY_TITLE') }}
-          </p>
-          <p class="mb-0 text-sm text-n-slate-11">
-            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.EMPTY_DESCRIPTION') }}
-          </p>
-        </div>
-
-        <div v-else-if="!filteredTemplates.length" class="p-6 text-center">
-          <p class="mb-1 text-sm font-medium text-n-slate-12">
-            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.NO_RESULTS_TITLE') }}
-          </p>
-          <p class="mb-0 text-sm text-n-slate-11">
-            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.NO_RESULTS_DESCRIPTION') }}
-          </p>
-        </div>
-
-        <div v-else class="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          <div
-            v-for="templateGroup in filteredTemplates"
-            :key="templateGroup.name"
-            class="space-y-2 rounded-xl bg-n-solid-2 p-4 outline outline-1 -outline-offset-1 outline-n-weak"
-            data-test="whatsapp-template-card"
-          >
-            <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-              <div class="min-w-0">
-                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <p
-                    class="mb-0 min-w-0 truncate text-sm font-medium text-n-slate-12"
-                  >
-                    {{ templateGroup.name }}
-                  </p>
-                  <span
-                    class="rounded-full bg-n-alpha-black2 px-1.5 py-0.5 text-[10px] font-medium text-n-slate-11"
-                  >
-                    {{ getCategoryLabel(templateGroup.category) }}
-                  </span>
-                  <span
-                    v-if="templateGroup.name === csatTemplateName"
-                    class="rounded-full bg-n-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-n-brand"
-                  >
-                    {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.CSAT_BADGE') }}
-                  </span>
-                </div>
-
-                <div class="mt-1 flex flex-wrap gap-1">
-                  <div
-                    v-for="variant in templateGroup.variants"
-                    :key="`${templateGroup.name}-${variant.language}`"
-                    class="inline-flex items-center gap-1 rounded-full bg-n-alpha-black2 px-1.5 py-0.5 text-[10px] font-medium text-n-slate-11"
-                    data-test="template-variant"
-                  >
-                    <span>{{ getLanguageLabel(variant.language) }}</span>
+              :empty-description="
+                templateGroups.length
+                  ? t('WHATSAPP_TEMPLATES.MANAGEMENT.NO_RESULTS_DESCRIPTION')
+                  : t('WHATSAPP_TEMPLATES.MANAGEMENT.EMPTY_DESCRIPTION')
+              "
+              @row-click="({ row }) => openPreviewDialog(row)"
+            >
+              <template #cell-name="{ row }">
+                <div
+                  class="flex min-w-0 flex-col gap-0.5"
+                  data-test="whatsapp-template-row"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
                     <span
-                      class="rounded-full px-1.5 py-0.5"
-                      :class="getStatusClass(variant.status)"
+                      class="truncate font-medium text-n-slate-12"
+                      :title="row.displayName || row.name"
                     >
-                      {{ getStatusLabel(variant.status) }}
+                      {{ row.displayName || row.name }}
+                    </span>
+                    <span
+                      v-if="row.name === csatTemplateName"
+                      class="shrink-0 rounded-md bg-n-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-n-brand"
+                    >
+                      {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.CSAT_BADGE') }}
                     </span>
                   </div>
+                  <span
+                    v-if="row.displayName"
+                    class="truncate font-mono text-xs text-n-slate-10"
+                    :title="row.name"
+                    data-test="template-system-name"
+                  >
+                    {{ row.name }}
+                  </span>
                 </div>
+              </template>
 
-                <p
-                  v-if="getTemplateBodyPreview(templateGroup.primaryVariant)"
-                  class="mb-0 mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs leading-4 text-n-slate-11"
+              <template #cell-category="{ row }">
+                <span class="text-sm text-n-slate-11">
+                  {{ getCategoryLabel(row.category) }}
+                </span>
+              </template>
+
+              <template #cell-language="{ row }">
+                <span
+                  class="block truncate text-sm text-n-slate-11"
+                  :title="getLanguagesSummary(row)"
+                  data-test="template-languages"
+                >
+                  {{ getLanguagesSummary(row) }}
+                </span>
+              </template>
+
+              <template #cell-status="{ row }">
+                <div class="flex flex-col gap-0.5">
+                  <DsStatusDot
+                    :status="getStatusDotTone(row.primaryVariant?.status)"
+                    :label="getStatusLabel(row.primaryVariant?.status)"
+                  />
+                  <span
+                    v-if="getRejectedVariants(row).length"
+                    class="truncate text-[11px] text-n-ruby-11"
+                    :title="
+                      getRejectionReasonLabel(
+                        getRejectedVariants(row)[0].rejected_reason
+                      )
+                    "
+                  >
+                    {{
+                      getRejectionReasonLabel(
+                        getRejectedVariants(row)[0].rejected_reason
+                      )
+                    }}
+                  </span>
+                </div>
+              </template>
+
+              <template #cell-preview="{ row }">
+                <span
+                  class="block max-w-0 min-w-full truncate text-sm text-n-slate-11"
                   data-test="template-body-preview"
+                  :title="getTemplateBodyPreview(row.primaryVariant)"
                 >
-                  {{ getTemplateBodyPreview(templateGroup.primaryVariant) }}
-                </p>
+                  {{ getTemplateBodyPreview(row.primaryVariant) || '—' }}
+                </span>
+              </template>
 
-                <p
-                  v-if="getRejectedVariants(templateGroup).length"
-                  class="mb-0 mt-1 line-clamp-1 text-xs text-n-ruby-11"
-                >
-                  {{
-                    getRejectionReasonLabel(
-                      getRejectedVariants(templateGroup)[0].rejected_reason
-                    )
-                  }}
-                </p>
-              </div>
-
-              <div class="flex shrink-0 items-center gap-1.5">
-                <label
-                  class="flex max-w-36 cursor-pointer items-center gap-2 text-xs font-normal leading-4 text-n-slate-11"
-                >
+              <template #cell-visible="{ row }">
+                <div class="inline-flex items-center justify-end" @click.stop>
                   <Switch
-                    :model-value="isVisibleInConversations(templateGroup)"
+                    :model-value="isVisibleInConversations(row)"
                     :aria-label="
                       t('WHATSAPP_TEMPLATES.MANAGEMENT.SHOW_IN_CONVERSATIONS')
                     "
-                    :disabled="updatingVisibility.has(templateGroup.name)"
-                    @update:model-value="
-                      updateTemplateVisibility(templateGroup, $event)
-                    "
-                  />
-                  <span class="line-clamp-2">
-                    {{
+                    :title="
                       t('WHATSAPP_TEMPLATES.MANAGEMENT.SHOW_IN_CONVERSATIONS')
-                    }}
-                  </span>
-                </label>
-                <Button
-                  v-if="canDeleteTemplate(templateGroup)"
-                  variant="ghost"
-                  color="ruby"
-                  size="xs"
-                  icon="i-lucide-trash-2"
-                  :aria-label="`${t('WHATSAPP_TEMPLATES.MANAGEMENT.DELETE_ACTION')}: ${templateGroup.name}`"
-                  :title="`${t('WHATSAPP_TEMPLATES.MANAGEMENT.DELETE_ACTION')}: ${templateGroup.name}`"
-                  @click="openDeleteDialog(templateGroup)"
-                />
-              </div>
-            </div>
-
-            <details
-              class="border-t border-n-weak pt-2"
-              data-test="full-template-details"
-            >
-              <summary
-                class="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-n-brand"
-              >
-                <span>{{
-                  t('WHATSAPP_TEMPLATES.MANAGEMENT.VIEW_FULL_TEMPLATE')
-                }}</span>
-                <span class="i-lucide-chevron-down size-3.5 shrink-0" />
-              </summary>
-              <div class="mt-2 space-y-2">
-                <section
-                  v-for="variant in templateGroup.variants"
-                  :key="`${templateGroup.name}-${variant.language}-details`"
-                  class="space-y-1.5 border-t border-n-weak pt-2"
-                  data-test="template-variant-details"
-                >
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="text-xs font-medium text-n-slate-12">
-                      {{ getLanguageLabel(variant.language) }}
-                    </span>
-                    <span
-                      class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                      :class="getStatusClass(variant.status)"
-                    >
-                      {{ getStatusLabel(variant.status) }}
-                    </span>
-                  </div>
-                  <p
-                    v-if="getTemplateHeaderPreview(variant)"
-                    class="mb-0 whitespace-pre-wrap break-words text-xs text-n-slate-11"
-                  >
-                    <span class="font-medium text-n-slate-12">
-                      {{ t('WHATSAPP_TEMPLATES.PICKER.HEADER') }}:
-                    </span>
-                    {{ getTemplateHeaderPreview(variant) }}
-                  </p>
-                  <p
-                    v-if="getTemplateBodyPreview(variant)"
-                    class="mb-0 whitespace-pre-wrap break-words text-xs text-n-slate-11"
-                  >
-                    <span class="font-medium text-n-slate-12">
-                      {{ t('WHATSAPP_TEMPLATES.PICKER.BODY') }}:
-                    </span>
-                    {{ getTemplateBodyPreview(variant) }}
-                  </p>
-                  <p
-                    v-if="getTemplateFooterPreview(variant)"
-                    class="mb-0 whitespace-pre-wrap break-words text-xs text-n-slate-11"
-                  >
-                    <span class="font-medium text-n-slate-12">
-                      {{ t('WHATSAPP_TEMPLATES.PICKER.FOOTER') }}:
-                    </span>
-                    {{ getTemplateFooterPreview(variant) }}
-                  </p>
-                  <div v-if="getTemplateButtons(variant).length">
-                    <p class="mb-0 text-xs font-medium text-n-slate-12">
-                      {{ t('WHATSAPP_TEMPLATES.PICKER.BUTTONS') }}
-                    </p>
-                    <ul
-                      class="mb-0 list-inside list-disc text-xs text-n-slate-11"
-                    >
-                      <li
-                        v-for="(button, index) in getTemplateButtons(variant)"
-                        :key="`${button.type}-${button.text}-${index}`"
-                      >
-                        {{ button.text || button.type }}
-                        <span v-if="button.url"> · {{ button.url }}</span>
-                        <span v-if="button.phone_number">
-                          · {{ button.phone_number }}
-                        </span>
-                      </li>
-                    </ul>
-                  </div>
-                  <div v-if="getTemplateCarouselCards(variant).length">
-                    <p class="mb-0 text-xs font-medium text-n-slate-12">
-                      {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.CAROUSEL.TITLE') }}
-                    </p>
-                    <div
-                      v-for="(card, index) in getTemplateCarouselCards(variant)"
-                      :key="`${variant.language}-carousel-${index}`"
-                      class="mt-1 border-t border-n-weak pt-2"
-                      data-test="template-carousel-card"
-                    >
-                      <p class="mb-1 text-xs font-medium text-n-slate-12">
-                        {{
-                          t(
-                            'WHATSAPP_TEMPLATES.MANAGEMENT.CAROUSEL.CARD_TITLE',
-                            { index: index + 1 }
-                          )
-                        }}
-                      </p>
-                      <p
-                        v-if="card.body_text"
-                        class="mb-0 whitespace-pre-wrap break-words text-xs text-n-slate-11"
-                      >
-                        {{ card.body_text }}
-                      </p>
-                      <p
-                        v-if="card.header_type"
-                        class="mb-0 text-xs text-n-slate-10"
-                      >
-                        {{ card.header_type }}
-                      </p>
-                      <ul
-                        v-if="card.buttons?.length"
-                        class="mb-0 list-inside list-disc text-xs text-n-slate-11"
-                      >
-                        <li
-                          v-for="(button, buttonIndex) in card.buttons"
-                          :key="buttonIndex"
-                        >
-                          {{ button.text || button.type }}
-                          <span v-if="button.url"> · {{ button.url }}</span>
-                          <span v-if="button.phone_number">
-                            · {{ button.phone_number }}
-                          </span>
-                        </li>
-                      </ul>
-                    </div>
-                  </div>
-                  <div
-                    v-if="getTemplateParameters(variant).length"
-                    class="flex flex-wrap gap-1"
-                  >
-                    <span
-                      v-for="parameter in getTemplateParameters(variant)"
-                      :key="`${templateGroup.name}-${variant.language}-${parameter}`"
-                      class="rounded-full bg-n-slate-3 px-1.5 py-0.5 text-[10px] font-medium text-n-slate-11"
-                    >
-                      {{ parameter }}
-                    </span>
-                  </div>
-                  <div
-                    v-if="
-                      variant.rejected_reason &&
-                      variant.rejected_reason !== 'NONE'
                     "
-                  >
-                    <p class="mb-0 text-xs font-medium text-n-ruby-11">
-                      {{
-                        t('WHATSAPP_TEMPLATES.MANAGEMENT.REJECTION_REASON', {
-                          language: getLanguageLabel(variant.language),
-                        })
-                      }}
-                    </p>
-                    <p
-                      class="mb-0 whitespace-pre-wrap break-words text-xs text-n-ruby-11"
-                    >
-                      {{ getRejectionReasonLabel(variant.rejected_reason) }}
-                    </p>
-                  </div>
-                </section>
-              </div>
-            </details>
+                    :disabled="updatingVisibility.has(row.name)"
+                    @update:model-value="updateTemplateVisibility(row, $event)"
+                  />
+                </div>
+              </template>
+            </DsTable>
           </div>
-        </div>
+        </main>
+
+        <footer v-if="filteredTemplates.length > 0" class="shrink-0">
+          <PaginationFooter
+            compact
+            :current-page="currentPage"
+            :total-items="filteredTemplates.length"
+            :items-per-page="ITEMS_PER_PAGE"
+            class="w-full"
+            @update:current-page="currentPage = $event"
+          />
+        </footer>
       </div>
-    </component>
+    </div>
 
     <CreateWhatsAppTemplateDialog ref="createDialogRef" :inbox-id="inbox.id" />
+
+    <Dialog
+      ref="previewDialogRef"
+      width="2xl"
+      overflow-y-auto
+      :title="previewDialogTitle"
+      :description="previewDialogDescription"
+      :show-confirm-button="false"
+      :show-cancel-button="false"
+      @close="closePreviewDialog"
+    >
+      <div
+        v-if="selectedTemplateForPreview"
+        class="space-y-4"
+        data-test="full-template-details"
+      >
+        <div
+          class="rounded-xl border border-n-weak bg-n-alpha-1 p-3 space-y-2"
+          data-test="template-display-name-section"
+        >
+          <div class="flex flex-wrap items-end gap-2">
+            <div class="min-w-0 flex-1">
+              <Input
+                v-model="previewDisplayNameDraft"
+                data-test="template-display-name-input"
+                :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.LABEL')"
+                :placeholder="
+                  t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.PLACEHOLDER')
+                "
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              color="slate"
+              data-test="save-display-name-button"
+              :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.SAVE')"
+              :disabled="!isDisplayNameDirty"
+              :is-loading="isSavingDisplayName"
+              @click="saveDisplayName"
+            />
+          </div>
+          <p class="mb-0 text-xs text-n-slate-10">
+            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.DISPLAY_NAME.HINT') }}
+          </p>
+        </div>
+
+        <div
+          v-if="selectedTemplateForPreview.variants.length > 1"
+          class="flex flex-wrap items-center gap-1.5"
+        >
+          <span class="text-xs font-medium text-n-slate-11">
+            {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_VARIANT_LABEL') }}:
+          </span>
+          <button
+            v-for="variant in selectedTemplateForPreview.variants"
+            :key="`selector-${variant.language}`"
+            type="button"
+            class="rounded-md border px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              activePreviewVariant?.language === variant.language
+                ? 'border-n-brand bg-n-brand/10 text-n-brand'
+                : 'border-n-weak bg-n-solid-1 text-n-slate-11 hover:text-n-slate-12'
+            "
+            @click="selectedPreviewVariantLanguage = variant.language"
+          >
+            {{ getLanguageLabel(variant.language) }}
+          </button>
+        </div>
+
+        <div class="divide-y divide-n-weak">
+          <section
+            v-for="variant in selectedTemplateForPreview.variants"
+            :key="`${selectedTemplateForPreview.name}-${variant.language}-details`"
+            class="space-y-2 py-3 first:pt-0 last:pb-0"
+            data-test="template-variant-details"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-medium text-n-slate-12">
+                {{ getLanguageLabel(variant.language) }}
+              </span>
+              <DsStatusDot
+                :status="getStatusDotTone(variant.status)"
+                :label="getStatusLabel(variant.status)"
+              />
+            </div>
+            <p
+              v-if="getTemplateHeaderPreview(variant)"
+              class="mb-0 whitespace-pre-wrap break-words text-sm text-n-slate-11"
+            >
+              <span class="font-medium text-n-slate-12">
+                {{ t('WHATSAPP_TEMPLATES.PICKER.HEADER') }}:
+              </span>
+              {{ getTemplateHeaderPreview(variant) }}
+            </p>
+            <p
+              v-if="getTemplateBodyPreview(variant)"
+              class="mb-0 whitespace-pre-wrap break-words text-sm text-n-slate-11"
+            >
+              <span class="font-medium text-n-slate-12">
+                {{ t('WHATSAPP_TEMPLATES.PICKER.BODY') }}:
+              </span>
+              {{ getTemplateBodyPreview(variant) }}
+            </p>
+            <p
+              v-if="getTemplateFooterPreview(variant)"
+              class="mb-0 whitespace-pre-wrap break-words text-sm text-n-slate-11"
+            >
+              <span class="font-medium text-n-slate-12">
+                {{ t('WHATSAPP_TEMPLATES.PICKER.FOOTER') }}:
+              </span>
+              {{ getTemplateFooterPreview(variant) }}
+            </p>
+            <div v-if="getTemplateButtons(variant).length">
+              <p class="mb-0 text-xs font-medium text-n-slate-12">
+                {{ t('WHATSAPP_TEMPLATES.PICKER.BUTTONS') }}
+              </p>
+              <ul class="mb-0 list-inside list-disc text-xs text-n-slate-11">
+                <li
+                  v-for="(button, index) in getTemplateButtons(variant)"
+                  :key="`${button.type}-${button.text}-${index}`"
+                >
+                  {{ button.text || button.type }}
+                  <span v-if="button.url"> · {{ button.url }}</span>
+                  <span v-if="button.phone_number">
+                    · {{ button.phone_number }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+            <div v-if="getTemplateCarouselCards(variant).length">
+              <p class="mb-0 text-xs font-medium text-n-slate-12">
+                {{ t('WHATSAPP_TEMPLATES.MANAGEMENT.CAROUSEL.TITLE') }}
+              </p>
+              <div
+                v-for="(card, index) in getTemplateCarouselCards(variant)"
+                :key="`${variant.language}-carousel-${index}`"
+                class="mt-1 border-t border-n-weak pt-2"
+                data-test="template-carousel-card"
+              >
+                <p class="mb-1 text-xs font-medium text-n-slate-12">
+                  {{
+                    t('WHATSAPP_TEMPLATES.MANAGEMENT.CAROUSEL.CARD_TITLE', {
+                      index: index + 1,
+                    })
+                  }}
+                </p>
+                <p
+                  v-if="card.body_text"
+                  class="mb-0 whitespace-pre-wrap break-words text-xs text-n-slate-11"
+                >
+                  {{ card.body_text }}
+                </p>
+                <p v-if="card.header_type" class="mb-0 text-xs text-n-slate-10">
+                  {{ card.header_type }}
+                </p>
+                <ul
+                  v-if="card.buttons?.length"
+                  class="mb-0 list-inside list-disc text-xs text-n-slate-11"
+                >
+                  <li
+                    v-for="(button, buttonIndex) in card.buttons"
+                    :key="buttonIndex"
+                  >
+                    {{ button.text || button.type }}
+                    <span v-if="button.url"> · {{ button.url }}</span>
+                    <span v-if="button.phone_number">
+                      · {{ button.phone_number }}
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <div
+              v-if="getTemplateParameters(variant).length"
+              class="flex flex-wrap gap-1"
+            >
+              <span
+                v-for="parameter in getTemplateParameters(variant)"
+                :key="`${selectedTemplateForPreview.name}-${variant.language}-${parameter}`"
+                class="rounded-md bg-n-alpha-2 px-2 py-0.5 text-xs font-medium text-n-slate-11"
+              >
+                {{ parameter }}
+              </span>
+            </div>
+            <div
+              v-if="
+                variant.rejected_reason && variant.rejected_reason !== 'NONE'
+              "
+            >
+              <p class="mb-0 text-xs font-medium text-n-ruby-11">
+                {{
+                  t('WHATSAPP_TEMPLATES.MANAGEMENT.REJECTION_REASON', {
+                    language: getLanguageLabel(variant.language),
+                  })
+                }}
+              </p>
+              <p
+                class="mb-0 whitespace-pre-wrap break-words text-xs text-n-ruby-11"
+              >
+                {{ getRejectionReasonLabel(variant.rejected_reason) }}
+              </p>
+            </div>
+          </section>
+        </div>
+
+        <p
+          v-if="previewEditDisabledReason"
+          data-test="edit-disabled-hint"
+          class="mb-0 rounded-lg bg-n-alpha-1 px-3 py-2 text-xs text-n-slate-11"
+        >
+          {{ previewEditDisabledReason }}
+        </p>
+      </div>
+
+      <template #footer>
+        <div
+          v-if="selectedTemplateForPreview"
+          class="flex w-full flex-wrap items-center justify-between gap-2"
+        >
+          <div>
+            <Button
+              v-if="canDeleteTemplate(selectedTemplateForPreview)"
+              variant="ghost"
+              color="ruby"
+              size="sm"
+              icon="i-lucide-trash-2"
+              data-test="delete-template-button"
+              :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.DELETE_ACTION')"
+              @click="openDeleteDialog(selectedTemplateForPreview)"
+            />
+          </div>
+          <div class="flex items-center gap-2">
+            <Button
+              variant="faded"
+              color="slate"
+              size="sm"
+              :label="t('DIALOG.BUTTONS.CLOSE')"
+              @click="previewDialogRef?.close()"
+            />
+            <span
+              v-tooltip.top="previewEditDisabledReason || undefined"
+              :title="previewEditDisabledReason || undefined"
+              class="inline-flex"
+            >
+              <Button
+                size="sm"
+                icon="i-lucide-pencil"
+                data-test="edit-template-button"
+                :label="t('WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_ACTION')"
+                :disabled="!canEditActivePreviewVariant"
+                @click="openEditDialog"
+              />
+            </span>
+          </div>
+        </div>
+      </template>
+    </Dialog>
 
     <Dialog
       ref="deleteDialogRef"
@@ -650,5 +938,5 @@ const getTemplateCarouselCards = template => {
       @confirm="deleteTemplate"
       @close="templatePendingDelete = null"
     />
-  </div>
+  </section>
 </template>

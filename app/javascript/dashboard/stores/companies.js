@@ -97,13 +97,29 @@ export const useCompaniesStore = createStore({
     },
 
     setActiveCompanyId(companyId) {
-      this.activeCompanyId = Number(companyId);
+      this.activeCompanyId =
+        companyId === null || companyId === undefined
+          ? null
+          : Number(companyId);
+    },
+
+    setActiveCompanyContext(companyId) {
+      const normalizedId =
+        companyId === null || companyId === undefined
+          ? null
+          : Number(companyId);
+      if (normalizedId === null) {
+        this.resetCompanyDetailState();
+        return;
+      }
+      if (this.activeCompanyId !== normalizedId) {
+        this.resetCompanyDetailState();
+        this.activeCompanyId = normalizedId;
+      }
     },
 
     ensureActiveCompanyContext(companyId) {
-      if (this.activeCompanyId === null) {
-        this.setActiveCompanyId(companyId);
-      }
+      this.setActiveCompanyContext(companyId);
     },
 
     upsertCompanyRecord(record) {
@@ -145,8 +161,8 @@ export const useCompaniesStore = createStore({
     },
 
     async show(id) {
+      this.ensureActiveCompanyContext(id);
       this.setUIFlag({ fetchingItem: true });
-      this.setActiveCompanyId(id);
       const activeCompanyId = Number(id);
       const requestToken = (this.companyDetailRequestToken || 0) + 1;
       this.companyDetailRequestToken = requestToken;
@@ -241,8 +257,8 @@ export const useCompaniesStore = createStore({
     },
 
     async deleteCompanyAvatar(companyId) {
-      this.setUIFlag({ deletingAvatar: true });
       this.ensureActiveCompanyContext(companyId);
+      this.setUIFlag({ deletingAvatar: true });
       try {
         const {
           data: { payload },
@@ -258,8 +274,8 @@ export const useCompaniesStore = createStore({
     },
 
     async getCompanyContacts(companyId, page = 1) {
-      this.setUIFlag({ fetchingContacts: true });
       this.ensureActiveCompanyContext(companyId);
+      this.setUIFlag({ fetchingContacts: true });
       const activeCompanyId = Number(companyId);
       const requestToken = (this.companyContactsRequestToken || 0) + 1;
       this.companyContactsRequestToken = requestToken;
@@ -285,15 +301,18 @@ export const useCompaniesStore = createStore({
       } catch (error) {
         return throwErrorMessage(error);
       } finally {
-        if (this.companyContactsRequestToken === requestToken) {
+        if (
+          this.companyContactsRequestToken === requestToken &&
+          this.activeCompanyId === activeCompanyId
+        ) {
           this.setUIFlag({ fetchingContacts: false });
         }
       }
     },
 
     async getCompanyNotes(companyId) {
-      this.setUIFlag({ fetchingNotes: true });
       this.ensureActiveCompanyContext(companyId);
+      this.setUIFlag({ fetchingNotes: true });
       const activeCompanyId = Number(companyId);
       const requestToken = (this.companyNotesRequestToken || 0) + 1;
       this.companyNotesRequestToken = requestToken;
@@ -326,8 +345,8 @@ export const useCompaniesStore = createStore({
     },
 
     async getCompanyConversations(companyId) {
-      this.setUIFlag({ fetchingConversations: true });
       this.ensureActiveCompanyContext(companyId);
+      this.setUIFlag({ fetchingConversations: true });
       const activeCompanyId = Number(companyId);
       const requestToken = (this.companyConversationsRequestToken || 0) + 1;
       this.companyConversationsRequestToken = requestToken;

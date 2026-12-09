@@ -1841,4 +1841,75 @@ describe('useSchedulingAppointmentFormStore', () => {
     expect(store.recordId).toBe(null);
     expect(store.mode).toBe('create');
   });
+
+  it('ignores stale loadContact responses and errors when superseded by a newer form or contact load', async () => {
+    const store = useSchedulingAppointmentFormStore();
+
+    let resolveFirst;
+    let resolveSecond;
+    SchedulingContactsAPI.get
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveSecond = resolve;
+        })
+      );
+
+    store.openCreate(
+      { resourceId: 101 },
+      { contactId: 9001, conversationId: 8001 }
+    );
+    const firstLoad = store.loadContact(9001);
+
+    // Supersede with a newer create form + contact fetch while 9001 is still in flight.
+    store.openCreate(
+      { resourceId: 101 },
+      { contactId: 9002, conversationId: 8002 }
+    );
+    const secondLoad = store.loadContact(9002);
+
+    resolveSecond({
+      data: {
+        payload: [
+          {
+            id: 9002,
+            first_name: 'Second',
+            full_name: 'Second Contact',
+            phone: '+77002222222',
+          },
+        ],
+      },
+    });
+    await secondLoad;
+
+    expect(store.form.contactId).toBe(9002);
+    expect(store.form.conversationId).toBe(8002);
+    expect(store.selectedContact?.id).toBe(9002);
+    expect(store.ui.isLoadingContacts).toBe(false);
+
+    // First request resolves AFTER second request -> must be ignored completely.
+    resolveFirst({
+      data: {
+        payload: [
+          {
+            id: 9001,
+            first_name: 'First',
+            full_name: 'First Contact',
+            phone: '+77001111111',
+          },
+        ],
+      },
+    });
+    const staleResult = await firstLoad;
+
+    expect(staleResult).toBeNull();
+    expect(store.form.contactId).toBe(9002);
+    expect(store.form.conversationId).toBe(8002);
+    expect(store.selectedContact?.id).toBe(9002);
+    expect(store.form.clientPhone).toBe('+77002222222');
+  });
 });

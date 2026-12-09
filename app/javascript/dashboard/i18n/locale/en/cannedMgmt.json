@@ -6,7 +6,7 @@
     "COUNT": "{n} template | {n} templates",
     "HEADER_BTN_TXT": "Add template",
     "LOADING": "Fetching templates...",
-    "SEARCH_PLACEHOLDER": "Search templates...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No templates found matching your search",
     "SEARCH_404": "There are no items matching this query.",
     "LIST": {

@@ -25,9 +25,7 @@ defineProps({
   <section
     class="relative flex flex-col items-center justify-center w-full h-full overflow-hidden"
   >
-    <div
-      class="relative w-full max-w-5xl mx-auto overflow-hidden h-full max-h-[28rem]"
-    >
+    <div class="relative w-full overflow-hidden h-full max-h-[28rem]">
       <div
         v-if="showBackdrop"
         class="w-full h-full space-y-4 overflow-y-hidden opacity-50 pointer-events-none"

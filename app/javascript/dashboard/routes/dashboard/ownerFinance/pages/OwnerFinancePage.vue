@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import OwnerFinanceAPI from 'dashboard/api/ownerFinance';
 import { useAlert } from 'dashboard/composables';
 import Button from 'dashboard/components-next/button/Button.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
 import Input from 'dashboard/components-next/input/Input.vue';
 import Select from 'dashboard/components-next/select/Select.vue';
@@ -967,7 +968,7 @@ const saveModal = () => {
 <template>
   <section
     data-test="owner-finance-page"
-    class="flex flex-col flex-1 min-h-0 overflow-y-auto bg-n-surface-1 text-n-slate-12"
+    class="flex flex-col flex-1 min-h-0 overflow-hidden bg-n-background text-n-slate-12"
   >
     <!-- Hidden file input for statement uploads -->
     <input
@@ -979,815 +980,419 @@ const saveModal = () => {
     />
 
     <!-- Top Header -->
-    <header class="border-b border-n-weak bg-n-solid-2 px-4 sm:px-6 py-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2.5">
-          <h1 class="text-lg font-semibold tracking-tight text-n-slate-12">
-            {{ UI.TITLE }}
-          </h1>
-          <span
-            class="inline-flex items-center rounded-md border border-n-weak bg-n-alpha-2 px-2 py-0.5 text-xs font-medium text-n-slate-11"
-          >
-            {{ UI.OWNER_BADGE }}
-          </span>
-          <span class="hidden sm:inline text-xs text-n-slate-10">
-            {{ UI.LOCAL_DB_NOTE }}
-          </span>
-        </div>
+    <DsPageHeader :title="UI.TITLE" :bordered="false" :sticky="false">
+      <template #title-actions>
+        <span
+          class="inline-flex shrink-0 items-center rounded-md border border-n-weak bg-n-alpha-2 px-2 py-0.5 text-xs font-medium text-n-slate-11"
+        >
+          {{ UI.OWNER_BADGE }}
+        </span>
+        <span class="hidden sm:inline text-xs text-n-slate-10">
+          {{ UI.LOCAL_DB_NOTE }}
+        </span>
+      </template>
+      <template #actions>
+        <select
+          v-model.number="selectedMonth"
+          data-test="owner-finance-month-select"
+          class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs font-medium text-n-slate-12"
+          @change="onPeriodChange"
+        >
+          <option v-for="m in MONTH_OPTIONS" :key="m.value" :value="m.value">
+            {{ m.label }}
+          </option>
+        </select>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <select
-            v-model.number="selectedMonth"
-            data-test="owner-finance-month-select"
-            class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs font-medium text-n-slate-12"
-            @change="onPeriodChange"
-          >
-            <option v-for="m in MONTH_OPTIONS" :key="m.value" :value="m.value">
-              {{ m.label }}
-            </option>
-          </select>
+        <select
+          v-model.number="selectedYear"
+          data-test="owner-finance-year-select"
+          class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs font-medium text-n-slate-12 tabular-nums"
+          @change="onPeriodChange"
+        >
+          <option v-for="yr in yearOptions" :key="yr" :value="yr">
+            {{ yr }}
+          </option>
+        </select>
 
-          <select
-            v-model.number="selectedYear"
-            data-test="owner-finance-year-select"
-            class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs font-medium text-n-slate-12 tabular-nums"
-            @change="onPeriodChange"
-          >
-            <option v-for="yr in yearOptions" :key="yr" :value="yr">
-              {{ yr }}
-            </option>
-          </select>
+        <Button
+          size="sm"
+          variant="faded"
+          color="slate"
+          icon="i-lucide-upload"
+          :label="isUploading ? UI.UPLOADING : UI.UPLOAD_STATEMENT"
+          :is-loading="isUploading"
+          @click="triggerFileUpload"
+        />
 
-          <Button
-            size="sm"
-            variant="faded"
-            color="slate"
-            icon="i-lucide-upload"
-            :label="isUploading ? UI.UPLOADING : UI.UPLOAD_STATEMENT"
-            :is-loading="isUploading"
-            @click="triggerFileUpload"
-          />
+        <Button
+          size="sm"
+          icon="i-lucide-plus"
+          :label="UI.ADD_DEADLINE"
+          @click="openNewDeadline"
+        />
+      </template>
+    </DsPageHeader>
 
-          <Button
-            size="sm"
-            icon="i-lucide-plus"
-            :label="UI.ADD_DEADLINE"
-            @click="openNewDeadline"
-          />
-        </div>
-      </div>
-
-      <!-- Navigation Tabs -->
-      <nav
-        class="mt-3.5 -mb-3.5 flex items-center gap-5 overflow-x-auto border-t border-n-weak pt-2.5"
+    <!-- Navigation Tabs -->
+    <nav
+      class="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-n-weak bg-n-surface-1 px-6 pt-1"
+    >
+      <button
+        type="button"
+        data-test="tab-overview"
+        class="pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
+        :class="
+          activeTab === 'overview'
+            ? 'border-n-brand text-n-slate-12'
+            : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
+        "
+        @click="activeTab = 'overview'"
       >
-        <button
-          type="button"
-          data-test="tab-overview"
-          class="pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
-          :class="
-            activeTab === 'overview'
-              ? 'border-n-brand text-n-slate-12'
-              : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
-          "
-          @click="activeTab = 'overview'"
-        >
-          {{ UI.TABS.OVERVIEW }}
-        </button>
+        {{ UI.TABS.OVERVIEW }}
+      </button>
 
-        <button
-          type="button"
-          data-test="tab-deadlines"
-          class="inline-flex items-center gap-1.5 pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
-          :class="
-            activeTab === 'deadlines'
-              ? 'border-n-brand text-n-slate-12'
-              : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
-          "
-          @click="activeTab = 'deadlines'"
-        >
-          <span>{{ UI.TABS.DEADLINES }}</span>
-          <span
-            v-if="kpis.urgent_deadlines_count > 0"
-            class="rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums bg-n-ruby-3 text-n-ruby-11"
-          >
-            {{ kpis.urgent_deadlines_count }}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-test="tab-transactions"
-          class="inline-flex items-center gap-1.5 pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
-          :class="
-            activeTab === 'transactions'
-              ? 'border-n-brand text-n-slate-12'
-              : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
-          "
-          @click="activeTab = 'transactions'"
-        >
-          <span>{{ UI.TABS.TRANSACTIONS }}</span>
-          <span
-            v-if="kpis.needs_review_count > 0"
-            class="rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums bg-n-amber-3 text-n-amber-11"
-          >
-            {{ kpis.needs_review_count }}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-test="tab-contracts"
-          class="pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
-          :class="
-            activeTab === 'contracts'
-              ? 'border-n-brand text-n-slate-12'
-              : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
-          "
-          @click="activeTab = 'contracts'"
-        >
-          {{ UI.TABS.CONTRACTS }}
-        </button>
-      </nav>
-    </header>
-
-    <!-- Loading & Error States -->
-    <div
-      v-if="isLoading && !dashboard"
-      class="flex flex-1 items-center justify-center gap-2.5 py-16 text-sm text-n-slate-11"
-    >
-      <Spinner />
-      <span>{{ UI.LOADING }}</span>
-    </div>
-
-    <div
-      v-else-if="loadError && !dashboard"
-      class="mx-auto my-12 max-w-md rounded-xl border border-n-weak bg-n-solid-2 p-6 text-center"
-    >
-      <p class="text-sm font-medium text-n-slate-12">
-        {{ UI.ERROR_TITLE }}
-      </p>
-      <p class="mt-1 text-xs text-n-slate-11">
-        {{ loadError }}
-      </p>
-      <div class="mt-4 flex justify-center">
-        <Button size="sm" :label="UI.RETRY" @click="fetchDashboard" />
-      </div>
-    </div>
-
-    <!-- Main Content -->
-    <div
-      v-else-if="dashboard"
-      class="mx-auto w-full max-w-[1440px] px-4 sm:px-6 py-5 space-y-5"
-    >
-      <!-- Divided KPI Strip (anti-slop house rule: 1px borders, lead figure larger, tabular-nums, no icons/sparklines) -->
-      <div
-        data-test="owner-finance-kpi-strip"
-        class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 rounded-xl border border-n-weak bg-n-solid-2 divide-y sm:divide-y-0 sm:divide-x divide-n-weak"
+      <button
+        type="button"
+        data-test="tab-deadlines"
+        class="inline-flex items-center gap-1.5 pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
+        :class="
+          activeTab === 'deadlines'
+            ? 'border-n-brand text-n-slate-12'
+            : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
+        "
+        @click="activeTab = 'deadlines'"
       >
-        <div class="p-4">
-          <div class="text-xs font-medium text-n-slate-11">
-            {{ UI.KPI.FREE_CASH }}
-          </div>
-          <div
-            class="mt-1 text-2xl font-semibold tracking-tight tabular-nums"
-            :class="
-              Number(kpis.free_cash_kzt || 0) < 0
-                ? 'text-n-ruby-11'
-                : 'text-n-slate-12'
-            "
-          >
-            {{ formatKzt(kpis.free_cash_kzt) }}
-          </div>
-          <div
-            class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
-          >
-            <span>
-              {{ UI.KPI.ON_ACCOUNTS }}
-              <strong class="font-medium text-n-slate-11">
-                {{ formatKzt(kpis.total_balance_kzt) }}
-              </strong>
-            </span>
-            <span>
-              {{ UI.KPI.COMMITTED_30D }}
-              <strong class="font-medium text-n-slate-11">
-                {{ formatKzt(kpis.committed_outflow_30d_kzt) }}
-              </strong>
-            </span>
-          </div>
-        </div>
+        <span>{{ UI.TABS.DEADLINES }}</span>
+        <span
+          v-if="kpis.urgent_deadlines_count > 0"
+          class="rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums bg-n-ruby-3 text-n-ruby-11"
+        >
+          {{ kpis.urgent_deadlines_count }}
+        </span>
+      </button>
 
-        <div class="p-4">
-          <div class="text-xs font-medium text-n-slate-11">
-            {{ UI.KPI.EXPECTED_30D }}
-          </div>
-          <div
-            class="mt-1 text-xl font-semibold tracking-tight text-n-slate-12 tabular-nums"
-          >
-            {{ formatKzt(kpis.expected_inflow_30d_kzt) }}
-          </div>
-          <div
-            class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
-          >
-            <span>
-              {{ UI.KPI.CONTRACTS_MRR }}
-              <strong class="font-medium text-n-teal-11">
-                {{ formatKzt(kpis.live_contracts_mrr_kzt) }}
-              </strong>
-            </span>
-            <span v-if="kpis.rebill_soon_count > 0">
-              {{ UI.KPI.REBILL_CLIENTS }}
-              <strong class="font-medium text-n-amber-11">
-                {{ formatKzt(kpis.rebill_soon_kzt) }}
-              </strong>
-            </span>
-          </div>
-        </div>
-
-        <div class="p-4">
-          <div class="text-xs font-medium text-n-slate-11">
-            {{ UI.KPI.PERIOD_PROFIT }}
-          </div>
-          <div
-            class="mt-1 text-xl font-semibold tracking-tight tabular-nums"
-            :class="
-              Number(kpis.month_net_profit_kzt || 0) >= 0
-                ? 'text-n-teal-11'
-                : 'text-n-ruby-11'
-            "
-          >
-            {{ formatKzt(kpis.month_net_profit_kzt) }}
-          </div>
-          <div
-            class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
-          >
-            <span>
-              {{ UI.KPI.REVENUE }}
-              <strong class="font-medium text-n-slate-11">
-                {{ formatKzt(kpis.month_revenue_kzt) }}
-              </strong>
-            </span>
-            <span>
-              {{ UI.KPI.EXPENSES }}
-              <strong class="font-medium text-n-slate-11">
-                {{ formatKzt(kpis.month_expenses_kzt) }}
-              </strong>
-            </span>
-          </div>
-        </div>
-
-        <div class="p-4">
-          <div class="text-xs font-medium text-n-slate-11">
-            {{ UI.KPI.RADAR_AND_CARDS }}
-          </div>
-          <div class="mt-1 flex items-baseline gap-3 tabular-nums">
-            <button
-              type="button"
-              class="text-left hover:underline"
-              @click="activeTab = 'deadlines'"
-            >
-              <span class="text-xs text-n-slate-10">
-                {{ UI.KPI.URGENT_DEADLINES }}
-              </span>
-              <strong
-                class="ml-1 text-lg font-semibold"
-                :class="
-                  kpis.urgent_deadlines_count > 0
-                    ? 'text-n-ruby-11'
-                    : 'text-n-slate-12'
-                "
-              >
-                {{ kpis.urgent_deadlines_count || 0 }}
-              </strong>
-            </button>
-            <button
-              type="button"
-              class="text-left hover:underline"
-              @click="activeTab = 'transactions'"
-            >
-              <span class="text-xs text-n-slate-10">
-                {{ UI.KPI.NEEDS_REVIEW }}
-              </span>
-              <strong
-                class="ml-1 text-lg font-semibold"
-                :class="
-                  kpis.needs_review_count > 0
-                    ? 'text-n-amber-11'
-                    : 'text-n-slate-12'
-                "
-              >
-                {{ kpis.needs_review_count || 0 }}
-              </strong>
-            </button>
-          </div>
-          <div class="mt-1.5 text-xs text-n-slate-10">
-            {{ UI.DEADLINES.REMIND_HINT }}
-          </div>
-        </div>
-      </div>
-
-      <!-- TAB 1: OVERVIEW -->
-      <div v-if="activeTab === 'overview'" class="space-y-5">
-        <div
+      <button
+        type="button"
+        data-test="tab-transactions"
+        class="inline-flex items-center gap-1.5 pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
+        :class="
+          activeTab === 'transactions'
+            ? 'border-n-brand text-n-slate-12'
+            : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
+        "
+        @click="activeTab = 'transactions'"
+      >
+        <span>{{ UI.TABS.TRANSACTIONS }}</span>
+        <span
           v-if="kpis.needs_review_count > 0"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-solid-2 px-4 py-3"
+          class="rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums bg-n-amber-3 text-n-amber-11"
         >
-          <div class="text-sm text-n-slate-12">
-            <span>{{ UI.OVERVIEW.REVIEW_BANNER_PREFIX }}</span>
-            <strong class="ml-1 font-semibold text-n-amber-11 tabular-nums">
-              {{ kpis.needs_review_count }}
-            </strong>
-          </div>
-          <Button
-            size="sm"
-            variant="faded"
-            color="amber"
-            :label="UI.OVERVIEW.REVIEW_BANNER_ACTION"
-            @click="activeTab = 'transactions'"
-          />
-        </div>
+          {{ kpis.needs_review_count }}
+        </span>
+      </button>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <!-- Left: Upcoming Deadlines 30d -->
-          <div class="lg:col-span-7 space-y-5">
-            <div class="rounded-xl border border-n-weak bg-n-solid-2">
-              <div
-                class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
-              >
-                <h2 class="text-sm font-semibold text-n-slate-12">
-                  {{ UI.OVERVIEW.UPCOMING_TITLE }}
-                </h2>
-                <button
-                  type="button"
-                  class="text-xs font-medium text-n-brand hover:underline"
-                  @click="activeTab = 'deadlines'"
-                >
-                  {{ UI.OVERVIEW.ALL_DEADLINES_LINK }}
-                </button>
-              </div>
+      <button
+        type="button"
+        data-test="tab-contracts"
+        class="pb-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition-colors"
+        :class="
+          activeTab === 'contracts'
+            ? 'border-n-brand text-n-slate-12'
+            : 'border-transparent text-n-slate-11 hover:text-n-slate-12'
+        "
+        @click="activeTab = 'contracts'"
+      >
+        {{ UI.TABS.CONTRACTS }}
+      </button>
+    </nav>
 
-              <div
-                v-if="!upcomingDeadlines30d.length"
-                class="px-4 py-8 text-center text-sm text-n-slate-10"
-              >
-                {{ UI.OVERVIEW.NO_UPCOMING }}
-              </div>
+    <div
+      data-test="owner-finance-scroll-body"
+      class="min-h-0 flex-1 overflow-y-auto"
+    >
+      <!-- Loading & Error States -->
+      <div
+        v-if="isLoading && !dashboard"
+        class="flex flex-1 items-center justify-center gap-2.5 py-16 text-sm text-n-slate-11"
+      >
+        <Spinner />
+        <span>{{ UI.LOADING }}</span>
+      </div>
 
-              <div v-else class="divide-y divide-n-weak">
-                <div
-                  v-for="dl in upcomingDeadlines30d"
-                  :key="dl.id"
-                  class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3"
-                >
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span
-                        class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums"
-                        :class="deadlineDaysBadge(dl).classes"
-                      >
-                        {{ deadlineDaysBadge(dl).text }}
-                      </span>
-                      <span
-                        class="rounded bg-n-alpha-2 px-1.5 py-0.5 text-[11px] text-n-slate-11"
-                      >
-                        {{
-                          DEADLINE_CATEGORY_LABELS[dl.category] || dl.category
-                        }}
-                      </span>
-                      <span
-                        v-if="dl.payer_mode === 'rebill_client'"
-                        class="rounded bg-n-amber-3 px-1.5 py-0.5 text-[11px] font-medium text-n-amber-11"
-                      >
-                        {{ UI.DEADLINES.REBILL_TAG }}
-                      </span>
-                    </div>
-                    <div
-                      class="mt-1 truncate text-sm font-medium text-n-slate-12"
-                    >
-                      {{ dl.title }}
-                    </div>
-                    <div
-                      class="mt-0.5 flex flex-wrap gap-x-2.5 text-xs text-n-slate-10"
-                    >
-                      <span class="tabular-nums">{{
-                        formatDateRu(dl.due_on)
-                      }}</span>
-                      <span v-if="dl.related_domain">{{
-                        dl.related_domain
-                      }}</span>
-                      <span v-if="dl.client_name">{{ dl.client_name }}</span>
-                      <span v-if="dl.provider">{{ dl.provider }}</span>
-                    </div>
-                  </div>
-
-                  <div
-                    class="flex items-center justify-between sm:justify-end gap-3"
-                  >
-                    <div class="text-right tabular-nums">
-                      <div class="text-sm font-semibold text-n-slate-12">
-                        {{
-                          dl.amount > 0
-                            ? formatMoney(dl.amount, dl.currency)
-                            : '—'
-                        }}
-                      </div>
-                      <div class="text-[11px] text-n-slate-10">
-                        {{ RECURRENCE_SHORT[dl.recurrence] || dl.recurrence }}
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="faded"
-                        color="slate"
-                        :label="UI.OVERVIEW.COMPLETE_BTN"
-                        @click="completeDeadlineItem(dl)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        icon="i-lucide-pencil"
-                        @click="openEditDeadline(dl)"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 12-Month P&L Table -->
-            <div class="rounded-xl border border-n-weak bg-n-solid-2">
-              <div class="border-b border-n-weak px-4 py-3">
-                <h2 class="text-sm font-semibold text-n-slate-12">
-                  {{ UI.OVERVIEW.YEAR_PNL_TITLE }}
-                </h2>
-              </div>
-              <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                  <thead>
-                    <tr class="border-b border-n-weak text-n-slate-10">
-                      <th class="px-4 py-2 font-medium">
-                        {{ UI.OVERVIEW.COL_MONTH }}
-                      </th>
-                      <th class="px-4 py-2 text-right font-medium">
-                        {{ UI.OVERVIEW.COL_REV }}
-                      </th>
-                      <th class="px-4 py-2 text-right font-medium">
-                        {{ UI.OVERVIEW.COL_EXP }}
-                      </th>
-                      <th class="px-4 py-2 text-right font-medium">
-                        {{ UI.OVERVIEW.COL_NET }}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-n-weak tabular-nums">
-                    <tr
-                      v-for="row in monthlySeries"
-                      :key="row.month"
-                      class="cursor-pointer transition-colors hover:bg-n-alpha-1"
-                      :class="
-                        selectedMonth === row.month
-                          ? 'bg-n-alpha-2 font-medium'
-                          : ''
-                      "
-                      @click="selectMonthFromTable(row.month)"
-                    >
-                      <td class="px-4 py-2 text-n-slate-12">
-                        {{ monthShortName(row.month) }}
-                      </td>
-                      <td class="px-4 py-2 text-right text-n-slate-12">
-                        {{ formatKzt(row.revenue_kzt) }}
-                      </td>
-                      <td class="px-4 py-2 text-right text-n-slate-11">
-                        {{ formatKzt(row.expenses_kzt) }}
-                      </td>
-                      <td
-                        class="px-4 py-2 text-right font-medium"
-                        :class="
-                          row.net_profit_kzt >= 0
-                            ? 'text-n-teal-11'
-                            : 'text-n-ruby-11'
-                        "
-                      >
-                        {{ formatKzt(row.net_profit_kzt) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          <!-- Right: Business Accounts & Expense Breakdown -->
-          <div class="lg:col-span-5 space-y-5">
-            <div class="rounded-xl border border-n-weak bg-n-solid-2">
-              <div
-                class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
-              >
-                <h2 class="text-sm font-semibold text-n-slate-12">
-                  {{ UI.OVERVIEW.ACCOUNTS_TITLE }}
-                </h2>
-                <Button
-                  size="xs"
-                  variant="faded"
-                  color="slate"
-                  icon="i-lucide-plus"
-                  :label="UI.ADD_ACCOUNT"
-                  @click="openNewAccount"
-                />
-              </div>
-
-              <div
-                v-if="!accounts.length"
-                class="px-4 py-6 text-center text-sm text-n-slate-10"
-              >
-                {{ UI.OVERVIEW.NO_ACCOUNTS }}
-              </div>
-
-              <div v-else class="divide-y divide-n-weak">
-                <div v-if="businessAccounts.length" class="p-4 space-y-2.5">
-                  <div
-                    class="text-[11px] font-medium uppercase tracking-wide text-n-slate-10"
-                  >
-                    {{ UI.OVERVIEW.BUSINESS_ACCOUNTS_SUB }}
-                  </div>
-                  <div
-                    v-for="acc in businessAccounts"
-                    :key="acc.id"
-                    class="flex items-center justify-between gap-2 text-sm"
-                  >
-                    <div class="min-w-0">
-                      <div class="truncate font-medium text-n-slate-12">
-                        {{ acc.name }}
-                      </div>
-                      <div class="text-xs text-n-slate-10">
-                        {{ acc.currency }}
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <div class="text-right tabular-nums">
-                        <div class="font-semibold text-n-slate-12">
-                          {{ formatMoney(acc.current_balance, acc.currency) }}
-                        </div>
-                        <div
-                          v-if="acc.currency !== 'KZT'"
-                          class="text-[11px] text-n-slate-10"
-                        >
-                          {{ formatKzt(acc.balance_kzt) }}
-                        </div>
-                      </div>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        icon="i-lucide-pencil"
-                        @click="openEditAccount(acc)"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="personalFilterAccounts.length" class="p-4 space-y-2">
-                  <div class="text-[11px] font-medium text-n-slate-10">
-                    {{ UI.OVERVIEW.PERSONAL_CARDS_SUB }}
-                  </div>
-                  <div
-                    v-for="acc in personalFilterAccounts"
-                    :key="acc.id"
-                    class="flex items-center justify-between gap-2 text-xs text-n-slate-11"
-                  >
-                    <span class="truncate">{{ acc.name }}</span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      color="slate"
-                      icon="i-lucide-pencil"
-                      @click="openEditAccount(acc)"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Expense Breakdown -->
-            <div class="rounded-xl border border-n-weak bg-n-solid-2">
-              <div class="border-b border-n-weak px-4 py-3">
-                <h2 class="text-sm font-semibold text-n-slate-12">
-                  {{ UI.OVERVIEW.EXPENSE_STRUCTURE_TITLE }}
-                </h2>
-              </div>
-
-              <div
-                v-if="!expenseBreakdown.length"
-                class="px-4 py-6 text-center text-sm text-n-slate-10"
-              >
-                {{ UI.OVERVIEW.NO_EXPENSES }}
-              </div>
-
-              <div v-else class="p-4 space-y-3">
-                <div
-                  v-for="item in expenseBreakdown"
-                  :key="item.category"
-                  class="space-y-1"
-                >
-                  <div class="flex items-center justify-between gap-2 text-xs">
-                    <span class="truncate text-n-slate-12">{{
-                      item.label
-                    }}</span>
-                    <span
-                      class="shrink-0 font-medium text-n-slate-12 tabular-nums"
-                    >
-                      {{ formatKzt(item.amount_kzt) }}
-                      <span class="ml-1 text-n-slate-10">
-                        {{
-                          totalExpensesBreakdownKzt > 0
-                            ? `${Math.round((item.amount_kzt / totalExpensesBreakdownKzt) * 100)}%`
-                            : '0%'
-                        }}
-                      </span>
-                    </span>
-                  </div>
-                  <progress
-                    class="block h-1.5 w-full overflow-hidden rounded bg-n-alpha-2 accent-n-brand"
-                    :value="item.amount_kzt"
-                    :max="maxExpenseCategoryKzt"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
+      <div
+        v-else-if="loadError && !dashboard"
+        class="mx-auto my-12 max-w-md rounded-xl border border-n-weak bg-n-solid-2 p-6 text-center"
+      >
+        <p class="text-sm font-medium text-n-slate-12">
+          {{ UI.ERROR_TITLE }}
+        </p>
+        <p class="mt-1 text-xs text-n-slate-11">
+          {{ loadError }}
+        </p>
+        <div class="mt-4 flex justify-center">
+          <Button size="sm" :label="UI.RETRY" @click="fetchDashboard" />
         </div>
       </div>
 
-      <!-- TAB 2: DEADLINES RADAR -->
-      <div v-else-if="activeTab === 'deadlines'" class="space-y-4">
-        <div class="rounded-xl border border-n-weak bg-n-solid-2 p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5">
+      <!-- Main Content -->
+      <div v-else-if="dashboard" class="w-full px-6 py-5 space-y-5">
+        <!-- Divided KPI Strip (anti-slop house rule: 1px borders, lead figure larger, tabular-nums, no icons/sparklines) -->
+        <div
+          data-test="owner-finance-kpi-strip"
+          class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 rounded-xl border border-n-weak bg-n-solid-2 divide-y sm:divide-y-0 sm:divide-x divide-n-weak"
+        >
+          <div class="p-4">
+            <div class="text-xs font-medium text-n-slate-11">
+              {{ UI.KPI.FREE_CASH }}
+            </div>
+            <div
+              class="mt-1 text-2xl font-semibold tracking-tight tabular-nums"
+              :class="
+                Number(kpis.free_cash_kzt || 0) < 0
+                  ? 'text-n-ruby-11'
+                  : 'text-n-slate-12'
+              "
+            >
+              {{ formatKzt(kpis.free_cash_kzt) }}
+            </div>
+            <div
+              class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
+            >
+              <span>
+                {{ UI.KPI.ON_ACCOUNTS }}
+                <strong class="font-medium text-n-slate-11">
+                  {{ formatKzt(kpis.total_balance_kzt) }}
+                </strong>
+              </span>
+              <span>
+                {{ UI.KPI.COMMITTED_30D }}
+                <strong class="font-medium text-n-slate-11">
+                  {{ formatKzt(kpis.committed_outflow_30d_kzt) }}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="p-4">
+            <div class="text-xs font-medium text-n-slate-11">
+              {{ UI.KPI.EXPECTED_30D }}
+            </div>
+            <div
+              class="mt-1 text-xl font-semibold tracking-tight text-n-slate-12 tabular-nums"
+            >
+              {{ formatKzt(kpis.expected_inflow_30d_kzt) }}
+            </div>
+            <div
+              class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
+            >
+              <span>
+                {{ UI.KPI.CONTRACTS_MRR }}
+                <strong class="font-medium text-n-teal-11">
+                  {{ formatKzt(kpis.live_contracts_mrr_kzt) }}
+                </strong>
+              </span>
+              <span v-if="kpis.rebill_soon_count > 0">
+                {{ UI.KPI.REBILL_CLIENTS }}
+                <strong class="font-medium text-n-amber-11">
+                  {{ formatKzt(kpis.rebill_soon_kzt) }}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="p-4">
+            <div class="text-xs font-medium text-n-slate-11">
+              {{ UI.KPI.PERIOD_PROFIT }}
+            </div>
+            <div
+              class="mt-1 text-xl font-semibold tracking-tight tabular-nums"
+              :class="
+                Number(kpis.month_net_profit_kzt || 0) >= 0
+                  ? 'text-n-teal-11'
+                  : 'text-n-ruby-11'
+              "
+            >
+              {{ formatKzt(kpis.month_net_profit_kzt) }}
+            </div>
+            <div
+              class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-n-slate-10 tabular-nums"
+            >
+              <span>
+                {{ UI.KPI.REVENUE }}
+                <strong class="font-medium text-n-slate-11">
+                  {{ formatKzt(kpis.month_revenue_kzt) }}
+                </strong>
+              </span>
+              <span>
+                {{ UI.KPI.EXPENSES }}
+                <strong class="font-medium text-n-slate-11">
+                  {{ formatKzt(kpis.month_expenses_kzt) }}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="p-4">
+            <div class="text-xs font-medium text-n-slate-11">
+              {{ UI.KPI.RADAR_AND_CARDS }}
+            </div>
+            <div class="mt-1 flex items-baseline gap-3 tabular-nums">
               <button
-                v-for="chip in DEADLINE_CATEGORY_FILTERS"
-                :key="chip.code"
                 type="button"
-                class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
-                :class="
-                  deadlineCategoryFilter === chip.code
-                    ? 'border-n-brand bg-n-alpha-2 text-n-slate-12'
-                    : 'border-n-weak bg-n-surface-1 text-n-slate-11 hover:text-n-slate-12'
-                "
-                @click="deadlineCategoryFilter = chip.code"
+                class="text-left hover:underline"
+                @click="activeTab = 'deadlines'"
               >
-                {{ chip.label }}
+                <span class="text-xs text-n-slate-10">
+                  {{ UI.KPI.URGENT_DEADLINES }}
+                </span>
+                <strong
+                  class="ml-1 text-lg font-semibold"
+                  :class="
+                    kpis.urgent_deadlines_count > 0
+                      ? 'text-n-ruby-11'
+                      : 'text-n-slate-12'
+                  "
+                >
+                  {{ kpis.urgent_deadlines_count || 0 }}
+                </strong>
+              </button>
+              <button
+                type="button"
+                class="text-left hover:underline"
+                @click="activeTab = 'transactions'"
+              >
+                <span class="text-xs text-n-slate-10">
+                  {{ UI.KPI.NEEDS_REVIEW }}
+                </span>
+                <strong
+                  class="ml-1 text-lg font-semibold"
+                  :class="
+                    kpis.needs_review_count > 0
+                      ? 'text-n-amber-11'
+                      : 'text-n-slate-12'
+                  "
+                >
+                  {{ kpis.needs_review_count || 0 }}
+                </strong>
               </button>
             </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-              <Button
-                size="xs"
-                variant="faded"
-                color="slate"
-                icon="i-lucide-bell"
-                :label="UI.DEADLINES.RUN_REMINDERS_BTN"
-                :is-loading="isRunningReminders"
-                @click="triggerDeadlineReminders"
-              />
-              <Button
-                size="xs"
-                icon="i-lucide-plus"
-                :label="UI.ADD_DEADLINE"
-                @click="openNewDeadline"
-              />
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <input
-              v-model="deadlineSearch"
-              type="search"
-              :placeholder="UI.DEADLINES.SEARCH_PLACEHOLDER"
-              class="!mb-0 !h-8 w-full sm:w-80 rounded-lg border border-n-weak bg-n-surface-1 px-3 text-xs text-n-slate-12"
-            />
-            <div
-              class="flex flex-wrap items-center gap-4 text-xs text-n-slate-11"
-            >
-              <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  v-model="deadlineOnlyRebill"
-                  type="checkbox"
-                  class="rounded border-n-weak"
-                />
-                <span>{{ UI.DEADLINES.ONLY_REBILL }}</span>
-              </label>
-              <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  v-model="deadlineShowCompleted"
-                  type="checkbox"
-                  class="rounded border-n-weak"
-                />
-                <span>{{ UI.DEADLINES.SHOW_COMPLETED }}</span>
-              </label>
+            <div class="mt-1.5 text-xs text-n-slate-10">
+              {{ UI.DEADLINES.REMIND_HINT }}
             </div>
           </div>
         </div>
 
-        <div
-          class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
-        >
+        <!-- TAB 1: OVERVIEW -->
+        <div v-if="activeTab === 'overview'" class="space-y-5">
           <div
-            v-if="!filteredDeadlines.length"
-            class="px-4 py-10 text-center text-sm text-n-slate-10"
+            v-if="kpis.needs_review_count > 0"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-solid-2 px-4 py-3"
           >
-            {{ UI.DEADLINES.EMPTY }}
+            <div class="text-sm text-n-slate-12">
+              <span>{{ UI.OVERVIEW.REVIEW_BANNER_PREFIX }}</span>
+              <strong class="ml-1 font-semibold text-n-amber-11 tabular-nums">
+                {{ kpis.needs_review_count }}
+              </strong>
+            </div>
+            <Button
+              size="sm"
+              variant="faded"
+              color="amber"
+              :label="UI.OVERVIEW.REVIEW_BANNER_ACTION"
+              @click="activeTab = 'transactions'"
+            />
           </div>
 
-          <template v-else>
-            <!-- Desktop table -->
-            <div class="hidden md:block overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead>
-                  <tr class="border-b border-n-weak text-xs text-n-slate-10">
-                    <th class="px-4 py-2.5 font-medium">
-                      {{ UI.DEADLINES.COL_DEADLINE }}
-                    </th>
-                    <th class="px-3 py-2.5 font-medium">
-                      {{ UI.DEADLINES.COL_CATEGORY }}
-                    </th>
-                    <th class="px-3 py-2.5 font-medium">
-                      {{ UI.DEADLINES.COL_PAYER }}
-                    </th>
-                    <th class="px-3 py-2.5 font-medium">
-                      {{ UI.DEADLINES.COL_DUE }}
-                    </th>
-                    <th class="px-3 py-2.5 text-right font-medium">
-                      {{ UI.DEADLINES.COL_AMOUNT }}
-                    </th>
-                    <th class="px-4 py-2.5 text-right font-medium">
-                      {{ UI.DEADLINES.COL_ACTIONS }}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-n-weak">
-                  <tr
-                    v-for="dl in filteredDeadlines"
-                    :key="dl.id"
-                    class="hover:bg-n-alpha-1"
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <!-- Left: Upcoming Deadlines 30d -->
+            <div class="lg:col-span-7 space-y-5">
+              <div class="rounded-xl border border-n-weak bg-n-solid-2">
+                <div
+                  class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+                >
+                  <h2 class="text-sm font-semibold text-n-slate-12">
+                    {{ UI.OVERVIEW.UPCOMING_TITLE }}
+                  </h2>
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-n-brand hover:underline"
+                    @click="activeTab = 'deadlines'"
                   >
-                    <td class="px-4 py-3">
-                      <div class="font-medium text-n-slate-12">
+                    {{ UI.OVERVIEW.ALL_DEADLINES_LINK }}
+                  </button>
+                </div>
+
+                <div
+                  v-if="!upcomingDeadlines30d.length"
+                  class="px-4 py-8 text-center text-sm text-n-slate-10"
+                >
+                  {{ UI.OVERVIEW.NO_UPCOMING }}
+                </div>
+
+                <div v-else class="divide-y divide-n-weak">
+                  <div
+                    v-for="dl in upcomingDeadlines30d"
+                    :key="dl.id"
+                    class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span
+                          class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums"
+                          :class="deadlineDaysBadge(dl).classes"
+                        >
+                          {{ deadlineDaysBadge(dl).text }}
+                        </span>
+                        <span
+                          class="rounded bg-n-alpha-2 px-1.5 py-0.5 text-[11px] text-n-slate-11"
+                        >
+                          {{
+                            DEADLINE_CATEGORY_LABELS[dl.category] || dl.category
+                          }}
+                        </span>
+                        <span
+                          v-if="dl.payer_mode === 'rebill_client'"
+                          class="rounded bg-n-amber-3 px-1.5 py-0.5 text-[11px] font-medium text-n-amber-11"
+                        >
+                          {{ UI.DEADLINES.REBILL_TAG }}
+                        </span>
+                      </div>
+                      <div
+                        class="mt-1 truncate text-sm font-medium text-n-slate-12"
+                      >
                         {{ dl.title }}
                       </div>
                       <div
                         class="mt-0.5 flex flex-wrap gap-x-2.5 text-xs text-n-slate-10"
                       >
+                        <span class="tabular-nums">{{
+                          formatDateRu(dl.due_on)
+                        }}</span>
                         <span v-if="dl.related_domain">{{
                           dl.related_domain
                         }}</span>
                         <span v-if="dl.client_name">{{ dl.client_name }}</span>
                         <span v-if="dl.provider">{{ dl.provider }}</span>
                       </div>
-                    </td>
-                    <td class="px-3 py-3 text-xs text-n-slate-11">
-                      {{ DEADLINE_CATEGORY_LABELS[dl.category] || dl.category }}
-                    </td>
-                    <td class="px-3 py-3 text-xs">
-                      <span
-                        class="inline-flex rounded px-1.5 py-0.5 font-medium"
-                        :class="
-                          dl.payer_mode === 'rebill_client'
-                            ? 'bg-n-amber-3 text-n-amber-11'
-                            : 'bg-n-alpha-2 text-n-slate-11'
-                        "
-                      >
-                        {{ PAYER_MODE_SHORT[dl.payer_mode] || dl.payer_mode }}
-                      </span>
-                    </td>
-                    <td class="px-3 py-3 tabular-nums">
-                      <div class="text-xs font-medium text-n-slate-12">
-                        {{ formatDateRu(dl.due_on) }}
+                    </div>
+
+                    <div
+                      class="flex items-center justify-between sm:justify-end gap-3"
+                    >
+                      <div class="text-right tabular-nums">
+                        <div class="text-sm font-semibold text-n-slate-12">
+                          {{
+                            dl.amount > 0
+                              ? formatMoney(dl.amount, dl.currency)
+                              : '—'
+                          }}
+                        </div>
+                        <div class="text-[11px] text-n-slate-10">
+                          {{ RECURRENCE_SHORT[dl.recurrence] || dl.recurrence }}
+                        </div>
                       </div>
-                      <span
-                        class="mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium"
-                        :class="deadlineDaysBadge(dl).classes"
-                      >
-                        {{ deadlineDaysBadge(dl).text }}
-                      </span>
-                    </td>
-                    <td class="px-3 py-3 text-right tabular-nums">
-                      <div class="font-semibold text-n-slate-12">
-                        {{
-                          dl.amount > 0
-                            ? formatMoney(dl.amount, dl.currency)
-                            : '—'
-                        }}
-                      </div>
-                      <div class="text-[11px] text-n-slate-10">
-                        {{ RECURRENCE_SHORT[dl.recurrence] || dl.recurrence }}
-                      </div>
-                    </td>
-                    <td class="px-4 py-3 text-right">
-                      <div class="inline-flex items-center gap-1">
+                      <div class="flex items-center gap-1">
                         <Button
-                          v-if="dl.status === 'active'"
                           size="xs"
                           variant="faded"
                           color="slate"
@@ -1801,12 +1406,850 @@ const saveModal = () => {
                           icon="i-lucide-pencil"
                           @click="openEditDeadline(dl)"
                         />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 12-Month P&L Table -->
+              <div class="rounded-xl border border-n-weak bg-n-solid-2">
+                <div class="border-b border-n-weak px-4 py-3">
+                  <h2 class="text-sm font-semibold text-n-slate-12">
+                    {{ UI.OVERVIEW.YEAR_PNL_TITLE }}
+                  </h2>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr
+                        class="h-9 border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+                      >
+                        <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
+                          {{ UI.OVERVIEW.COL_MONTH }}
+                        </th>
+                        <th
+                          class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                        >
+                          {{ UI.OVERVIEW.COL_REV }}
+                        </th>
+                        <th
+                          class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                        >
+                          {{ UI.OVERVIEW.COL_EXP }}
+                        </th>
+                        <th
+                          class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                        >
+                          {{ UI.OVERVIEW.COL_NET }}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-n-weak tabular-nums">
+                      <tr
+                        v-for="row in monthlySeries"
+                        :key="row.month"
+                        class="h-11 cursor-pointer transition-colors hover:bg-n-alpha-1"
+                        :class="
+                          selectedMonth === row.month
+                            ? 'bg-n-alpha-2 font-medium'
+                            : ''
+                        "
+                        @click="selectMonthFromTable(row.month)"
+                      >
+                        <td
+                          class="whitespace-nowrap px-4 py-2.5 text-n-slate-12"
+                        >
+                          {{ monthShortName(row.month) }}
+                        </td>
+                        <td
+                          class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-slate-12"
+                        >
+                          {{ formatKzt(row.revenue_kzt) }}
+                        </td>
+                        <td
+                          class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-n-slate-11"
+                        >
+                          {{ formatKzt(row.expenses_kzt) }}
+                        </td>
+                        <td
+                          class="whitespace-nowrap px-4 py-2.5 text-right font-medium tabular-nums"
+                          :class="
+                            row.net_profit_kzt >= 0
+                              ? 'text-n-teal-11'
+                              : 'text-n-ruby-11'
+                          "
+                        >
+                          {{ formatKzt(row.net_profit_kzt) }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Business Accounts & Expense Breakdown -->
+            <div class="lg:col-span-5 space-y-5">
+              <div class="rounded-xl border border-n-weak bg-n-solid-2">
+                <div
+                  class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+                >
+                  <h2 class="text-sm font-semibold text-n-slate-12">
+                    {{ UI.OVERVIEW.ACCOUNTS_TITLE }}
+                  </h2>
+                  <Button
+                    size="xs"
+                    variant="faded"
+                    color="slate"
+                    icon="i-lucide-plus"
+                    :label="UI.ADD_ACCOUNT"
+                    @click="openNewAccount"
+                  />
+                </div>
+
+                <div
+                  v-if="!accounts.length"
+                  class="px-4 py-6 text-center text-sm text-n-slate-10"
+                >
+                  {{ UI.OVERVIEW.NO_ACCOUNTS }}
+                </div>
+
+                <div v-else class="divide-y divide-n-weak">
+                  <div v-if="businessAccounts.length" class="p-4 space-y-2.5">
+                    <div
+                      class="text-[11px] font-medium uppercase tracking-wide text-n-slate-10"
+                    >
+                      {{ UI.OVERVIEW.BUSINESS_ACCOUNTS_SUB }}
+                    </div>
+                    <div
+                      v-for="acc in businessAccounts"
+                      :key="acc.id"
+                      class="flex items-center justify-between gap-2 text-sm"
+                    >
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-n-slate-12">
+                          {{ acc.name }}
+                        </div>
+                        <div class="text-xs text-n-slate-10">
+                          {{ acc.currency }}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <div class="text-right tabular-nums">
+                          <div class="font-semibold text-n-slate-12">
+                            {{ formatMoney(acc.current_balance, acc.currency) }}
+                          </div>
+                          <div
+                            v-if="acc.currency !== 'KZT'"
+                            class="text-[11px] text-n-slate-10"
+                          >
+                            {{ formatKzt(acc.balance_kzt) }}
+                          </div>
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="slate"
+                          icon="i-lucide-pencil"
+                          @click="openEditAccount(acc)"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="personalFilterAccounts.length"
+                    class="p-4 space-y-2"
+                  >
+                    <div class="text-[11px] font-medium text-n-slate-10">
+                      {{ UI.OVERVIEW.PERSONAL_CARDS_SUB }}
+                    </div>
+                    <div
+                      v-for="acc in personalFilterAccounts"
+                      :key="acc.id"
+                      class="flex items-center justify-between gap-2 text-xs text-n-slate-11"
+                    >
+                      <span class="truncate">{{ acc.name }}</span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        color="slate"
+                        icon="i-lucide-pencil"
+                        @click="openEditAccount(acc)"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Expense Breakdown -->
+              <div class="rounded-xl border border-n-weak bg-n-solid-2">
+                <div class="border-b border-n-weak px-4 py-3">
+                  <h2 class="text-sm font-semibold text-n-slate-12">
+                    {{ UI.OVERVIEW.EXPENSE_STRUCTURE_TITLE }}
+                  </h2>
+                </div>
+
+                <div
+                  v-if="!expenseBreakdown.length"
+                  class="px-4 py-6 text-center text-sm text-n-slate-10"
+                >
+                  {{ UI.OVERVIEW.NO_EXPENSES }}
+                </div>
+
+                <div v-else class="p-4 space-y-3">
+                  <div
+                    v-for="item in expenseBreakdown"
+                    :key="item.category"
+                    class="space-y-1"
+                  >
+                    <div
+                      class="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span class="truncate text-n-slate-12">{{
+                        item.label
+                      }}</span>
+                      <span
+                        class="shrink-0 font-medium text-n-slate-12 tabular-nums"
+                      >
+                        {{ formatKzt(item.amount_kzt) }}
+                        <span class="ml-1 text-n-slate-10">
+                          {{
+                            totalExpensesBreakdownKzt > 0
+                              ? `${Math.round((item.amount_kzt / totalExpensesBreakdownKzt) * 100)}%`
+                              : '0%'
+                          }}
+                        </span>
+                      </span>
+                    </div>
+                    <progress
+                      class="block h-1.5 w-full overflow-hidden rounded bg-n-alpha-2 accent-n-brand"
+                      :value="item.amount_kzt"
+                      :max="maxExpenseCategoryKzt"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: DEADLINES RADAR -->
+        <div v-else-if="activeTab === 'deadlines'" class="space-y-4">
+          <div
+            class="rounded-xl border border-n-weak bg-n-solid-2 p-4 space-y-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="chip in DEADLINE_CATEGORY_FILTERS"
+                  :key="chip.code"
+                  type="button"
+                  class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="
+                    deadlineCategoryFilter === chip.code
+                      ? 'border-n-brand bg-n-alpha-2 text-n-slate-12'
+                      : 'border-n-weak bg-n-surface-1 text-n-slate-11 hover:text-n-slate-12'
+                  "
+                  @click="deadlineCategoryFilter = chip.code"
+                >
+                  {{ chip.label }}
+                </button>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="faded"
+                  color="slate"
+                  icon="i-lucide-bell"
+                  :label="UI.DEADLINES.RUN_REMINDERS_BTN"
+                  :is-loading="isRunningReminders"
+                  @click="triggerDeadlineReminders"
+                />
+                <Button
+                  size="xs"
+                  icon="i-lucide-plus"
+                  :label="UI.ADD_DEADLINE"
+                  @click="openNewDeadline"
+                />
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <input
+                v-model="deadlineSearch"
+                type="search"
+                :placeholder="UI.DEADLINES.SEARCH_PLACEHOLDER"
+                class="!mb-0 !h-8 w-full sm:w-80 rounded-lg border border-n-weak bg-n-surface-1 px-3 text-xs text-n-slate-12"
+              />
+              <div
+                class="flex flex-wrap items-center gap-4 text-xs text-n-slate-11"
+              >
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    v-model="deadlineOnlyRebill"
+                    type="checkbox"
+                    class="rounded border-n-weak"
+                  />
+                  <span>{{ UI.DEADLINES.ONLY_REBILL }}</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    v-model="deadlineShowCompleted"
+                    type="checkbox"
+                    class="rounded border-n-weak"
+                  />
+                  <span>{{ UI.DEADLINES.SHOW_COMPLETED }}</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
+          >
+            <div
+              v-if="!filteredDeadlines.length"
+              class="px-4 py-10 text-center text-sm text-n-slate-10"
+            >
+              {{ UI.DEADLINES.EMPTY }}
+            </div>
+
+            <template v-else>
+              <!-- Desktop table -->
+              <div class="hidden md:block overflow-x-auto">
+                <table class="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr
+                      class="h-9 border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+                    >
+                      <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
+                        {{ UI.DEADLINES.COL_DEADLINE }}
+                      </th>
+                      <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                        {{ UI.DEADLINES.COL_CATEGORY }}
+                      </th>
+                      <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                        {{ UI.DEADLINES.COL_PAYER }}
+                      </th>
+                      <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                        {{ UI.DEADLINES.COL_DUE }}
+                      </th>
+                      <th
+                        class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                      >
+                        {{ UI.DEADLINES.COL_AMOUNT }}
+                      </th>
+                      <th
+                        class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                      >
+                        {{ UI.DEADLINES.COL_ACTIONS }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-n-weak">
+                    <tr
+                      v-for="dl in filteredDeadlines"
+                      :key="dl.id"
+                      class="h-11 transition-colors hover:bg-n-alpha-1"
+                    >
+                      <td class="px-4 py-3">
+                        <div class="font-medium text-n-slate-12">
+                          {{ dl.title }}
+                        </div>
+                        <div
+                          class="mt-0.5 flex flex-wrap gap-x-2.5 text-xs text-n-slate-10"
+                        >
+                          <span v-if="dl.related_domain">{{
+                            dl.related_domain
+                          }}</span>
+                          <span v-if="dl.client_name">{{
+                            dl.client_name
+                          }}</span>
+                          <span v-if="dl.provider">{{ dl.provider }}</span>
+                        </div>
+                      </td>
+                      <td class="px-3 py-3 text-xs text-n-slate-11">
+                        {{
+                          DEADLINE_CATEGORY_LABELS[dl.category] || dl.category
+                        }}
+                      </td>
+                      <td class="px-3 py-3 text-xs">
+                        <span
+                          class="inline-flex rounded px-1.5 py-0.5 font-medium"
+                          :class="
+                            dl.payer_mode === 'rebill_client'
+                              ? 'bg-n-amber-3 text-n-amber-11'
+                              : 'bg-n-alpha-2 text-n-slate-11'
+                          "
+                        >
+                          {{ PAYER_MODE_SHORT[dl.payer_mode] || dl.payer_mode }}
+                        </span>
+                      </td>
+                      <td class="px-3 py-3 tabular-nums">
+                        <div class="text-xs font-medium text-n-slate-12">
+                          {{ formatDateRu(dl.due_on) }}
+                        </div>
+                        <span
+                          class="mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium"
+                          :class="deadlineDaysBadge(dl).classes"
+                        >
+                          {{ deadlineDaysBadge(dl).text }}
+                        </span>
+                      </td>
+                      <td class="px-3 py-3 text-right tabular-nums">
+                        <div class="font-semibold text-n-slate-12">
+                          {{
+                            dl.amount > 0
+                              ? formatMoney(dl.amount, dl.currency)
+                              : '—'
+                          }}
+                        </div>
+                        <div class="text-[11px] text-n-slate-10">
+                          {{ RECURRENCE_SHORT[dl.recurrence] || dl.recurrence }}
+                        </div>
+                      </td>
+                      <td class="px-4 py-3 text-right">
+                        <div class="inline-flex items-center gap-1">
+                          <Button
+                            v-if="dl.status === 'active'"
+                            size="xs"
+                            variant="faded"
+                            color="slate"
+                            :label="UI.OVERVIEW.COMPLETE_BTN"
+                            @click="completeDeadlineItem(dl)"
+                          />
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            color="slate"
+                            icon="i-lucide-pencil"
+                            @click="openEditDeadline(dl)"
+                          />
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            color="ruby"
+                            icon="i-lucide-trash-2"
+                            @click="removeDeadlineItem(dl)"
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Mobile cards (<768px) -->
+              <div class="md:hidden divide-y divide-n-weak">
+                <div
+                  v-for="dl in filteredDeadlines"
+                  :key="dl.id"
+                  class="p-4 space-y-2"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <span
+                        class="inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums"
+                        :class="deadlineDaysBadge(dl).classes"
+                      >
+                        {{ deadlineDaysBadge(dl).text }}
+                      </span>
+                      <div class="mt-1 font-medium text-n-slate-12">
+                        {{ dl.title }}
+                      </div>
+                    </div>
+                    <div
+                      class="text-right font-semibold text-n-slate-12 tabular-nums"
+                    >
+                      {{
+                        dl.amount > 0
+                          ? formatMoney(dl.amount, dl.currency)
+                          : '—'
+                      }}
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap gap-2 text-xs text-n-slate-10">
+                    <span>{{ formatDateRu(dl.due_on) }}</span>
+                    <span>{{
+                      DEADLINE_CATEGORY_LABELS[dl.category] || dl.category
+                    }}</span>
+                    <span>{{
+                      PAYER_MODE_SHORT[dl.payer_mode] || dl.payer_mode
+                    }}</span>
+                    <span v-if="dl.related_domain">{{
+                      dl.related_domain
+                    }}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 pt-1">
+                    <Button
+                      v-if="dl.status === 'active'"
+                      size="xs"
+                      variant="faded"
+                      color="slate"
+                      :label="UI.OVERVIEW.COMPLETE_BTN"
+                      @click="completeDeadlineItem(dl)"
+                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      color="slate"
+                      :label="UI.EDIT"
+                      @click="openEditDeadline(dl)"
+                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      color="ruby"
+                      :label="UI.DELETE"
+                      @click="removeDeadlineItem(dl)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- TAB 3: STATEMENTS & BUSINESS EXPENSES -->
+        <div v-else-if="activeTab === 'transactions'" class="space-y-5">
+          <!-- Upload & Quick Add Bar -->
+          <div
+            class="rounded-xl border border-n-weak bg-n-solid-2 p-4 space-y-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <select
+                  v-model="uploadAccountId"
+                  class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs text-n-slate-12"
+                >
+                  <option value="">
+                    {{ UI.TX.UPLOAD_ACCOUNT_ANY }}
+                  </option>
+                  <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
+                    {{ acc.name }}
+                  </option>
+                </select>
+                <Button
+                  size="sm"
+                  variant="faded"
+                  color="slate"
+                  icon="i-lucide-upload"
+                  :label="isUploading ? UI.UPLOADING : UI.UPLOAD_STATEMENT"
+                  :is-loading="isUploading"
+                  @click="triggerFileUpload"
+                />
+                <span class="text-xs text-n-slate-10">
+                  {{ UI.TX.UPLOAD_HINT }}
+                </span>
+              </div>
+
+              <Button
+                size="sm"
+                icon="i-lucide-plus"
+                :label="UI.ADD_TRANSACTION"
+                @click="openNewTransaction"
+              />
+            </div>
+
+            <div
+              v-if="lastImportSummary"
+              class="rounded-lg border border-n-weak bg-n-alpha-1 px-3 py-2 text-xs text-n-slate-12 tabular-nums"
+            >
+              {{ formatImportSummary(lastImportSummary) }}
+            </div>
+
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 text-xs text-n-slate-10"
+            >
+              <span>{{ UI.TX.PRIVACY_NOTE }}</span>
+              <span class="tabular-nums">
+                {{ UI.TX.TOMBSTONES_COUNT }}
+                <strong class="text-n-slate-11">{{
+                  kpis.hidden_personal_count || 0
+                }}</strong>
+              </span>
+            </div>
+          </div>
+
+          <!-- Needs Review Queue (Business vs Personal Filter) -->
+          <div
+            class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
+          >
+            <div
+              class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+            >
+              <h2 class="text-sm font-semibold text-n-slate-12">
+                {{ UI.TX.NEEDS_REVIEW_TITLE }}
+              </h2>
+              <span
+                class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums"
+                :class="
+                  needsReviewTransactions.length > 0
+                    ? 'bg-n-amber-3 text-n-amber-11'
+                    : 'bg-n-alpha-2 text-n-slate-11'
+                "
+              >
+                {{ needsReviewTransactions.length }}
+              </span>
+            </div>
+
+            <div
+              v-if="!needsReviewTransactions.length"
+              class="px-4 py-6 text-center text-sm text-n-slate-10"
+            >
+              {{ UI.TX.NEEDS_REVIEW_EMPTY }}
+            </div>
+
+            <div v-else class="divide-y divide-n-weak">
+              <div
+                v-for="tx in needsReviewTransactions"
+                :key="tx.id"
+                class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3"
+              >
+                <div class="min-w-0 flex-1">
+                  <div
+                    class="flex items-center gap-2 text-xs text-n-slate-10 tabular-nums"
+                  >
+                    <span>{{ formatDateRu(tx.occurred_on) }}</span>
+                    <span class="font-semibold text-sm text-n-slate-12">
+                      {{ formatMoney(tx.amount, tx.currency) }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 font-medium text-sm text-n-slate-12">
+                    {{ tx.merchant }}
+                  </div>
+                  <div
+                    v-if="tx.description && tx.description !== tx.merchant"
+                    class="mt-0.5 truncate text-xs text-n-slate-10"
+                  >
+                    {{ tx.description }}
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <select
+                    v-model="reviewDraftCategories[tx.id]"
+                    class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs text-n-slate-12"
+                  >
+                    <option
+                      v-for="cat in categoryOptions"
+                      :key="cat.code"
+                      :value="cat.code"
+                    >
+                      {{ cat.label }}
+                    </option>
+                  </select>
+
+                  <Button
+                    size="xs"
+                    color="blue"
+                    :label="UI.TX.CONFIRM_BUSINESS_BTN"
+                    @click="confirmReviewAsBusiness(tx)"
+                  />
+                  <Button
+                    size="xs"
+                    variant="faded"
+                    color="slate"
+                    :label="UI.TX.HIDE_PERSONAL_BTN"
+                    @click="hideAsPersonal(tx, false)"
+                  />
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    color="ruby"
+                    :label="UI.TX.HIDE_ALWAYS_BTN"
+                    @click="hideAsPersonal(tx, true)"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Confirmed Business Transactions -->
+          <div
+            class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
+          >
+            <div
+              class="flex flex-wrap items-center justify-between gap-3 border-b border-n-weak px-4 py-3"
+            >
+              <h2 class="text-sm font-semibold text-n-slate-12">
+                {{ UI.TX.CONFIRMED_TITLE }}
+              </h2>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-1">
+                  <button
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs font-medium"
+                    :class="
+                      txDirectionFilter === 'all'
+                        ? 'bg-n-alpha-2 text-n-slate-12'
+                        : 'text-n-slate-11'
+                    "
+                    @click="txDirectionFilter = 'all'"
+                  >
+                    {{ UI.TX.FILTER_ALL }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs font-medium"
+                    :class="
+                      txDirectionFilter === 'income'
+                        ? 'bg-n-alpha-2 text-n-slate-12'
+                        : 'text-n-slate-11'
+                    "
+                    @click="txDirectionFilter = 'income'"
+                  >
+                    {{ UI.TX.FILTER_INCOME }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs font-medium"
+                    :class="
+                      txDirectionFilter === 'expense'
+                        ? 'bg-n-alpha-2 text-n-slate-12'
+                        : 'text-n-slate-11'
+                    "
+                    @click="txDirectionFilter = 'expense'"
+                  >
+                    {{ UI.TX.FILTER_EXPENSE }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs font-medium"
+                    :class="
+                      txDirectionFilter === 'transfer'
+                        ? 'bg-n-alpha-2 text-n-slate-12'
+                        : 'text-n-slate-11'
+                    "
+                    @click="txDirectionFilter = 'transfer'"
+                  >
+                    {{ UI.TX.FILTER_TRANSFER }}
+                  </button>
+                </div>
+
+                <input
+                  v-model="txSearch"
+                  type="search"
+                  :placeholder="UI.TX.SEARCH_PLACEHOLDER"
+                  class="!mb-0 !h-8 w-full sm:w-64 rounded-lg border border-n-weak bg-n-surface-1 px-2.5 text-xs text-n-slate-12"
+                />
+              </div>
+            </div>
+
+            <div
+              v-if="!filteredTransactions.length"
+              class="px-4 py-8 text-center text-sm text-n-slate-10"
+            >
+              {{ UI.TX.EMPTY_CONFIRMED }}
+            </div>
+
+            <div v-else class="overflow-x-auto">
+              <table class="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr
+                    class="h-9 border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+                  >
+                    <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
+                      {{ UI.TX.COL_DATE }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.TX.COL_MERCHANT }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.TX.COL_CATEGORY }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.TX.COL_SOURCE }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                    >
+                      {{ UI.TX.COL_AMOUNT }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                    >
+                      {{ UI.TX.COL_ACTIONS }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-n-weak">
+                  <tr
+                    v-for="tx in filteredTransactions"
+                    :key="tx.id"
+                    class="h-11 transition-colors hover:bg-n-alpha-1"
+                  >
+                    <td
+                      class="px-4 py-2.5 text-xs text-n-slate-11 whitespace-nowrap tabular-nums"
+                    >
+                      {{ formatDateRu(tx.occurred_on) }}
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="font-medium text-n-slate-12">
+                        {{ tx.merchant }}
+                      </div>
+                      <div
+                        v-if="tx.description && tx.description !== tx.merchant"
+                        class="max-w-md truncate text-xs text-n-slate-10"
+                      >
+                        {{ tx.description }}
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 text-xs text-n-slate-11">
+                      {{ tx.category_label }}
+                    </td>
+                    <td class="px-3 py-2.5 text-xs text-n-slate-10">
+                      {{
+                        tx.official_status === 'official_1c'
+                          ? UI.TX.SOURCE_1C
+                          : UI.TX.SOURCE_MGMT
+                      }}
+                    </td>
+                    <td
+                      class="px-3 py-2.5 text-right font-semibold whitespace-nowrap tabular-nums"
+                      :class="
+                        tx.direction === 'income'
+                          ? 'text-n-teal-11'
+                          : tx.direction === 'transfer'
+                            ? 'text-n-slate-10'
+                            : 'text-n-slate-12'
+                      "
+                    >
+                      {{
+                        tx.direction === 'income'
+                          ? '+'
+                          : tx.direction === 'expense'
+                            ? '−'
+                            : ''
+                      }}
+                      {{ formatMoney(tx.amount, tx.currency) }}
+                    </td>
+                    <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                      <div class="inline-flex items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="slate"
+                          icon="i-lucide-pencil"
+                          @click="openEditTransaction(tx)"
+                        />
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="slate"
+                          :label="UI.TX.HIDE_PERSONAL_BTN"
+                          @click="hideAsPersonal(tx, false)"
+                        />
                         <Button
                           size="xs"
                           variant="ghost"
                           color="ruby"
                           icon="i-lucide-trash-2"
-                          @click="removeDeadlineItem(dl)"
+                          @click="removeTransactionItem(tx)"
                         />
                       </div>
                     </td>
@@ -1814,784 +2257,406 @@ const saveModal = () => {
                 </tbody>
               </table>
             </div>
-
-            <!-- Mobile cards (<768px) -->
-            <div class="md:hidden divide-y divide-n-weak">
-              <div
-                v-for="dl in filteredDeadlines"
-                :key="dl.id"
-                class="p-4 space-y-2"
-              >
-                <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <span
-                      class="inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums"
-                      :class="deadlineDaysBadge(dl).classes"
-                    >
-                      {{ deadlineDaysBadge(dl).text }}
-                    </span>
-                    <div class="mt-1 font-medium text-n-slate-12">
-                      {{ dl.title }}
-                    </div>
-                  </div>
-                  <div
-                    class="text-right font-semibold text-n-slate-12 tabular-nums"
-                  >
-                    {{
-                      dl.amount > 0 ? formatMoney(dl.amount, dl.currency) : '—'
-                    }}
-                  </div>
-                </div>
-                <div class="flex flex-wrap gap-2 text-xs text-n-slate-10">
-                  <span>{{ formatDateRu(dl.due_on) }}</span>
-                  <span>{{
-                    DEADLINE_CATEGORY_LABELS[dl.category] || dl.category
-                  }}</span>
-                  <span>{{
-                    PAYER_MODE_SHORT[dl.payer_mode] || dl.payer_mode
-                  }}</span>
-                  <span v-if="dl.related_domain">{{ dl.related_domain }}</span>
-                </div>
-                <div class="flex items-center gap-1.5 pt-1">
-                  <Button
-                    v-if="dl.status === 'active'"
-                    size="xs"
-                    variant="faded"
-                    color="slate"
-                    :label="UI.OVERVIEW.COMPLETE_BTN"
-                    @click="completeDeadlineItem(dl)"
-                  />
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    color="slate"
-                    :label="UI.EDIT"
-                    @click="openEditDeadline(dl)"
-                  />
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    color="ruby"
-                    :label="UI.DELETE"
-                    @click="removeDeadlineItem(dl)"
-                  />
-                </div>
-              </div>
-            </div>
-          </template>
-        </div>
-      </div>
-
-      <!-- TAB 3: STATEMENTS & BUSINESS EXPENSES -->
-      <div v-else-if="activeTab === 'transactions'" class="space-y-5">
-        <!-- Upload & Quick Add Bar -->
-        <div class="rounded-xl border border-n-weak bg-n-solid-2 p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <select
-                v-model="uploadAccountId"
-                class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs text-n-slate-12"
-              >
-                <option value="">
-                  {{ UI.TX.UPLOAD_ACCOUNT_ANY }}
-                </option>
-                <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
-                  {{ acc.name }}
-                </option>
-              </select>
-              <Button
-                size="sm"
-                variant="faded"
-                color="slate"
-                icon="i-lucide-upload"
-                :label="isUploading ? UI.UPLOADING : UI.UPLOAD_STATEMENT"
-                :is-loading="isUploading"
-                @click="triggerFileUpload"
-              />
-              <span class="text-xs text-n-slate-10">
-                {{ UI.TX.UPLOAD_HINT }}
-              </span>
-            </div>
-
-            <Button
-              size="sm"
-              icon="i-lucide-plus"
-              :label="UI.ADD_TRANSACTION"
-              @click="openNewTransaction"
-            />
-          </div>
-
-          <div
-            v-if="lastImportSummary"
-            class="rounded-lg border border-n-weak bg-n-alpha-1 px-3 py-2 text-xs text-n-slate-12 tabular-nums"
-          >
-            {{ formatImportSummary(lastImportSummary) }}
-          </div>
-
-          <div
-            class="flex flex-wrap items-center justify-between gap-2 text-xs text-n-slate-10"
-          >
-            <span>{{ UI.TX.PRIVACY_NOTE }}</span>
-            <span class="tabular-nums">
-              {{ UI.TX.TOMBSTONES_COUNT }}
-              <strong class="text-n-slate-11">{{
-                kpis.hidden_personal_count || 0
-              }}</strong>
-            </span>
           </div>
         </div>
 
-        <!-- Needs Review Queue (Business vs Personal Filter) -->
-        <div
-          class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
-        >
+        <!-- TAB 4: CONTRACTS, MEDELEMENT 30% & 1C:FRESH -->
+        <div v-else-if="activeTab === 'contracts'" class="space-y-5">
+          <!-- Contracts Table -->
           <div
-            class="flex items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+            class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
           >
-            <h2 class="text-sm font-semibold text-n-slate-12">
-              {{ UI.TX.NEEDS_REVIEW_TITLE }}
-            </h2>
-            <span
-              class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums"
-              :class="
-                needsReviewTransactions.length > 0
-                  ? 'bg-n-amber-3 text-n-amber-11'
-                  : 'bg-n-alpha-2 text-n-slate-11'
-              "
-            >
-              {{ needsReviewTransactions.length }}
-            </span>
-          </div>
-
-          <div
-            v-if="!needsReviewTransactions.length"
-            class="px-4 py-6 text-center text-sm text-n-slate-10"
-          >
-            {{ UI.TX.NEEDS_REVIEW_EMPTY }}
-          </div>
-
-          <div v-else class="divide-y divide-n-weak">
             <div
-              v-for="tx in needsReviewTransactions"
-              :key="tx.id"
-              class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3"
+              class="flex flex-wrap items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
             >
-              <div class="min-w-0 flex-1">
-                <div
-                  class="flex items-center gap-2 text-xs text-n-slate-10 tabular-nums"
-                >
-                  <span>{{ formatDateRu(tx.occurred_on) }}</span>
-                  <span class="font-semibold text-sm text-n-slate-12">
-                    {{ formatMoney(tx.amount, tx.currency) }}
-                  </span>
-                </div>
-                <div class="mt-0.5 font-medium text-sm text-n-slate-12">
-                  {{ tx.merchant }}
-                </div>
-                <div
-                  v-if="tx.description && tx.description !== tx.merchant"
-                  class="mt-0.5 truncate text-xs text-n-slate-10"
-                >
-                  {{ tx.description }}
-                </div>
+              <div>
+                <h2 class="text-sm font-semibold text-n-slate-12">
+                  {{ UI.CONTRACTS.SECTION_TITLE }}
+                </h2>
+                <p class="text-xs text-n-slate-10">
+                  {{ UI.CONTRACTS.EXPIRY_AUTO_NOTE }}
+                </p>
               </div>
-
-              <div class="flex flex-wrap items-center gap-2">
-                <select
-                  v-model="reviewDraftCategories[tx.id]"
-                  class="!mb-0 !h-8 rounded-lg border border-n-weak bg-n-surface-1 py-0 pl-2.5 pr-7 text-xs text-n-slate-12"
-                >
-                  <option
-                    v-for="cat in categoryOptions"
-                    :key="cat.code"
-                    :value="cat.code"
-                  >
-                    {{ cat.label }}
-                  </option>
-                </select>
-
-                <Button
-                  size="xs"
-                  color="blue"
-                  :label="UI.TX.CONFIRM_BUSINESS_BTN"
-                  @click="confirmReviewAsBusiness(tx)"
-                />
-                <Button
-                  size="xs"
-                  variant="faded"
-                  color="slate"
-                  :label="UI.TX.HIDE_PERSONAL_BTN"
-                  @click="hideAsPersonal(tx, false)"
-                />
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  color="ruby"
-                  :label="UI.TX.HIDE_ALWAYS_BTN"
-                  @click="hideAsPersonal(tx, true)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Confirmed Business Transactions -->
-        <div
-          class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
-        >
-          <div
-            class="flex flex-wrap items-center justify-between gap-3 border-b border-n-weak px-4 py-3"
-          >
-            <h2 class="text-sm font-semibold text-n-slate-12">
-              {{ UI.TX.CONFIRMED_TITLE }}
-            </h2>
-
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="flex items-center gap-1">
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-xs font-medium"
-                  :class="
-                    txDirectionFilter === 'all'
-                      ? 'bg-n-alpha-2 text-n-slate-12'
-                      : 'text-n-slate-11'
-                  "
-                  @click="txDirectionFilter = 'all'"
-                >
-                  {{ UI.TX.FILTER_ALL }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-xs font-medium"
-                  :class="
-                    txDirectionFilter === 'income'
-                      ? 'bg-n-alpha-2 text-n-slate-12'
-                      : 'text-n-slate-11'
-                  "
-                  @click="txDirectionFilter = 'income'"
-                >
-                  {{ UI.TX.FILTER_INCOME }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-xs font-medium"
-                  :class="
-                    txDirectionFilter === 'expense'
-                      ? 'bg-n-alpha-2 text-n-slate-12'
-                      : 'text-n-slate-11'
-                  "
-                  @click="txDirectionFilter = 'expense'"
-                >
-                  {{ UI.TX.FILTER_EXPENSE }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-xs font-medium"
-                  :class="
-                    txDirectionFilter === 'transfer'
-                      ? 'bg-n-alpha-2 text-n-slate-12'
-                      : 'text-n-slate-11'
-                  "
-                  @click="txDirectionFilter = 'transfer'"
-                >
-                  {{ UI.TX.FILTER_TRANSFER }}
-                </button>
-              </div>
-
-              <input
-                v-model="txSearch"
-                type="search"
-                :placeholder="UI.TX.SEARCH_PLACEHOLDER"
-                class="!mb-0 !h-8 w-full sm:w-64 rounded-lg border border-n-weak bg-n-surface-1 px-2.5 text-xs text-n-slate-12"
+              <Button
+                size="xs"
+                icon="i-lucide-plus"
+                :label="UI.ADD_CONTRACT"
+                @click="openNewContract"
               />
             </div>
-          </div>
 
-          <div
-            v-if="!filteredTransactions.length"
-            class="px-4 py-8 text-center text-sm text-n-slate-10"
-          >
-            {{ UI.TX.EMPTY_CONFIRMED }}
-          </div>
+            <div
+              v-if="!contracts.length"
+              class="px-4 py-8 text-center text-sm text-n-slate-10"
+            >
+              {{ UI.CONTRACTS.EMPTY }}
+            </div>
 
-          <div v-else class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-              <thead>
-                <tr class="border-b border-n-weak text-xs text-n-slate-10">
-                  <th class="px-4 py-2.5 font-medium">
-                    {{ UI.TX.COL_DATE }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.TX.COL_MERCHANT }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.TX.COL_CATEGORY }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.TX.COL_SOURCE }}
-                  </th>
-                  <th class="px-3 py-2.5 text-right font-medium">
-                    {{ UI.TX.COL_AMOUNT }}
-                  </th>
-                  <th class="px-4 py-2.5 text-right font-medium">
-                    {{ UI.TX.COL_ACTIONS }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-n-weak">
-                <tr
-                  v-for="tx in filteredTransactions"
-                  :key="tx.id"
-                  class="hover:bg-n-alpha-1"
-                >
-                  <td
-                    class="px-4 py-2.5 text-xs text-n-slate-11 whitespace-nowrap tabular-nums"
+            <div v-else class="overflow-x-auto">
+              <table class="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr
+                    class="h-9 border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
                   >
-                    {{ formatDateRu(tx.occurred_on) }}
-                  </td>
-                  <td class="px-3 py-2.5">
-                    <div class="font-medium text-n-slate-12">
-                      {{ tx.merchant }}
-                    </div>
-                    <div
-                      v-if="tx.description && tx.description !== tx.merchant"
-                      class="max-w-md truncate text-xs text-n-slate-10"
+                    <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
+                      {{ UI.CONTRACTS.COL_CLIENT }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.CONTRACTS.COL_TARIFF }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
                     >
-                      {{ tx.description }}
-                    </div>
-                  </td>
-                  <td class="px-3 py-2.5 text-xs text-n-slate-11">
-                    {{ tx.category_label }}
-                  </td>
-                  <td class="px-3 py-2.5 text-xs text-n-slate-10">
-                    {{
-                      tx.official_status === 'official_1c'
-                        ? UI.TX.SOURCE_1C
-                        : UI.TX.SOURCE_MGMT
-                    }}
-                  </td>
-                  <td
-                    class="px-3 py-2.5 text-right font-semibold whitespace-nowrap tabular-nums"
-                    :class="
-                      tx.direction === 'income'
-                        ? 'text-n-teal-11'
-                        : tx.direction === 'transfer'
-                          ? 'text-n-slate-10'
-                          : 'text-n-slate-12'
-                    "
+                      {{ UI.CONTRACTS.COL_MRR }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                    >
+                      {{ UI.CONTRACTS.COL_MEDELEMENT }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.CONTRACTS.COL_EXPIRES }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.CONTRACTS.COL_STATUS }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                    >
+                      {{ UI.CONTRACTS.COL_ACTIONS }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-n-weak">
+                  <tr
+                    v-for="c in contracts"
+                    :key="c.id"
+                    class="h-11 transition-colors hover:bg-n-alpha-1"
                   >
-                    {{
-                      tx.direction === 'income'
-                        ? '+'
-                        : tx.direction === 'expense'
-                          ? '−'
-                          : ''
-                    }}
-                    {{ formatMoney(tx.amount, tx.currency) }}
-                  </td>
-                  <td class="px-4 py-2.5 text-right whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        icon="i-lucide-pencil"
-                        @click="openEditTransaction(tx)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        :label="UI.TX.HIDE_PERSONAL_BTN"
-                        @click="hideAsPersonal(tx, false)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="ruby"
-                        icon="i-lucide-trash-2"
-                        @click="removeTransactionItem(tx)"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                    <td class="px-4 py-3">
+                      <div class="font-medium text-n-slate-12">
+                        {{ c.client_name }}
+                      </div>
+                      <div class="text-xs text-n-slate-10">
+                        {{ c.title }}
+                        <span v-if="c.contract_number">
+                          · {{ c.contract_number }}
+                        </span>
+                        <span
+                          v-if="c.onelink_account_name"
+                          class="text-n-brand"
+                        >
+                          · {{ c.onelink_account_name }}
+                        </span>
+                      </div>
+                    </td>
+                    <td class="px-3 py-3 text-xs text-n-slate-11">
+                      {{
+                        CONTRACT_TARIFF_SHORT[c.tariff_code] || c.tariff_code
+                      }}
+                    </td>
+                    <td
+                      class="px-3 py-3 text-right font-semibold text-n-slate-12 tabular-nums"
+                    >
+                      {{ formatMoney(c.monthly_amount, c.currency) }}
+                    </td>
+                    <td class="px-3 py-3 text-right text-xs tabular-nums">
+                      <span
+                        v-if="c.medelement_commission_enabled"
+                        class="font-medium text-n-amber-11"
+                      >
+                        {{ UI.CONTRACTS.MEDELEMENT_30_PREFIX }}
+                        {{ formatKzt(c.medelement_monthly_commission_kzt) }}
+                      </span>
+                      <span v-else class="text-n-slate-10">
+                        {{ UI.CONTRACTS.DIRECT_ZERO }}
+                      </span>
+                    </td>
+                    <td class="px-3 py-3 text-xs text-n-slate-11 tabular-nums">
+                      {{ formatDateRu(c.ends_on) }}
+                    </td>
+                    <td class="px-3 py-3 text-xs">
+                      <span
+                        class="inline-flex rounded px-1.5 py-0.5 font-medium"
+                        :class="
+                          c.status === 'active'
+                            ? 'bg-n-teal-3 text-n-teal-11'
+                            : 'bg-n-alpha-2 text-n-slate-11'
+                        "
+                      >
+                        {{ CONTRACT_STATUS_SHORT[c.status] || c.status }}
+                      </span>
+                    </td>
+                    <td class="px-4 py-3 text-right">
+                      <div class="inline-flex items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="slate"
+                          icon="i-lucide-pencil"
+                          @click="openEditContract(c)"
+                        />
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="ruby"
+                          icon="i-lucide-trash-2"
+                          @click="removeContractItem(c)"
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      </div>
 
-      <!-- TAB 4: CONTRACTS, MEDELEMENT 30% & 1C:FRESH -->
-      <div v-else-if="activeTab === 'contracts'" class="space-y-5">
-        <!-- Contracts Table -->
-        <div
-          class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
-        >
+          <!-- MedElement 30% Commissions, Partner Settlements & Debts -->
           <div
-            class="flex flex-wrap items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+            class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
+          >
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
+            >
+              <h2 class="text-sm font-semibold text-n-slate-12">
+                {{ UI.CONTRACTS.OBLIGATIONS_TITLE }}
+              </h2>
+              <Button
+                size="xs"
+                icon="i-lucide-plus"
+                :label="UI.ADD_OBLIGATION"
+                @click="openNewObligation"
+              />
+            </div>
+
+            <div
+              class="flex flex-wrap items-center gap-1.5 border-b border-n-weak px-4 py-2.5"
+            >
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'open'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'open'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_OPEN }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'medelement'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'medelement'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_MED }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'partner'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'partner'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_PARTNER }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'receivable'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'receivable'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_REC }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'payable'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'payable'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_PAY }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2.5 py-1 text-xs font-medium"
+                :class="
+                  obligationFilter === 'paid'
+                    ? 'bg-n-alpha-2 text-n-slate-12'
+                    : 'text-n-slate-11'
+                "
+                @click="obligationFilter = 'paid'"
+              >
+                {{ UI.CONTRACTS.OB_FILTER_PAID }}
+              </button>
+            </div>
+
+            <div
+              v-if="!filteredObligations.length"
+              class="px-4 py-8 text-center text-sm text-n-slate-10"
+            >
+              {{ UI.CONTRACTS.OB_EMPTY }}
+            </div>
+
+            <div v-else class="overflow-x-auto">
+              <table class="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr
+                    class="h-9 border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+                  >
+                    <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
+                      {{ UI.CONTRACTS.OB_COL_TITLE }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.CONTRACTS.OB_COL_KIND }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                    >
+                      {{ UI.CONTRACTS.OB_COL_BASE }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                    >
+                      {{ UI.CONTRACTS.OB_COL_OUTSTANDING }}
+                    </th>
+                    <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
+                      {{ UI.CONTRACTS.OB_COL_DUE }}
+                    </th>
+                    <th
+                      class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+                    >
+                      {{ UI.CONTRACTS.COL_ACTIONS }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-n-weak">
+                  <tr
+                    v-for="ob in filteredObligations"
+                    :key="ob.id"
+                    class="h-11 transition-colors hover:bg-n-alpha-1"
+                  >
+                    <td class="px-4 py-2.5">
+                      <div class="font-medium text-n-slate-12">
+                        {{ ob.title }}
+                      </div>
+                      <div class="text-xs text-n-slate-10">
+                        <span v-if="ob.counterparty_name">
+                          {{ ob.counterparty_name }}
+                        </span>
+                        <span v-if="ob.period_label">
+                          · {{ ob.period_label }}
+                        </span>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 text-xs text-n-slate-11">
+                      {{
+                        OBLIGATION_KIND_SHORT[ob.entry_kind] || ob.entry_kind
+                      }}
+                    </td>
+                    <td
+                      class="px-3 py-2.5 text-right text-xs text-n-slate-10 tabular-nums"
+                    >
+                      <span v-if="ob.base_amount > 0">
+                        {{ formatMoney(ob.base_amount, ob.currency) }}
+                      </span>
+                      <span v-else>{{ '—' }}</span>
+                    </td>
+                    <td
+                      class="px-3 py-2.5 text-right font-semibold text-n-slate-12 tabular-nums"
+                    >
+                      {{
+                        formatMoney(
+                          ob.status === 'paid'
+                            ? ob.amount
+                            : ob.outstanding_amount,
+                          ob.currency
+                        )
+                      }}
+                    </td>
+                    <td
+                      class="px-3 py-2.5 text-xs text-n-slate-11 tabular-nums"
+                    >
+                      {{ formatDateRu(ob.due_on) }}
+                    </td>
+                    <td class="px-4 py-2.5 text-right">
+                      <div class="inline-flex items-center gap-1">
+                        <Button
+                          v-if="ob.status === 'open'"
+                          size="xs"
+                          variant="faded"
+                          color="slate"
+                          :label="UI.CONTRACTS.OB_MARK_PAID"
+                          @click="markObligationPaid(ob)"
+                        />
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="slate"
+                          icon="i-lucide-pencil"
+                          @click="openEditObligation(ob)"
+                        />
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          color="ruby"
+                          icon="i-lucide-trash-2"
+                          @click="removeObligationItem(ob)"
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 1C:Fresh OData Sync Box -->
+          <div
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-solid-2 p-4"
           >
             <div>
-              <h2 class="text-sm font-semibold text-n-slate-12">
-                {{ UI.CONTRACTS.SECTION_TITLE }}
-              </h2>
-              <p class="text-xs text-n-slate-10">
-                {{ UI.CONTRACTS.EXPIRY_AUTO_NOTE }}
-              </p>
+              <div class="text-sm font-semibold text-n-slate-12">
+                {{ UI.CONTRACTS.ONEC_TITLE }}
+              </div>
+              <div class="mt-0.5 text-xs text-n-slate-10">
+                <template v-if="onecSyncState?.last_synced_at">
+                  {{ UI.CONTRACTS.ONEC_LAST }}
+                  <strong class="text-n-slate-11 tabular-nums">
+                    {{ formatDateTimeRu(onecSyncState.last_synced_at) }}
+                  </strong>
+                  <span>({{ onecSyncState.status }})</span>
+                </template>
+                <template v-else>
+                  {{ UI.CONTRACTS.ONEC_NEVER }}
+                </template>
+              </div>
             </div>
             <Button
-              size="xs"
-              icon="i-lucide-plus"
-              :label="UI.ADD_CONTRACT"
-              @click="openNewContract"
+              size="sm"
+              variant="faded"
+              color="slate"
+              icon="i-lucide-refresh-cw"
+              :label="UI.CONTRACTS.ONEC_SYNC_BTN"
+              :is-loading="isSyncingOnec"
+              @click="runOnecSync"
             />
           </div>
-
-          <div
-            v-if="!contracts.length"
-            class="px-4 py-8 text-center text-sm text-n-slate-10"
-          >
-            {{ UI.CONTRACTS.EMPTY }}
-          </div>
-
-          <div v-else class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-              <thead>
-                <tr class="border-b border-n-weak text-xs text-n-slate-10">
-                  <th class="px-4 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.COL_CLIENT }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.COL_TARIFF }}
-                  </th>
-                  <th class="px-3 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.COL_MRR }}
-                  </th>
-                  <th class="px-3 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.COL_MEDELEMENT }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.COL_EXPIRES }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.COL_STATUS }}
-                  </th>
-                  <th class="px-4 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.COL_ACTIONS }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-n-weak">
-                <tr
-                  v-for="c in contracts"
-                  :key="c.id"
-                  class="hover:bg-n-alpha-1"
-                >
-                  <td class="px-4 py-3">
-                    <div class="font-medium text-n-slate-12">
-                      {{ c.client_name }}
-                    </div>
-                    <div class="text-xs text-n-slate-10">
-                      {{ c.title }}
-                      <span v-if="c.contract_number">
-                        · {{ c.contract_number }}
-                      </span>
-                      <span v-if="c.onelink_account_name" class="text-n-brand">
-                        · {{ c.onelink_account_name }}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-3 text-xs text-n-slate-11">
-                    {{ CONTRACT_TARIFF_SHORT[c.tariff_code] || c.tariff_code }}
-                  </td>
-                  <td
-                    class="px-3 py-3 text-right font-semibold text-n-slate-12 tabular-nums"
-                  >
-                    {{ formatMoney(c.monthly_amount, c.currency) }}
-                  </td>
-                  <td class="px-3 py-3 text-right text-xs tabular-nums">
-                    <span
-                      v-if="c.medelement_commission_enabled"
-                      class="font-medium text-n-amber-11"
-                    >
-                      {{ UI.CONTRACTS.MEDELEMENT_30_PREFIX }}
-                      {{ formatKzt(c.medelement_monthly_commission_kzt) }}
-                    </span>
-                    <span v-else class="text-n-slate-10">
-                      {{ UI.CONTRACTS.DIRECT_ZERO }}
-                    </span>
-                  </td>
-                  <td class="px-3 py-3 text-xs text-n-slate-11 tabular-nums">
-                    {{ formatDateRu(c.ends_on) }}
-                  </td>
-                  <td class="px-3 py-3 text-xs">
-                    <span
-                      class="inline-flex rounded px-1.5 py-0.5 font-medium"
-                      :class="
-                        c.status === 'active'
-                          ? 'bg-n-teal-3 text-n-teal-11'
-                          : 'bg-n-alpha-2 text-n-slate-11'
-                      "
-                    >
-                      {{ CONTRACT_STATUS_SHORT[c.status] || c.status }}
-                    </span>
-                  </td>
-                  <td class="px-4 py-3 text-right">
-                    <div class="inline-flex items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        icon="i-lucide-pencil"
-                        @click="openEditContract(c)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="ruby"
-                        icon="i-lucide-trash-2"
-                        @click="removeContractItem(c)"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- MedElement 30% Commissions, Partner Settlements & Debts -->
-        <div
-          class="rounded-xl border border-n-weak bg-n-solid-2 overflow-hidden"
-        >
-          <div
-            class="flex flex-wrap items-center justify-between gap-2 border-b border-n-weak px-4 py-3"
-          >
-            <h2 class="text-sm font-semibold text-n-slate-12">
-              {{ UI.CONTRACTS.OBLIGATIONS_TITLE }}
-            </h2>
-            <Button
-              size="xs"
-              icon="i-lucide-plus"
-              :label="UI.ADD_OBLIGATION"
-              @click="openNewObligation"
-            />
-          </div>
-
-          <div
-            class="flex flex-wrap items-center gap-1.5 border-b border-n-weak px-4 py-2.5"
-          >
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'open'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'open'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_OPEN }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'medelement'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'medelement'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_MED }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'partner'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'partner'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_PARTNER }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'receivable'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'receivable'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_REC }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'payable'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'payable'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_PAY }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
-              :class="
-                obligationFilter === 'paid'
-                  ? 'bg-n-alpha-2 text-n-slate-12'
-                  : 'text-n-slate-11'
-              "
-              @click="obligationFilter = 'paid'"
-            >
-              {{ UI.CONTRACTS.OB_FILTER_PAID }}
-            </button>
-          </div>
-
-          <div
-            v-if="!filteredObligations.length"
-            class="px-4 py-8 text-center text-sm text-n-slate-10"
-          >
-            {{ UI.CONTRACTS.OB_EMPTY }}
-          </div>
-
-          <div v-else class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-              <thead>
-                <tr class="border-b border-n-weak text-xs text-n-slate-10">
-                  <th class="px-4 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.OB_COL_TITLE }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.OB_COL_KIND }}
-                  </th>
-                  <th class="px-3 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.OB_COL_BASE }}
-                  </th>
-                  <th class="px-3 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.OB_COL_OUTSTANDING }}
-                  </th>
-                  <th class="px-3 py-2.5 font-medium">
-                    {{ UI.CONTRACTS.OB_COL_DUE }}
-                  </th>
-                  <th class="px-4 py-2.5 text-right font-medium">
-                    {{ UI.CONTRACTS.COL_ACTIONS }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-n-weak">
-                <tr
-                  v-for="ob in filteredObligations"
-                  :key="ob.id"
-                  class="hover:bg-n-alpha-1"
-                >
-                  <td class="px-4 py-2.5">
-                    <div class="font-medium text-n-slate-12">
-                      {{ ob.title }}
-                    </div>
-                    <div class="text-xs text-n-slate-10">
-                      <span v-if="ob.counterparty_name">
-                        {{ ob.counterparty_name }}
-                      </span>
-                      <span v-if="ob.period_label">
-                        · {{ ob.period_label }}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-2.5 text-xs text-n-slate-11">
-                    {{ OBLIGATION_KIND_SHORT[ob.entry_kind] || ob.entry_kind }}
-                  </td>
-                  <td
-                    class="px-3 py-2.5 text-right text-xs text-n-slate-10 tabular-nums"
-                  >
-                    <span v-if="ob.base_amount > 0">
-                      {{ formatMoney(ob.base_amount, ob.currency) }}
-                    </span>
-                    <span v-else>{{ '—' }}</span>
-                  </td>
-                  <td
-                    class="px-3 py-2.5 text-right font-semibold text-n-slate-12 tabular-nums"
-                  >
-                    {{
-                      formatMoney(
-                        ob.status === 'paid'
-                          ? ob.amount
-                          : ob.outstanding_amount,
-                        ob.currency
-                      )
-                    }}
-                  </td>
-                  <td class="px-3 py-2.5 text-xs text-n-slate-11 tabular-nums">
-                    {{ formatDateRu(ob.due_on) }}
-                  </td>
-                  <td class="px-4 py-2.5 text-right">
-                    <div class="inline-flex items-center gap-1">
-                      <Button
-                        v-if="ob.status === 'open'"
-                        size="xs"
-                        variant="faded"
-                        color="slate"
-                        :label="UI.CONTRACTS.OB_MARK_PAID"
-                        @click="markObligationPaid(ob)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="slate"
-                        icon="i-lucide-pencil"
-                        @click="openEditObligation(ob)"
-                      />
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        color="ruby"
-                        icon="i-lucide-trash-2"
-                        @click="removeObligationItem(ob)"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 1C:Fresh OData Sync Box -->
-        <div
-          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-solid-2 p-4"
-        >
-          <div>
-            <div class="text-sm font-semibold text-n-slate-12">
-              {{ UI.CONTRACTS.ONEC_TITLE }}
-            </div>
-            <div class="mt-0.5 text-xs text-n-slate-10">
-              <template v-if="onecSyncState?.last_synced_at">
-                {{ UI.CONTRACTS.ONEC_LAST }}
-                <strong class="text-n-slate-11 tabular-nums">
-                  {{ formatDateTimeRu(onecSyncState.last_synced_at) }}
-                </strong>
-                <span>({{ onecSyncState.status }})</span>
-              </template>
-              <template v-else>
-                {{ UI.CONTRACTS.ONEC_NEVER }}
-              </template>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="faded"
-            color="slate"
-            icon="i-lucide-refresh-cw"
-            :label="UI.CONTRACTS.ONEC_SYNC_BTN"
-            :is-loading="isSyncingOnec"
-            @click="runOnecSync"
-          />
         </div>
       </div>
     </div>

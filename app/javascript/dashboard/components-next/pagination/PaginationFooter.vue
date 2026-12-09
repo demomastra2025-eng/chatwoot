@@ -22,13 +22,17 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  compact: {
+    type: Boolean,
+    default: false,
+  },
 });
 const emit = defineEmits(['update:currentPage']);
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { formatCompactNumber, formatFullNumber } = useNumberFormatter();
 
 const totalPages = computed(() =>
-  Math.ceil(props.totalItems / props.itemsPerPage)
+  Math.max(1, Math.ceil(props.totalItems / props.itemsPerPage))
 );
 const startItem = computed(
   () => (props.currentPage - 1) * props.itemsPerPage + 1
@@ -57,6 +61,21 @@ const currentPageInformation = computed(() => {
   );
 });
 
+const isRussianSingularCount = count => {
+  const normalizedCount = Math.abs(Number(count));
+  if (!Number.isFinite(normalizedCount)) return false;
+  return normalizedCount % 10 === 1 && normalizedCount % 100 !== 11;
+};
+
+const resolveTwoFormPluralCount = count => {
+  const numericCount = Number(count);
+  const localeBase = String(locale?.value || '').split('-')[0];
+  if (localeBase === 'ru') {
+    return isRussianSingularCount(numericCount) ? 1 : 2;
+  }
+  return numericCount;
+};
+
 const pageInfo = computed(() => {
   return t(
     'PAGINATION_FOOTER.CURRENT_PAGE_INFO',
@@ -64,17 +83,25 @@ const pageInfo = computed(() => {
       currentPage: '',
       totalPages: formatCompactNumber(totalPages.value),
     },
-    Number(totalPages.value)
+    resolveTwoFormPluralCount(totalPages.value)
   );
 });
 </script>
 
 <template>
   <div
-    class="flex flex-col sm:flex-row justify-between min-h-[3.375rem] sm:h-[3.375rem] w-full border-t border-n-weak mx-auto bg-n-surface-1 py-3 px-6 gap-2 items-stretch sm:items-center before:absolute before:inset-x-0 before:-top-4 before:bg-gradient-to-t before:from-n-surface-1 before:from-0% before:to-transparent before:h-4 before:pointer-events-none"
+    class="flex flex-col sm:flex-row justify-between w-full border-t border-n-weak mx-auto bg-n-surface-1 px-6 gap-2 items-stretch sm:items-center"
+    :class="
+      compact
+        ? 'min-h-11 sm:h-11 py-1.5'
+        : 'min-h-[3.375rem] sm:h-[3.375rem] py-3 before:absolute before:inset-x-0 before:-top-4 before:bg-gradient-to-t before:from-n-surface-1 before:from-0% before:to-transparent before:h-4 before:pointer-events-none'
+    "
   >
     <div class="flex min-w-0 items-center gap-3">
-      <span class="min-w-0 text-body-main line-clamp-1 text-n-slate-11">
+      <span
+        class="min-w-0 line-clamp-1 text-n-slate-11 tabular-nums"
+        :class="compact ? 'text-label-small' : 'text-body-main'"
+      >
         {{ currentPageInformation }}
       </span>
     </div>

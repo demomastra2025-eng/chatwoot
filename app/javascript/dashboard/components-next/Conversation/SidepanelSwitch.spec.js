@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { shallowMount } from '@vue/test-utils';
 import SidepanelSwitch from './SidepanelSwitch.vue';
@@ -16,22 +16,36 @@ vi.mock('dashboard/composables/useConversationSidepanelAvailability', () => ({
 vi.mock('dashboard/composables/useKeyboardEvents', () => ({
   useKeyboardEvents: vi.fn(),
 }));
-
-it('orders the rail as contact, deals, tasks, appointments', () => {
-  const wrapper = shallowMount(SidepanelSwitch, {
+const mountRail = (props = {}) =>
+  shallowMount(SidepanelSwitch, {
+    props,
     global: {
       mocks: { $t: key => key },
       stubs: { ButtonGroup: { template: '<div><slot /></div>' } },
     },
   });
-  expect(
-    wrapper
-      .findAllComponents({ name: 'Button' })
-      .map(button => button.props('icon'))
-  ).toEqual([
-    'i-ph-user-bold',
-    'i-lucide-briefcase-business',
-    'i-lucide-list-checks',
-    'i-lucide-calendar-clock',
-  ]);
+const icons = wrapper =>
+  wrapper
+    .findAllComponents({ name: 'Button' })
+    .map(button => button.props('icon'));
+
+describe('SidepanelSwitch', () => {
+  it('shows only the contact, deals, tasks and appointments actions', () => {
+    const wrapper = mountRail();
+    expect(icons(wrapper)).toEqual([
+      'i-ph-user-bold',
+      'i-lucide-briefcase-business',
+      'i-lucide-list-checks',
+      'i-lucide-calendar-clock',
+    ]);
+  });
+
+  it('hides the contact action when hideContact is true on the full Contact Card', () => {
+    const wrapper = mountRail({ hideContact: true });
+    expect(icons(wrapper)).toEqual([
+      'i-lucide-briefcase-business',
+      'i-lucide-list-checks',
+      'i-lucide-calendar-clock',
+    ]);
+  });
 });

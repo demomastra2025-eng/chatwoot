@@ -28,10 +28,20 @@ const getters = {
 };
 
 const actions = {
-  async fetch({ commit }, { page } = {}) {
+  async fetch(
+    { commit },
+    { page, q, from, to, actionType, auditableType } = {}
+  ) {
     commit(types.default.SET_AUDIT_LOGS_UI_FLAG, { fetchingList: true });
     try {
-      const response = await AuditLogsAPI.get({ page });
+      const response = await AuditLogsAPI.get({
+        page,
+        q,
+        from,
+        to,
+        actionType,
+        auditableType,
+      });
       const { audit_logs: logs = [] } = response.data;
       const {
         total_entries: totalEntries,

@@ -1,20 +1,20 @@
 {
   "AUDIT_LOGS": {
-    "HEADER": "Audit Logs",
+    "HEADER": "Әрекеттер журналы",
     "HEADER_BTN_TXT": "Add Audit Logs",
-    "LOADING": "Fetching Audit Logs",
+    "LOADING": "Әрекеттер журналы жүктелуде...",
     "DESCRIPTION": "Audit Logs maintain a record of activities in your account, allowing you to track and audit your account, team, or services.",
     "LEARN_MORE": "Learn more about audit logs",
-    "SEARCH_404": "There are no items matching this query",
+    "SEARCH_404": "Сұрау бойынша жазбалар табылмады",
     "SIDEBAR_TXT": "<p><b>Audit Logs</b> </p><p> Audit Logs are trails for events and actions in a OneLink System. </p>",
     "LIST": {
-      "404": "There are no Audit Logs available in this account.",
+      "404": "Бұл аккаунтта әрекеттер журналының жазбалары жоқ.",
       "TITLE": "Manage Audit Logs",
       "DESC": "Audit Logs are trails for events and actions in a OneLink System.",
       "TABLE_HEADER": {
-        "ACTIVITY": "Activity",
-        "TIME": "Time",
-        "IP_ADDRESS": "IP Address"
+        "ACTIVITY": "Әрекет",
+        "TIME": "Уақыты",
+        "IP_ADDRESS": "IP мекенжайы"
       }
     },
     "API": {
@@ -72,6 +72,36 @@
     },
     "CONVERSATION": {
       "DELETE": "{agentName} deleted conversation #{id}"
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу",
+    "FILTERS": {
+      "ALL_ACTIONS": "Барлық әрекеттер",
+      "ALL_ENTITIES": "Барлық бөлімдер",
+      "DATE_FROM": "Басталу күні",
+      "DATE_TO": "Аяқталу күні",
+      "RESET": "Тазарту",
+      "ACTIONS": {
+        "create": "Құру",
+        "update": "Өзгерту",
+        "destroy": "Жою",
+        "sign_in": "Кіру",
+        "sign_out": "Шығу"
+      },
+      "ENTITIES": {
+        "Account": "Аккаунт",
+        "AccountUser": "Қызметкерлер",
+        "AutomationRule": "Автоматтандыру",
+        "Conversation": "Диалогтар",
+        "Inbox": "Арналар",
+        "InboxMember": "Арна қатысушылары",
+        "Macro": "Макростар",
+        "Team": "Командалар",
+        "TeamMember": "Команда қатысушылары",
+        "User": "Пайдаланушы",
+        "Webhook": "Вебхуктар"
+      },
+      "PERIOD": "Кезең",
+      "CLEAR_PERIOD": "Кезеңді тазарту"
     }
   }
 }

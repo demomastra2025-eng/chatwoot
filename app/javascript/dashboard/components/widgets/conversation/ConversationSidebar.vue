@@ -15,6 +15,10 @@ const props = defineProps({
     required: true,
     type: Object,
   },
+  hideContact: {
+    type: Boolean,
+    default: false,
+  },
 });
 const ContactPanel = defineAsyncComponent(
   () => import('dashboard/routes/dashboard/conversation/ContactPanel.vue')
@@ -80,7 +84,11 @@ const clickOutsideOptions = {
 };
 
 // Contact, deals and appointments come from the shared availability rules.
-const activeTab = computed(() => activePanel.value || null);
+const activeTab = computed(() => {
+  const panel = activePanel.value || null;
+  if (props.hideContact && panel === 'contact') return null;
+  return panel;
+});
 const sidebarSizeClass =
   'max-w-sm md:w-[320px] md:min-w-[320px] 2xl:min-w-[360px] 2xl:w-[360px]';
 const activeReplyChannel = computed(
@@ -165,9 +173,11 @@ const closeAppointmentsSidebar = () => closePanel();
       },
     ]"
   >
-    <div class="flex flex-1 overflow-y-auto overflow-x-hidden">
+    <div
+      class="flex flex-1 overflow-y-auto overflow-x-hidden onelink-scrollbar"
+    >
       <ContactPanel
-        v-if="activeTab === 'contact'"
+        v-if="!hideContact && activeTab === 'contact'"
         :conversation-id="activeConversationId"
         :inbox-id="activeInboxId"
         :selected-patient="selectedPatient"
@@ -176,7 +186,10 @@ const closeAppointmentsSidebar = () => closePanel();
         :patient-entry="patientEntry"
         :patient-conversation-display-id="patientConversationDisplayId"
       />
-      <div v-if="activeTab === 'deals' && !isDraft" class="min-w-0 flex-1">
+      <div
+        v-if="activeTab === 'deals' && (!isDraft || hideContact)"
+        class="min-w-0 flex-1"
+      >
         <CrmConversationDealsSidebar
           :current-chat="currentChat"
           :selected-patient="selectedPatient"

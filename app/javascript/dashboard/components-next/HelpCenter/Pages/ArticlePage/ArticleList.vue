@@ -177,7 +177,7 @@ watch(
     @end="onDragEnd"
   >
     <template #item="{ element }">
-      <li class="list-none rounded-2xl">
+      <li class="list-none rounded-xl">
         <ArticleCard
           :id="element.id"
           :key="element.id"

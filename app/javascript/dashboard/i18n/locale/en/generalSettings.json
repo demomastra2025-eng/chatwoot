@@ -277,8 +277,8 @@
       "EMPTY_HINT": "Until a schedule is saved, the workspace is always open."
     },
     "OUT_OF_OFFICE": {
-      "TITLE": "Out-of-office reply",
-      "DESCRIPTION": "Sent automatically according to the company schedule, including breaks and days off.",
+      "TITLE": "Out-of-office auto-reply",
+      "DESCRIPTION": "Sent according to the company schedule, including breaks and days off. Skipped when AI replies automatically.",
       "ENABLED_LABEL": "Send a reply outside working hours",
       "MESSAGE_LABEL": "Reply message",
       "PLACEHOLDER": "We are closed now. We will reply during working hours.",
@@ -309,14 +309,21 @@
       "EMPTY_MESSAGE": "You have no unread notifications"
     },
     "LIST": {
-      "LOADING_MESSAGE": "Loading notifications...",
       "404": "No Notifications",
+      "LOADING_MESSAGE": "Loading notifications...",
       "TABLE_HEADER": [
         "Name",
         "Phone Number",
         "Conversations",
         "Last Contacted"
-      ]
+      ],
+      "COLUMNS": {
+        "NOTIFICATION": "Notification",
+        "TYPE": "Type",
+        "ASSIGNEE": "Assignee",
+        "UPDATED_AT": "Updated",
+        "STATUS": "Status"
+      }
     },
     "TYPE_LABEL": {
       "conversation_creation": "New conversation",
@@ -349,7 +356,7 @@
     }
   },
   "COMMAND_BAR": {
-    "SEARCH_PLACEHOLDER": "Search or jump to",
+    "SEARCH_PLACEHOLDER": "Search",
     "SNOOZE_PLACEHOLDER": "Type a time e.g. tomorrow, 2 hours, next friday, jan 15...",
     "SECTIONS": {
       "GENERAL": "General",

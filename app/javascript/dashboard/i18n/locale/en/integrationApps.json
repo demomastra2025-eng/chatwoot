@@ -4,7 +4,7 @@
     "NO_HOOK_CONFIGURED": "There are no {integrationId} integrations configured in this account.",
     "HEADER": "Plugins",
     "COUNT": "{n} integration | {n} integrations",
-    "SEARCH_PLACEHOLDER": "Search...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No results found matching your search",
     "STATUS": {
       "ENABLED": "Enabled",
@@ -299,6 +299,14 @@
       "NAME": "MoySklad",
       "SHORT_DESCRIPTION": "Synchronize products, variants, bundles, prices, and warehouse stock balances from MoySklad.",
       "DESCRIPTION": "MoySklad integration (JSON API 1.2) imports and updates products, variants, bundles, sale prices, and real-time stock balances in Products & Services -> Products."
+    },
+    "META_CAPI": {
+      "REPLACE_TOKEN": "Replace token",
+      "INVALID_TOKEN": "Invalid Meta access token. Replace the token.",
+      "RATE_LIMIT": "Meta request limit reached. Try again later.",
+      "NETWORK": "Cannot connect to Meta. Check the connection.",
+      "DELIVERY_ERROR": "Event delivery failed",
+      "TEST_MODE": "Test mode: events do not train advertising"
     }
   }
 }

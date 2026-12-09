@@ -125,12 +125,28 @@ class MessageApi extends ApiClient {
     );
   }
 
-  getPreviousMessages({ conversationId, after, before }) {
-    const params = { before };
-    if (after && Number(after) !== Number(before)) {
-      params.after = after;
+  getPreviousMessages({ conversationId, after, before, around, aroundLimit }) {
+    const params = {};
+    if (around) {
+      params.around = around;
+      if (aroundLimit) params.around_limit = aroundLimit;
+    } else {
+      if (before !== undefined && before !== null) params.before = before;
+      if (after && Number(after) !== Number(before)) {
+        params.after = after;
+      }
     }
     return axios.get(`${this.url}/${conversationId}/messages`, { params });
+  }
+
+  searchMessages(conversationId, { q, limit } = {}, config = {}) {
+    const params = { q };
+    if (limit) params.limit = limit;
+
+    return axios.get(`${this.url}/${conversationId}/messages/search`, {
+      ...config,
+      params,
+    });
   }
 
   translateMessage(conversationId, messageId, targetLanguage) {

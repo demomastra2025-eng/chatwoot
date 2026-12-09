@@ -112,8 +112,8 @@
       "TRUE_NO_SHOW_APPOINTMENTS": "True no-shows",
       "ALL_FUNNEL_TITLE": "Full funnel (primary + repeat)",
       "ALL_CONTACTS": "Total unique contacts",
-      "ALL_BOOKED": "Booked appointments",
-      "ALL_ATTENDED": "Attended appointments",
+      "ALL_BOOKED": "Booked clients",
+      "ALL_ATTENDED": "Attended visits",
       "PRIMARY_VS_REPEAT": "Primary / Repeat",
       "FINANCE_TITLE": "Schedule financials (₸)",
       "COMPLETED_REVENUE": "Completed revenue",
@@ -175,7 +175,7 @@
       "QUICK_TITLE": "Quick filters",
       "SHOW_INACTIVE": "Show inactive",
       "SEARCH": "Search",
-      "SEARCH_PLACEHOLDER": "Search by title",
+      "SEARCH_PLACEHOLDER": "Search",
       "SHORT_DESCRIPTION": "Quick filter",
       "TITLE": "Filters"
     },
@@ -257,6 +257,8 @@
       "TASK_COMMAND_REQUIRED": "Use the task completion, cancellation, reopening, or result action to change lifecycle fields.",
       "STALE_RECORD": "This record changed in another request. Refresh and try again.",
       "VALIDATION_ERROR": "Please fix the form errors and try again.",
+      "TASK_TYPE_IN_USE": "Tasks or results already use this type. You cannot delete it.",
+      "TASK_OUTCOME_IN_USE": "Tasks already use this result. You cannot delete it.",
       "VALIDATION": {
         "CURRENCY_REQUIRED_WITH_AMOUNT": "Select a currency when an amount is set.",
         "FIELD_INTEGER": "{field}: must be a whole number.",
@@ -332,6 +334,7 @@
       "EMPTY_DESCRIPTION": "Create your first deal to start tracking pipeline movement.",
       "EMPTY_TITLE": "No deals yet",
       "BOARD": {
+        "EMPTY": "No tasks",
         "ADD_TO_STAGE": "Create a deal in “{stage}”",
         "CREATE_STAGE": "Create stage",
         "EMPTY_COLUMN_DESCRIPTION": "New deals moved to this stage will appear here.",
@@ -357,8 +360,11 @@
         }
       },
       "LIST": {
+        "SELECTED_COUNT": "Selected: {count}",
+        "OWNER_PLACEHOLDER": "Assignee…",
+        "NO_OWNER": "Unassigned",
         "EMPTY_FILTERED": "No deals match the current quick filters.",
-        "SEARCH_PLACEHOLDER": "Search and filter",
+        "SEARCH_PLACEHOLDER": "Search",
         "SELECT_ALL": "Select all deals on this page",
         "SELECT_ROW": "Select deal “{title}”"
       },
@@ -369,7 +375,7 @@
         "COMPANY": "Company",
         "CONTACTS": "Contacts",
         "CONTACTS_EMPTY_STATE": "No contacts found",
-        "CONTACTS_SEARCH_PLACEHOLDER": "Search by name, phone or email",
+        "CONTACTS_SEARCH_PLACEHOLDER": "Search",
         "CREATE_COMPANY": "Create",
         "CREATE_COMPANY_FROM_SEARCH": "Create company",
         "CREATE_CONTACT": "Create",
@@ -466,7 +472,8 @@
         "SOURCE_ID": "Source ID",
         "SOURCE_TYPE": "Source type",
         "SOURCE_URL": "Source URL",
-        "TITLE": "Meta Ads source"
+        "TITLE": "Meta Ads source",
+        "OPEN_AD": "Open ad"
       },
       "PREFILL": {
         "COMMUNICATION_THREAD_GENERIC": "Opportunity from communication thread #{threadId}",
@@ -496,7 +503,7 @@
         "PLACEHOLDER": "Select reason",
         "REQUIRED_DESCRIPTION": "Select a closing reason before moving the deal to “{stage}”.",
         "REQUIRED_HINT": "This stage requires at least one reason.",
-        "SEARCH_PLACEHOLDER": "Search reasons",
+        "SEARCH_PLACEHOLDER": "Search",
         "STAGE_FALLBACK": "closed stage",
         "TITLE": "Closing reason: {stage}"
       },
@@ -508,7 +515,7 @@
         "PLACEHOLDER": "Select reason",
         "REQUIRED_DESCRIPTION": "Select why the deal is moving to “{stage}”.",
         "REQUIRED_HINT": "This stage requires a reason.",
-        "SEARCH_PLACEHOLDER": "Search reasons",
+        "SEARCH_PLACEHOLDER": "Search",
         "STAGE_FALLBACK": "stage",
         "TITLE": "Transition reason: {stage}"
       },
@@ -522,14 +529,14 @@
       "VALIDATION_ERROR_TITLE": "Could not save deal"
     },
     "TASKS": {
-      "PANEL_TITLE": "Задачи",
+      "PANEL_TITLE": "Tasks",
       "PANEL_ADD": "+ Задача",
-      "PANEL_EMPTY": "Задач пока нет",
+      "PANEL_EMPTY": "No tasks yet",
       "PANEL_MORE": "Загрузить ещё",
-      "CREATE_TITLE": "Create task",
+      "CREATE_TITLE": "New task",
       "DESCRIPTION": "Run standalone work and deal-linked follow-ups from one surface.",
       "DRAWER_DESCRIPTION": "Status changes and task context stay in the same native drawer.",
-      "EDIT_TITLE": "Edit task",
+      "EDIT_TITLE": "Task",
       "VIEW_DESCRIPTION": "This task is completed. Details are available in read-only mode.",
       "VIEW_TITLE": "View task",
       "EMPTY_DESCRIPTION": "Create your first CRM task to organize follow-ups and internal work.",
@@ -539,6 +546,7 @@
         "NO_TASKS_DAY": "No scheduled tasks on this day"
       },
       "BOARD": {
+        "EMPTY": "No tasks",
         "CREATE_STATUS": "Create status",
         "EMPTY_COLUMN": "No tasks in this status",
         "EMPTY_COLUMN_DESCRIPTION": "New tasks moved to this status will appear here.",
@@ -577,8 +585,11 @@
         "PLANNING_ONLY": "Planning board · completed and archived tasks are hidden"
       },
       "LIST": {
+        "SELECTED_COUNT": "Selected: {count}",
+        "OWNER_PLACEHOLDER": "Assignee…",
+        "NO_OWNER": "Unassigned",
         "EMPTY_FILTERED": "No tasks match the current quick filters.",
-        "SEARCH_PLACEHOLDER": "Filter tasks..."
+        "SEARCH_PLACEHOLDER": "Search"
       },
       "SCOPE": {
         "ALL": "All",
@@ -602,7 +613,22 @@
         "START_AT": "Start at",
         "STATUS": "Status",
         "TEAM": "Team",
-        "TITLE": "Title"
+        "TITLE": "Title",
+        "MORE_ACTIONS": "More actions",
+        "CLOSE": "Close",
+        "PLUS_THREE_DAYS": "+3 days",
+        "MORE_DETAILS": "More details",
+        "TITLE_PLACEHOLDER": "Task title",
+        "DESCRIPTION_PLACEHOLDER": "Add a description",
+        "ADD_START_AT": "Start",
+        "ADD_START_AT_ARIA": "Add start time",
+        "REMOVE_START_AT": "Remove start time",
+        "CONTACT": "Contact",
+        "CONTACT_PLACEHOLDER": "Select contact",
+        "APPOINTMENT": "Appointment",
+        "APPOINTMENT_PLACEHOLDER": "Select appointment",
+        "DEAL_PLACEHOLDER": "Select deal",
+        "CLEAR_SELECTION": "Clear"
       },
       "CONTEXT_KIND": {
         "personal": "Personal",
@@ -615,7 +641,8 @@
       "PREFILL": {
         "CONVERSATION_GENERIC": "Follow up conversation #{conversationId}",
         "CONVERSATION_WITH_CONTACT": "Follow up with {contactName}",
-        "DEAL": "Task for deal “{dealTitle}”"
+        "DEAL": "Task for deal “{dealTitle}”",
+        "APPOINTMENT": "Appointment: {label}"
       },
       "PRIORITY": {
         "high": "High",
@@ -629,7 +656,8 @@
         "completed": "Done"
       },
       "RESULT_DIALOG": {
-        "ACTION": "Complete",
+        "ACTION": "Finish",
+        "CONFIRM_ACTION": "Finish task",
         "CANCELLED_DESCRIPTION": "Briefly record why the task was not done and what remains.",
         "CANCELLED_LABEL": "Why was it not done?",
         "CANCELLED_PREFIX": "Not done",
@@ -640,9 +668,9 @@
         "COMPLETED_LABEL": "What was done?",
         "COMPLETED_PREFIX": "Done",
         "COMPLETED_TITLE": "Task done",
-        "CONFIRM_WITHOUT_NOTE": "I completed the task without a comment",
-        "CONFIRM_WITHOUT_NOTE_HELP": "Check this when no result text is needed. This prevents accidental completion.",
-        "DESCRIPTION": "Describe the result or explicitly confirm completion without a comment.",
+        "CONFIRM_WITHOUT_NOTE": "Complete the task without a comment",
+        "CONFIRM_WITHOUT_NOTE_HELP": "Check this when no result text is needed. This prevents accidental closing.",
+        "DESCRIPTION": "Describe the result or confirm closing without a comment.",
         "NOTE_LABEL": "Result comment",
         "NOT_DONE_LABEL": "Reason",
         "OPTIONAL_NOTE_LABEL": "Completion result",
@@ -715,14 +743,37 @@
         "STATUS": "Status",
         "TITLE": "Task"
       },
-      "TITLE": "Tasks"
+      "TITLE": "Tasks",
+      "TYPE_MANAGER": {
+        "CREATE": "Create type",
+        "CREATE_NAMED": "Create",
+        "NEW_TITLE": "New task type",
+        "EDIT_TITLE": "Edit task type",
+        "EDIT": "Edit type “{name}”",
+        "NAME": "Type name",
+        "ICON": "Icon",
+        "ICON_OPTION": "Icon {number}",
+        "DELETE": "Delete type",
+        "SAVED": "Task type saved",
+        "DELETED": "Task type deleted",
+        "HIDDEN": "The type is already in use, so it is now hidden from the list",
+        "COLOR": "Color",
+        "COLOR_OPTION": "Color {number}"
+      },
+      "OUTCOME_MANAGER": {
+        "TOGGLE": "Manage results",
+        "DONE": "Done",
+        "ADD": "Add result",
+        "NAME": "Result name",
+        "EDIT": "Edit result “{name}”",
+        "DELETE": "Delete result “{name}”",
+        "SAVED": "Result saved",
+        "DELETED": "Result deleted",
+        "HIDDEN": "The result is used in tasks and is now hidden from the list"
+      }
     },
     "SETTINGS": {
       "DESCRIPTION": "Configure pipelines and task statuses using the same dashboard settings shell.",
-      "TASK_SETTINGS": {
-        "TITLE": "Task settings",
-        "DESCRIPTION": "Configure CRM task types and their available completion outcomes."
-      },
       "FIELD_TABS": {
         "DEALS": "Deals",
         "TASKS": "Tasks",
@@ -822,7 +873,7 @@
         "NEW_PIPELINE_HELP": "Code will be generated automatically",
         "EMPTY_FILTERED": "No pipelines found for this search",
         "RESTORE": "Restore",
-        "SEARCH_PLACEHOLDER": "Search pipelines or stages...",
+        "SEARCH_PLACEHOLDER": "Search",
         "SHOW_ARCHIVED": "Show archived",
         "SUCCESS_ARCHIVED": "Pipeline archived",
         "SUCCESS_DELETE": "Pipeline deleted",
@@ -965,24 +1016,6 @@
           "NAME": "Status"
         },
         "TITLE": "Task statuses"
-      },
-      "TASK_CATALOGS": {
-        "ACTIVATE": "Activate",
-        "ACTIVE": "Active",
-        "ADD_OUTCOME": "Add outcome",
-        "ADD_TYPE": "Add type",
-        "DEACTIVATE": "Deactivate",
-        "DEFAULT": "Default",
-        "DESCRIPTION": "Configure task types and their completion outcomes.",
-        "EDIT_OUTCOME": "Edit outcome",
-        "EDIT_TYPE": "Edit type",
-        "ICON": "Icon",
-        "ICON_OPTION": "Icon {number}",
-        "INACTIVE": "Inactive",
-        "NAME": "Name",
-        "REQUIRES_NOTE": "Require a note",
-        "SAVED": "Task settings saved",
-        "TITLE": "Task types and outcomes"
       },
       "TITLE": "CRM Settings"
     }

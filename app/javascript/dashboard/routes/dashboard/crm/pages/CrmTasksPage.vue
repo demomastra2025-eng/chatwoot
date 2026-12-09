@@ -35,9 +35,26 @@ import Input from 'dashboard/components-next/input/Input.vue';
 import CrmCustomFieldsSummary from 'dashboard/components-next/CRM/CrmCustomFieldsSummary.vue';
 import CrmConflictNotice from 'dashboard/components-next/CRM/CrmConflictNotice.vue';
 import CrmPageSkeleton from 'dashboard/components-next/CRM/CrmPageSkeleton.vue';
+import { useAdmin } from 'dashboard/composables/useAdmin';
+import DropdownMenu from 'dashboard/components-next/dropdown-menu/DropdownMenu.vue';
+import { OnClickOutside } from '@vueuse/components';
 import CrmTaskBoard from 'dashboard/components-next/CRM/CrmTaskBoard.vue';
 import CrmTaskFormFields from 'dashboard/components-next/CRM/CrmTaskFormFields.vue';
-import { buildTaskTypeResolver } from 'dashboard/components-next/CRM/taskTypeMetadata';
+import {
+  buildTaskTypeResolver,
+  normalizeCrmTaskTypeColor,
+} from 'dashboard/components-next/CRM/taskTypeMetadata';
+import {
+  fetchAppointmentOptionById,
+  fetchAppointmentOptions,
+  fetchContactOptionById,
+  fetchContactOptions,
+  formatAppointmentOption,
+  formatContactOption,
+  formatFallbackEntityOption,
+  isRequestCanceled,
+  mergeSelectedEntityOption,
+} from 'dashboard/components-next/CRM/taskEntityOptions';
 import {
   taskOutcomeLabel,
   taskStatusLabel,
@@ -140,6 +157,12 @@ const boardAsOf = ref(null);
 const isLoadingMoreTasks = ref(false);
 const calendarLoadMoreFailed = ref(false);
 const dealOptions = ref([]);
+const contactOptions = ref([]);
+const appointmentOptions = ref([]);
+const contactsLoading = ref(false);
+const appointmentsLoading = ref(false);
+const contactsLoaded = ref(false);
+const appointmentsLoaded = ref(false);
 const currentPresentation = ref('board');
 const currentCalendarView = ref('week');
 const calendarAnchorDate = ref(new Date());
@@ -218,7 +241,9 @@ const listQuickFilters = reactive({
 const form = reactive({
   activityType: 'task',
   allDay: false,
+  appointmentId: '',
   assigneeId: '',
+  contactId: '',
   contextKind: 'personal',
   customAttributes: {},
   dealId: '',
@@ -239,7 +264,6 @@ const ui = reactive({
   error: null,
   isLoading: true,
   isSaving: false,
-  isSavingComment: false,
   isTimelineLoading: false,
   timelineError: null,
 });
@@ -276,15 +300,9 @@ const workspaceTimezone = computed(() => {
   );
 });
 
+const { isAdmin } = useAdmin();
 const canManageTasks = computed(() =>
   checkPermissions(CRM_TASK_MANAGE_PERMISSIONS)
-);
-const canAccessTaskSettings = computed(() =>
-  checkPermissions([
-    'administrator',
-    'crm_settings_view',
-    'crm_settings_manage',
-  ])
 );
 
 const canViewTasks = computed(() =>
@@ -296,9 +314,7 @@ const doneStatus = computed(() =>
 const isTaskFormDisabled = computed(
   () =>
     (taskConflict.active && !taskConflict.hasAuthoritative) ||
-    !form.title.trim() ||
-    !form.contextKind ||
-    (form.contextKind === 'sales' && !form.dealId)
+    !form.title.trim()
 );
 
 const shouldRenderBoard = computed(() => currentPresentation.value === 'board');
@@ -313,16 +329,6 @@ const assigneeOptions = computed(() =>
   }))
 );
 
-const taskContextOptions = computed(() => [
-  {
-    label: t('CRM.TASKS.CONTEXT_KIND.personal'),
-    value: 'personal',
-  },
-  {
-    label: t('CRM.TASKS.CONTEXT_KIND.sales'),
-    value: 'sales',
-  },
-]);
 const taskPriorityOptions = computed(() =>
   ['low', 'medium', 'high', 'urgent'].map(value => ({
     label: t(`CRM.TASKS.PRIORITY.${value}`),
@@ -344,7 +350,7 @@ const currentUserId = computed(() => {
 });
 
 const localeCode = computed(
-  () => locale.value?.replace(/_/g, '-') || undefined
+  () => locale?.value?.replace(/_/g, '-') || undefined
 );
 
 const taskFieldDefinitions = computed(
@@ -479,12 +485,18 @@ const taskTypeByCode = computed(() =>
 );
 
 const activityTypeOptions = computed(() =>
-  availableTaskTypes.value.map(taskType => ({
-    icon:
-      taskType.icon || legacyActivityTypeMetaByValue.value[taskType.code]?.icon,
-    label: taskTypeLabel(taskType, t),
-    value: taskType.code,
-  }))
+  availableTaskTypes.value.map(taskType => {
+    const color = normalizeCrmTaskTypeColor(taskType.color, taskType.code);
+    return {
+      accentColor: color,
+      icon:
+        taskType.icon ||
+        legacyActivityTypeMetaByValue.value[taskType.code]?.icon,
+      iconColor: color,
+      label: taskTypeLabel(taskType, t),
+      value: taskType.code,
+    };
+  })
 );
 
 const activityTypeLabelByValue = computed(() =>
@@ -713,7 +725,7 @@ const calendarLabel = computed(() =>
   formatCalendarTitle(
     currentCalendarView.value,
     calendarAnchorDate.value,
-    locale.value,
+    locale?.value,
     workspaceTimezone.value
   )
 );
@@ -1027,7 +1039,9 @@ const resetForm = () => {
   Object.assign(form, {
     activityType: defaultTaskType?.code || 'task',
     allDay: false,
+    appointmentId: '',
     assigneeId: currentUserId.value,
+    contactId: '',
     contextKind: 'personal',
     customAttributes: buildDefaultCustomAttributes(
       taskFieldDefinitionsForContext('personal')
@@ -1052,7 +1066,9 @@ const formatErrorMessage = error => formatCrmErrorMessage(error, t);
 const crmPrefillKeys = [
   'action',
   'activityType',
+  'appointmentId',
   'assigneeId',
+  'contactId',
   'contactName',
   'conversationDisplayId',
   'contextKind',
@@ -1102,6 +1118,11 @@ const buildPrefillTaskTitle = () => {
 
 let dealOptionsLoadGeneration = 0;
 let timelineLoadGeneration = 0;
+let contactSearchController = null;
+let contactSearchRequestId = 0;
+let appointmentSearchController = null;
+let appointmentSearchRequestId = 0;
+let entityHydrationGeneration = 0;
 let isComponentUnmounted = false;
 
 const resetTimeline = () => {
@@ -1141,6 +1162,192 @@ const loadDealOptions = async () => {
   }
 };
 
+const cancelEntitySearches = () => {
+  entityHydrationGeneration += 1;
+  contactSearchRequestId += 1;
+  contactSearchController?.abort();
+  contactSearchController = null;
+  contactsLoading.value = false;
+  appointmentSearchRequestId += 1;
+  appointmentSearchController?.abort();
+  appointmentSearchController = null;
+  appointmentsLoading.value = false;
+};
+
+const currentSelectedContactOption = () => {
+  const numericContactId = Number(form.contactId);
+  if (!numericContactId) return null;
+  if (
+    selectedTask.value?.contact?.id &&
+    Number(selectedTask.value.contact.id) === numericContactId
+  ) {
+    return formatContactOption(selectedTask.value.contact);
+  }
+  return contactOptions.value.find(
+    option => Number(option.value) === numericContactId
+  );
+};
+
+const currentSelectedAppointmentOption = () => {
+  const numericAppointmentId = Number(form.appointmentId);
+  if (!numericAppointmentId) return null;
+  if (
+    selectedTask.value?.appointment?.id &&
+    Number(selectedTask.value.appointment.id) === numericAppointmentId
+  ) {
+    return formatAppointmentOption(
+      selectedTask.value.appointment,
+      locale?.value,
+      workspaceTimezone.value
+    );
+  }
+  return appointmentOptions.value.find(
+    option => Number(option.value) === numericAppointmentId
+  );
+};
+
+const hydrateSelectedEntityOptions = async () => {
+  const generation = entityHydrationGeneration;
+  const numericContactId = Number(form.contactId);
+  if (numericContactId && !currentSelectedContactOption()) {
+    const hydratedContact = await fetchContactOptionById(numericContactId);
+    if (
+      !isComponentUnmounted &&
+      drawerOpen.value &&
+      generation === entityHydrationGeneration &&
+      Number(form.contactId) === numericContactId
+    ) {
+      contactOptions.value = mergeSelectedEntityOption(
+        contactOptions.value,
+        hydratedContact ||
+          formatFallbackEntityOption(
+            numericContactId,
+            t('CRM.TASKS.FORM.CONTACT')
+          ),
+        { replace: Boolean(hydratedContact) }
+      );
+    }
+  }
+  const numericAppointmentId = Number(form.appointmentId);
+  if (numericAppointmentId && !currentSelectedAppointmentOption()) {
+    const hydratedAppointment = await fetchAppointmentOptionById(
+      numericAppointmentId,
+      {
+        locale: locale?.value,
+        timezone: workspaceTimezone.value,
+      }
+    );
+    if (
+      !isComponentUnmounted &&
+      drawerOpen.value &&
+      generation === entityHydrationGeneration &&
+      Number(form.appointmentId) === numericAppointmentId
+    ) {
+      appointmentOptions.value = mergeSelectedEntityOption(
+        appointmentOptions.value,
+        hydratedAppointment ||
+          formatFallbackEntityOption(
+            numericAppointmentId,
+            t('CRM.TASKS.FORM.APPOINTMENT')
+          ),
+        { replace: Boolean(hydratedAppointment) }
+      );
+    }
+  }
+};
+
+const loadContactOptions = async (query = '') => {
+  if (isComponentUnmounted) return;
+  contactSearchController?.abort();
+  const controller = new AbortController();
+  contactSearchController = controller;
+  contactSearchRequestId += 1;
+  const requestId = contactSearchRequestId;
+  contactsLoading.value = true;
+  try {
+    const loaded = await fetchContactOptions(query, {
+      signal: controller.signal,
+    });
+    if (
+      isComponentUnmounted ||
+      requestId !== contactSearchRequestId ||
+      controller.signal.aborted
+    ) {
+      return;
+    }
+    contactsLoaded.value = true;
+    contactOptions.value = mergeSelectedEntityOption(
+      loaded,
+      currentSelectedContactOption()
+    );
+  } catch (error) {
+    if (isRequestCanceled(error)) return;
+  } finally {
+    if (!isComponentUnmounted && requestId === contactSearchRequestId) {
+      contactsLoading.value = false;
+    }
+  }
+};
+
+const ensureContactOptionsLoaded = () => {
+  if (!contactsLoaded.value && !contactsLoading.value) {
+    loadContactOptions('');
+  }
+};
+
+const loadAppointmentOptions = async (query = '') => {
+  if (isComponentUnmounted) return;
+  appointmentSearchController?.abort();
+  const controller = new AbortController();
+  appointmentSearchController = controller;
+  appointmentSearchRequestId += 1;
+  const requestId = appointmentSearchRequestId;
+  appointmentsLoading.value = true;
+  try {
+    const loaded = await fetchAppointmentOptions({
+      locale: locale?.value,
+      timezone: workspaceTimezone.value,
+      query,
+      signal: controller.signal,
+    });
+    if (
+      isComponentUnmounted ||
+      requestId !== appointmentSearchRequestId ||
+      controller.signal.aborted
+    ) {
+      return;
+    }
+    appointmentsLoaded.value = true;
+    appointmentOptions.value = mergeSelectedEntityOption(
+      loaded,
+      currentSelectedAppointmentOption()
+    );
+  } catch (error) {
+    if (isRequestCanceled(error)) return;
+  } finally {
+    if (!isComponentUnmounted && requestId === appointmentSearchRequestId) {
+      appointmentsLoading.value = false;
+    }
+  }
+};
+
+const ensureAppointmentOptionsLoaded = () => {
+  if (!appointmentsLoaded.value && !appointmentsLoading.value) {
+    loadAppointmentOptions('');
+  }
+};
+
+const handleSecondaryOpen = () => {
+  ensureContactOptionsLoaded();
+  ensureAppointmentOptionsLoaded();
+};
+
+const visibleTimelineItems = computed(() =>
+  timelineItems.value.filter(
+    item => item.itemType !== 'comment' && item.item_type !== 'comment'
+  )
+);
+
 const loadTimeline = async taskId => {
   if (isComponentUnmounted) return;
   timelineLoadGeneration += 1;
@@ -1156,7 +1363,10 @@ const loadTimeline = async taskId => {
   ui.timelineError = null;
 
   try {
-    const { data } = await CrmTasksAPI.timeline(taskId, { limit: 50 });
+    const { data } = await CrmTasksAPI.timeline(taskId, {
+      limit: 50,
+      exclude_comments: true,
+    });
     if (isCurrent()) timelineItems.value = normalizePayload(data);
   } catch (error) {
     if (isCurrent()) {
@@ -1168,15 +1378,6 @@ const loadTimeline = async taskId => {
   }
 };
 
-const openTaskSettings = () => {
-  if (!canAccessTaskSettings.value) return;
-
-  router.push({
-    name: 'crm_task_settings_index',
-    params: { accountId: accountId.value },
-  });
-};
-
 const openCreateDrawer = async prefill => {
   taskEditorGeneration += 1;
   ui.isSaving = false;
@@ -1184,14 +1385,20 @@ const openCreateDrawer = async prefill => {
   taskEditSnapshot.value = null;
   resetTaskConflict();
   pendingCreateCustomFieldDefaultsHydration.value = true;
+  cancelEntitySearches();
+  contactsLoaded.value = false;
+  appointmentsLoaded.value = false;
+  contactOptions.value = [];
+  appointmentOptions.value = [];
   resetForm();
   resetTimeline();
   drawerOpen.value = true;
 
   if (prefill) {
     Object.assign(form, prefill);
-    if (prefill.dealId && !prefill.contextKind) form.contextKind = 'sales';
+    form.contextKind = form.dealId ? 'sales' : 'personal';
   }
+  hydrateSelectedEntityOptions();
   await loadDealOptions();
 };
 
@@ -1215,12 +1422,15 @@ const taskDueInputValue = task => {
 
 const buildPayload = () => {
   const taskType = taskTypeByCode.value[form.activityType];
+  const derivedContextKind = form.dealId ? 'sales' : 'personal';
   const payload = compactPayload({
     activity_type: form.activityType || 'task',
     task_type_id: taskType?.id ? Number(taskType.id) : undefined,
     all_day: form.allDay,
+    appointment_id: form.appointmentId ? Number(form.appointmentId) : null,
     assignee_id: form.assigneeId ? Number(form.assigneeId) : undefined,
-    context_kind: form.contextKind,
+    contact_id: form.contactId ? Number(form.contactId) : null,
+    context_kind: derivedContextKind,
     custom_attributes: form.customAttributes,
     deal_id: form.dealId ? Number(form.dealId) : null,
     description: form.description || undefined,
@@ -1245,6 +1455,10 @@ const buildPayload = () => {
   }
 
   if (selectedTask.value) {
+    payload.appointment_id = form.appointmentId
+      ? Number(form.appointmentId)
+      : null;
+    payload.contact_id = form.contactId ? Number(form.contactId) : null;
     payload.deal_id = form.dealId ? Number(form.dealId) : null;
     payload.description = form.description || null;
     payload.external_ref = form.externalRef || null;
@@ -1263,11 +1477,13 @@ const openEditDrawer = async task => {
   pendingCreateCustomFieldDefaultsHydration.value = false;
   selectedTask.value = task;
   resetTimeline();
-  const contextKind = task.contextKind || (task.dealId ? 'sales' : 'personal');
+  const contextKind = task.dealId ? 'sales' : 'personal';
   Object.assign(form, {
     activityType: normalizeActivityType(task.activityType || 'task'),
     allDay: Boolean(task.allDay),
+    appointmentId: task.appointmentId ?? '',
     assigneeId: task.assigneeId ?? '',
+    contactId: task.contactId ?? '',
     contextKind,
     customAttributes: taskCustomAttributesForContext(
       task.customAttributes,
@@ -1286,9 +1502,31 @@ const openEditDrawer = async task => {
     statusId: task.statusId,
     title: task.title,
   });
+  cancelEntitySearches();
+  contactsLoaded.value = false;
+  appointmentsLoaded.value = false;
+  contactOptions.value = [];
+  appointmentOptions.value = [];
+  if (task.contact) {
+    contactOptions.value = mergeSelectedEntityOption(
+      contactOptions.value,
+      formatContactOption(task.contact)
+    );
+  }
+  if (task.appointment) {
+    appointmentOptions.value = mergeSelectedEntityOption(
+      appointmentOptions.value,
+      formatAppointmentOption(
+        task.appointment,
+        locale?.value,
+        workspaceTimezone.value
+      )
+    );
+  }
   taskEditSnapshot.value = cloneTaskDraft({ task, payload: buildPayload() });
   drawerOpen.value = true;
-  await Promise.all([loadDealOptions(), loadTimeline(task.id)]);
+  hydrateSelectedEntityOptions();
+  await loadDealOptions();
 };
 
 const closeDrawer = () => {
@@ -1296,6 +1534,7 @@ const closeDrawer = () => {
   ui.isSaving = false;
   resetTaskConflict();
   pendingCreateCustomFieldDefaultsHydration.value = false;
+  cancelEntitySearches();
   drawerOpen.value = false;
   selectedTask.value = null;
   taskEditSnapshot.value = null;
@@ -1458,6 +1697,9 @@ const runTaskMutation = async (
     );
   }
   const response = await request();
+  emitter.emit(BUS_EVENTS.CRM_TASK_REALTIME_EVENT, {
+    account_id: accountAtStart,
+  });
   if (accountAtStart !== accountId.value) assertTaskEditCurrent(null, null);
   const responseTask = normalizePayload(response.data);
   taskRealtimeSequence += 1;
@@ -1558,6 +1800,59 @@ const saveTask = async () => {
     useAlert(formatErrorMessage(error));
   } finally {
     if (isCurrentEditor()) ui.isSaving = false;
+  }
+};
+
+const taskActionsOpen = ref(false);
+const taskLifecycleActions = computed(() =>
+  selectedTask.value
+    ? [
+        ...(selectedTask.value.completedAt
+          ? [
+              {
+                action: 'result',
+                value: 'result',
+                label: t('CRM.TASKS.RESULT_DIALOG.CHANGE_ACTION'),
+              },
+            ]
+          : []),
+        {
+          action: 'cancel',
+          value: 'cancel',
+          label: t('CRM.TASKS.LIFECYCLE.CANCEL_ACTION'),
+          disabled: Boolean(
+            selectedTask.value.completedAt || selectedTask.value.cancelledAt
+          ),
+        },
+        {
+          action: 'archive',
+          value: 'archive',
+          label: t(
+            selectedTask.value.archivedAt
+              ? 'CRM.GENERAL.UNARCHIVE'
+              : 'CRM.GENERAL.ARCHIVE'
+          ),
+        },
+      ]
+    : []
+);
+
+const completeBoardTask = async task => {
+  if (!canManageTasks.value || ui.isSaving) return;
+  ui.isSaving = true;
+  try {
+    await runTaskMutation(
+      () =>
+        CrmTasksAPI.complete(task.id, {
+          idempotency_key: crypto.randomUUID(),
+          lock_version: task.lockVersion,
+        }),
+      task
+    );
+  } catch (error) {
+    useAlert(formatErrorMessage(error));
+  } finally {
+    ui.isSaving = false;
   }
 };
 
@@ -2144,6 +2439,14 @@ const reconcileFailedOptimisticTask = ({ optimisticTask, previousTask }) => {
   }
 };
 
+const handleTaskAction = item => {
+  if (!isAdmin.value) return;
+  taskActionsOpen.value = false;
+  if (item.action === 'result') openTaskCompletionDialog(selectedTask.value);
+  if (item.action === 'cancel') openTaskCancelDialog(selectedTask.value);
+  if (item.action === 'archive') toggleArchived(selectedTask.value);
+};
+
 const updateTaskDeadlineFromBoard = async ({ bucket, task }) => {
   if (!canManageTasks.value || !task) return;
 
@@ -2194,34 +2497,6 @@ const updateTaskDeadlineFromBoard = async ({ bucket, task }) => {
   }
 };
 
-const saveComment = async body => {
-  if (!selectedTask.value) return;
-
-  ui.isSavingComment = true;
-  try {
-    await CrmTasksAPI.createComment(selectedTask.value.id, { body });
-    await loadTimeline(selectedTask.value.id);
-  } catch (error) {
-    useAlert(formatErrorMessage(error));
-  } finally {
-    ui.isSavingComment = false;
-  }
-};
-
-const deleteComment = async comment => {
-  if (!selectedTask.value) return;
-
-  ui.isSavingComment = true;
-  try {
-    await CrmTasksAPI.deleteComment(selectedTask.value.id, comment.id);
-    await loadTimeline(selectedTask.value.id);
-  } catch (error) {
-    useAlert(formatErrorMessage(error));
-  } finally {
-    ui.isSavingComment = false;
-  }
-};
-
 const clearTaskPrefillQuery = async isCurrent => {
   if (!isCurrent()) return;
   const nextQuery = { ...route.query };
@@ -2243,10 +2518,10 @@ const consumeTaskPrefillQuery = async isCurrent => {
 
   await openCreateDrawer({
     activityType: normalizeActivityType(queryValue('activityType') || 'task'),
+    appointmentId: numericQueryValue('appointmentId'),
     assigneeId: numericQueryValue('assigneeId'),
-    contextKind:
-      queryValue('contextKind') ||
-      (numericQueryValue('dealId') ? 'sales' : 'personal'),
+    contactId: numericQueryValue('contactId'),
+    contextKind: numericQueryValue('dealId') ? 'sales' : 'personal',
     dealId: numericQueryValue('dealId'),
     description: queryValue('description') || '',
     dueAt: queryValue('dueAt') || '',
@@ -2445,6 +2720,13 @@ watch(
     pendingCreateCustomFieldDefaultsHydration.value = false;
   },
   { immediate: true }
+);
+
+watch(
+  () => form.dealId,
+  dealId => {
+    form.contextKind = dealId ? 'sales' : 'personal';
+  }
 );
 
 watch(
@@ -2774,6 +3056,7 @@ onBeforeUnmount(() => {
   isComponentUnmounted = true;
   taskRealtimeLifecycleGeneration += 1;
   taskRealtimeRequestSequences.clear();
+  cancelEntitySearches();
   dealOptionsLoadGeneration += 1;
   timelineLoadGeneration += 1;
   taskLoadGeneration.value += 1;
@@ -2831,8 +3114,8 @@ watch(
 </script>
 
 <template>
-  <section class="flex flex-1 min-h-0 flex-col overflow-hidden bg-n-slate-2">
-    <SchedulingPageHeader class="!bg-n-slate-2" :title="$t('CRM.TASKS.TITLE')">
+  <section class="flex flex-1 min-h-0 flex-col overflow-hidden bg-n-background">
+    <SchedulingPageHeader :title="$t('CRM.TASKS.TITLE')">
       <template #left>
         <div class="flex items-center gap-2 whitespace-nowrap">
           <SchedulingViewSwitcher
@@ -2919,17 +3202,6 @@ watch(
           :label="$t('CRM.TASKS.NEW_TASK')"
           @click="openCreateDrawer"
         />
-        <Button
-          v-if="canAccessTaskSettings"
-          size="sm"
-          color="slate"
-          variant="ghost"
-          icon="i-lucide-settings"
-          class="!size-8 !text-n-slate-11 hover:!text-n-slate-12"
-          :aria-label="$t('SIDEBAR.SETTINGS')"
-          :title="$t('SIDEBAR.SETTINGS')"
-          @click="openTaskSettings"
-        />
       </template>
     </SchedulingPageHeader>
 
@@ -2983,7 +3255,7 @@ watch(
 
         <div
           v-else-if="currentPresentation === 'list'"
-          class="overflow-hidden rounded-xl outline outline-1 -outline-offset-1 outline-n-weak"
+          class="overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-weak"
         >
           <SchedulingRecordTable
             borderless
@@ -3077,10 +3349,8 @@ watch(
                 >
                   <span
                     class="size-3.5"
-                    :class="[
-                      taskTypeResolver(row).icon,
-                      taskTypeResolver(row).colorClass,
-                    ]"
+                    :class="taskTypeResolver(row).icon"
+                    :style="{ color: taskTypeResolver(row).color }"
                     aria-hidden="true"
                   />
                   {{ taskTypeResolver(row).label }}
@@ -3183,6 +3453,7 @@ watch(
             :deal-names="dealNameById"
             :field-definitions="taskFieldDefinitions"
             :tasks="tasks"
+            :task-types="referencesStore.taskTypes"
             :task-state="filters.taskState"
             :view="currentCalendarView"
             :workspace-timezone="workspaceTimezone"
@@ -3190,6 +3461,7 @@ watch(
             @move-task="updateTaskCalendarRange"
             @resize-task="updateTaskCalendarRange"
             @select-task="openEditDrawer"
+            @complete-task="completeBoardTask"
           />
           <div
             v-if="tasksMeta.hasMore"
@@ -3226,17 +3498,21 @@ watch(
           @change-due-date="updateTaskDeadlineFromBoard"
           @load-more="loadMoreBoardBucket"
           @select-task="openEditDrawer"
+          @complete-task="completeBoardTask"
         />
       </div>
     </div>
 
     <SchedulingDrawer
       v-model="drawerOpen"
-      width="sm"
+      close-on-backdrop
+      placement="center"
+      width="xl"
+      panel-class="sm:h-auto sm:max-h-full sm:max-w-3xl"
+      content-class="p-0"
       :title="
         selectedTask ? $t('CRM.TASKS.EDIT_TITLE') : $t('CRM.TASKS.CREATE_TITLE')
       "
-      :description="$t('CRM.TASKS.DRAWER_DESCRIPTION')"
       :confirm-label="
         selectedTask ? $t('CRM.GENERAL.SAVE') : $t('CRM.GENERAL.CREATE')
       "
@@ -3245,9 +3521,10 @@ watch(
       @close="closeDrawer"
       @confirm="saveTask"
     >
-      <div class="grid gap-4">
+      <div class="flex flex-col" data-testid="crm-task-modal-body">
         <CrmConflictNotice
           v-if="taskConflict.active"
+          class="mx-4 mt-4"
           :is-reloading="taskConflict.isReloading"
           :is-retrying="ui.isSaving"
           :reload-failed="taskConflict.reloadFailed"
@@ -3257,6 +3534,7 @@ watch(
         />
 
         <CrmTaskFormFields
+          :key="selectedTask?.id || 'new'"
           :form="form"
           :account-id="accountId"
           :conversation="originatingConversation"
@@ -3265,11 +3543,20 @@ watch(
           :assignee-options="assigneeOptions"
           :task-priority-options="taskPriorityOptions"
           :task-status-options="taskStatusOptions"
-          :task-context-options="taskContextOptions"
           :deal-options="dealOptions"
+          :contact-options="contactOptions"
+          :appointment-options="appointmentOptions"
+          :contacts-loading="contactsLoading"
+          :appointments-loading="appointmentsLoading"
           :applicable-task-field-definitions="applicableTaskFieldDefinitions"
           :update-form-activity-type="updateFormActivityType"
           :update-all-day="updateAllDay"
+          @open-secondary="handleSecondaryOpen"
+          @open-contacts="ensureContactOptionsLoaded"
+          @search-contacts="loadContactOptions"
+          @open-appointments="ensureAppointmentOptionsLoaded"
+          @search-appointments="loadAppointmentOptions"
+          @submit="saveTask"
           @update:field="(field, value) => (form[field] = value)"
         />
 
@@ -3302,90 +3589,88 @@ watch(
 
         <div
           v-if="selectedTask"
-          class="crm-task-drawer-activity-panel border-t border-n-weak pt-6"
+          :key="selectedTask.id"
+          class="crm-task-drawer-activity-panel border-t border-n-weak px-4 py-3"
+          data-testid="crm-task-history-section"
         >
           <CrmTimelineFeed
             :account-id="accountId"
             :time-zone="workspaceTimezone"
-            :items="timelineItems"
+            :items="visibleTimelineItems"
             :error="ui.timelineError"
             :is-loading="ui.isTimelineLoading"
-            :is-saving-comment="ui.isSavingComment"
-            :can-manage-comments="canManageTasks"
+            :can-manage-comments="false"
             :empty-message="$t('CRM.TIMELINE.EMPTY')"
-            @create-comment="saveComment"
-            @delete-comment="deleteComment"
+            @toggle="
+              expanded =>
+                expanded && selectedTask.id && loadTimeline(selectedTask.id)
+            "
             @retry="loadTimeline(selectedTask.id)"
           />
         </div>
       </div>
 
-      <template v-if="selectedTask && canManageTasks" #footer>
-        <div
-          class="flex w-full min-w-0 flex-wrap items-center justify-between gap-3"
-        >
-          <Button
-            size="sm"
-            color="slate"
-            variant="faded"
-            :label="$t('SCHEDULING.GENERAL.CANCEL')"
-            @click="closeDrawer"
-          />
-          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <template #footer>
+        <div class="flex w-full items-center justify-between gap-2">
+          <div class="flex items-center gap-1">
             <Button
               v-if="
-                doneStatus &&
-                !selectedTask.archivedAt &&
-                !selectedTask.cancelledAt
+                selectedTask &&
+                canManageTasks &&
+                !selectedTask.completedAt &&
+                !selectedTask.cancelledAt &&
+                !selectedTask.archivedAt
               "
+              type="button"
               size="sm"
               color="teal"
               variant="faded"
-              icon="i-lucide-circle-check-big"
-              :label="
-                selectedTask.completedAt
-                  ? $t('CRM.TASKS.RESULT_DIALOG.CHANGE_ACTION')
-                  : $t('CRM.TASKS.RESULT_DIALOG.ACTION')
-              "
+              icon="i-lucide-check"
+              :label="$t('CRM.TASKS.RESULT_DIALOG.ACTION')"
               @click="openTaskCompletionDialog(selectedTask)"
             />
+            <OnClickOutside
+              v-if="selectedTask && canManageTasks && isAdmin"
+              class="relative"
+              @trigger="taskActionsOpen = false"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                color="slate"
+                icon="i-lucide-ellipsis"
+                :aria-label="$t('CRM.TASKS.FORM.MORE_ACTIONS')"
+                @click="taskActionsOpen = !taskActionsOpen"
+              />
+              <DropdownMenu
+                v-if="taskActionsOpen"
+                class="bottom-full mb-1 ltr:left-0 rtl:right-0"
+                :menu-items="taskLifecycleActions"
+                @action="handleTaskAction"
+              />
+            </OnClickOutside>
             <Button
               v-if="
-                !selectedTask.archivedAt &&
-                !selectedTask.completedAt &&
-                !selectedTask.cancelledAt
+                selectedTask &&
+                canManageTasks &&
+                (selectedTask.completedAt || selectedTask.cancelledAt)
               "
+              type="button"
               size="sm"
-              color="ruby"
-              variant="faded"
-              icon="i-lucide-ban"
-              :label="$t('CRM.TASKS.LIFECYCLE.CANCEL_ACTION')"
-              @click="openTaskCancelDialog(selectedTask)"
-            />
-            <Button
-              v-if="selectedTask.completedAt || selectedTask.cancelledAt"
-              size="sm"
+              variant="ghost"
               color="slate"
-              variant="faded"
               icon="i-lucide-rotate-ccw"
-              :label="$t('CRM.TASKS.LIFECYCLE.REOPEN_ACTION')"
+              :aria-label="$t('CRM.TASKS.LIFECYCLE.REOPEN_ACTION')"
               @click="reopenTask(selectedTask)"
             />
+          </div>
+          <div class="flex items-center gap-2">
             <Button
-              size="sm"
-              color="slate"
-              variant="outline"
-              :label="
-                selectedTask.archivedAt
-                  ? $t('CRM.GENERAL.UNARCHIVE')
-                  : $t('CRM.GENERAL.ARCHIVE')
-              "
-              @click="toggleArchived(selectedTask)"
-            />
-            <Button
+              type="button"
               size="sm"
               :is-loading="ui.isSaving"
-              :disabled="isTaskFormDisabled"
+              :disabled="isTaskFormDisabled || ui.isSaving"
               :label="$t('CRM.GENERAL.SAVE')"
               @click="saveTask"
             />
@@ -3539,12 +3824,7 @@ watch(
 </template>
 
 <style scoped>
-/* The drawer is already the frame: show the history as an unframed
-   full-bleed list instead of a block inside the drawer. */
-.crm-task-drawer-activity-panel {
-  @apply -mx-4;
-}
-
+/* The modal is already the frame: show the history as an unframed list. */
 .crm-task-drawer-activity-panel > :deep(section) {
   @apply rounded-none bg-transparent outline-0;
 }

@@ -6,8 +6,8 @@ class SchedulingAppointmentsAPI extends ApiClient {
     super('scheduling/appointments', { accountScoped: true });
   }
 
-  get(params = {}) {
-    return axios.get(this.url, { params });
+  get(params = {}, config = {}) {
+    return axios.get(this.url, { ...config, params });
   }
 
   show(id) {

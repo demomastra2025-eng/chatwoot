@@ -47,10 +47,8 @@ const updateTranscriptionSetting = async (key, enabled) => {
     :description="t('GENERAL_SETTINGS.FORM.MEDIA_TRANSCRIPTION.NOTE')"
     with-border
   >
-    <div
-      class="divide-y divide-n-weak rounded-xl outline outline-1 -outline-offset-1 outline-n-weak"
-    >
-      <div class="flex flex-col gap-1 px-4 py-3">
+    <div class="divide-y divide-n-weak border-t border-n-weak">
+      <div class="flex flex-col gap-1 py-3">
         <div class="flex items-center justify-between gap-3">
           <span class="min-w-0 text-heading-3 text-n-slate-12">
             {{ t('GENERAL_SETTINGS.FORM.MEDIA_TRANSCRIPTION.AUDIO.TITLE') }}
@@ -69,7 +67,7 @@ const updateTranscriptionSetting = async (key, enabled) => {
         </p>
       </div>
 
-      <div class="flex flex-col gap-1 px-4 py-3">
+      <div class="flex flex-col gap-1 py-3 pb-0">
         <div class="flex items-center justify-between gap-3">
           <span class="min-w-0 text-heading-3 text-n-slate-12">
             {{ t('GENERAL_SETTINGS.FORM.MEDIA_TRANSCRIPTION.CALLS.TITLE') }}

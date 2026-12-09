@@ -11,17 +11,17 @@
       "NEXT": "Келесі кезең"
     },
     "REMOVE_ITEM": "{name} алып тастау",
-    "SHOWING_RESULTS": "Showing {firstIndex}-{lastIndex} of {totalCount} items",
+    "SHOWING_RESULTS": "{totalCount} элементтің {firstIndex}–{lastIndex} көрсетілуде",
     "PHONE_INPUT": {
       "PLACEHOLDER": "Іздеу",
       "EMPTY_STATE": "Ештеңе табылмады"
     },
-    "CLOSE": "Close",
-    "BETA": "Beta",
-    "BETA_DESCRIPTION": "This feature is in beta and may change as we improve it.",
-    "ACCEPT": "Accept",
-    "DISCARD": "Discard",
-    "PREFERRED": "Preferred",
+    "CLOSE": "Жабу",
+    "BETA": "Бета",
+    "BETA_DESCRIPTION": "Бұл мүмкіндік бета нұсқада және жақсарту барысында өзгеруі мүмкін.",
+    "ACCEPT": "Қабылдау",
+    "DISCARD": "Бас тарту",
+    "PREFERRED": "Негізгі",
     "AUTH_SESSION_REPLACED": {
       "TITLE": "Сессия аяқталды",
       "DESCRIPTION": "Тіркелгіңізге басқа құрылғыдан кірді. Жалғастыру үшін қайта кіріңіз.",
@@ -29,7 +29,22 @@
     }
   },
   "CHOICE_TOGGLE": {
-    "YES": "Yes",
-    "NO": "No"
+    "YES": "Иә",
+    "NO": "Жоқ"
+  },
+  "REPORT_GROUPS": {
+    "OVERVIEW": "Жиынтық",
+    "SALES": "Сату және жарнама",
+    "CHATS": "Өтініштер мен қоңыраулар",
+    "TEAM": "Команда",
+    "AI": "ЖИ пайдасы",
+    "DEALS": "Мәмілелер (сату кезеңдері)",
+    "LEADS": "Meta жарнамасы / Лидтер",
+    "CONVERSATIONS": "Диалогтар",
+    "CALLS": "Қоңыраулар",
+    "INBOXES": "Арналар",
+    "LABELS": "Белгілер",
+    "CSAT": "Клиент бағалары",
+    "TEMPLATE_COSTS": "Үлгі шығындары"
   }
 }

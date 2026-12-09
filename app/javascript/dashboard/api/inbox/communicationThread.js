@@ -110,6 +110,7 @@ class CommunicationThreadApi extends ApiClient {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
     includeMeta = true,
   } = {}) {
     const url = this.url;
@@ -130,6 +131,7 @@ class CommunicationThreadApi extends ApiClient {
         unread,
         waiting_for_callback: waitingForCallback,
         calls_only: callsOnly,
+        awaiting_reply: awaitingReply,
         include_meta: includeMeta,
       },
     };
@@ -158,6 +160,7 @@ class CommunicationThreadApi extends ApiClient {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
   } = {}) {
     const url = `${this.url}/meta`;
     const params = {
@@ -175,6 +178,7 @@ class CommunicationThreadApi extends ApiClient {
       unread,
       waiting_for_callback: waitingForCallback,
       calls_only: callsOnly,
+      awaiting_reply: awaitingReply,
     };
     const requestKey = JSON.stringify([url, params]);
     const currentRequest = inFlightMetaRequests.get(requestKey);
@@ -204,6 +208,7 @@ class CommunicationThreadApi extends ApiClient {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
   } = {}) {
     return axios.get(`${this.url}/sidebar_unread_counts`, {
       params: {
@@ -220,6 +225,7 @@ class CommunicationThreadApi extends ApiClient {
         unread,
         waiting_for_callback: waitingForCallback,
         calls_only: callsOnly,
+        awaiting_reply: awaitingReply,
       },
     });
   }
@@ -240,6 +246,7 @@ class CommunicationThreadApi extends ApiClient {
           waiting_for_callback:
             payload.waitingForCallback || payload.waiting_for_callback,
           calls_only: payload.callsOnly || payload.calls_only,
+          awaiting_reply: payload.awaitingReply || payload.awaiting_reply,
         },
       }
     );
@@ -260,6 +267,7 @@ class CommunicationThreadApi extends ApiClient {
         waiting_for_callback:
           payload.waitingForCallback || payload.waiting_for_callback,
         calls_only: payload.callsOnly || payload.calls_only,
+        awaiting_reply: payload.awaitingReply || payload.awaiting_reply,
         sort_by: payload.sortBy || payload.sort_by,
         include_meta: includeMeta,
         meta_only: metaOnly,
@@ -332,6 +340,16 @@ class CommunicationThreadApi extends ApiClient {
 
     return axios.get(`${this.url}/${threadId}/messages`, {
       params: normalizedParams,
+    });
+  }
+
+  searchMessages(threadId, { q, limit } = {}, config = {}) {
+    const params = { q };
+    if (limit) params.limit = limit;
+
+    return axios.get(`${this.url}/${threadId}/messages/search`, {
+      ...config,
+      params,
     });
   }
 

@@ -15,11 +15,16 @@ export default {
       type: Number,
       default: undefined,
     },
+    sessionToken: {
+      type: [Number, String],
+      default: null,
+    },
   },
   emits: ['onSend', 'cancel', 'update:show'],
   data() {
     return {
       selectedWaTemplate: null,
+      originatingSessionToken: this.sessionToken,
     };
   },
   computed: {
@@ -36,7 +41,17 @@ export default {
         ? this.$t('WHATSAPP_TEMPLATES.MODAL.TEMPLATE_SELECTED_SUBTITLE', {
             templateName: this.selectedWaTemplate.name,
           })
-        : this.$t('WHATSAPP_TEMPLATES.MODAL.SUBTITLE');
+        : '';
+    },
+  },
+  watch: {
+    show(isVisible) {
+      if (!isVisible) {
+        this.selectedWaTemplate = null;
+      }
+    },
+    inboxId() {
+      this.selectedWaTemplate = null;
     },
   },
   methods: {
@@ -47,7 +62,7 @@ export default {
       this.selectedWaTemplate = null;
     },
     onSendMessage(message) {
-      this.$emit('onSend', message);
+      this.$emit('onSend', message, this.originatingSessionToken);
     },
     onClose() {
       this.$emit('cancel');
@@ -80,6 +95,6 @@ export default {
 
 <style scoped>
 .modal-content {
-  padding: 1.5625rem 2rem;
+  padding: 0.75rem 1.5rem 1.25rem;
 }
 </style>

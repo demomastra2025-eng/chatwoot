@@ -1,14 +1,17 @@
 <script setup>
-import { computed, reactive, watch } from 'vue';
+import { computed, onMounted, reactive, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { required, email } from '@vuelidate/validators';
 import { useVuelidate } from '@vuelidate/core';
 import { splitName } from '@chatwoot/utils';
 import countries from 'shared/constants/countries.js';
+import { useMapGetter, useStore } from 'dashboard/composables/store';
+import { isProviderOwnedAttribute } from 'dashboard/helper/providerOwnedAttributes';
 import Input from 'dashboard/components-next/input/Input.vue';
 import ComboBox from 'dashboard/components-next/combobox/ComboBox.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
 import PhoneNumberInput from 'dashboard/components-next/phonenumberinput/PhoneNumberInput.vue';
+import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
 
 const props = defineProps({
   contactData: {
@@ -28,6 +31,57 @@ const props = defineProps({
 const emit = defineEmits(['update']);
 
 const { t } = useI18n();
+const store = useStore();
+const verifiedAgentsGetter = useMapGetter('agents/getVerifiedAgents');
+const attributesByModelGetter = useMapGetter('attributes/getAttributesByModel');
+const contactAttributesDirectGetter = useMapGetter(
+  'attributes/getContactAttributes'
+);
+
+const verifiedAgents = computed(() =>
+  Array.isArray(verifiedAgentsGetter?.value) ? verifiedAgentsGetter.value : []
+);
+
+const contactAttributeDefinitions = computed(() => {
+  const byModel =
+    typeof attributesByModelGetter?.value === 'function'
+      ? attributesByModelGetter.value('contact_attribute')
+      : null;
+  let rawList = [];
+  if (Array.isArray(byModel)) {
+    rawList = byModel;
+  } else if (Array.isArray(contactAttributesDirectGetter?.value)) {
+    rawList = contactAttributesDirectGetter.value;
+  }
+
+  return rawList
+    .map(def => ({
+      key: def.attributeKey || def.attribute_key || '',
+      label:
+        def.attributeDisplayName ||
+        def.attribute_display_name ||
+        def.attributeKey ||
+        def.attribute_key ||
+        '',
+      displayType:
+        def.attributeDisplayType || def.attribute_display_type || 'text',
+      values: Array.isArray(def.attributeValues || def.attribute_values)
+        ? def.attributeValues || def.attribute_values
+        : [],
+    }))
+    .filter(def => Boolean(def.key));
+});
+
+const ownerOptions = computed(() => [
+  {
+    value: '',
+    label: t('CONTACT_PANEL.OWNER_UNASSIGNED'),
+  },
+  ...verifiedAgents.value.map(agent => ({
+    value: String(agent.id),
+    label: agent.availableName || agent.name || agent.email || String(agent.id),
+  })),
+]);
 
 const FORM_CONFIG = {
   FIRST_NAME: { field: 'firstName' },
@@ -50,13 +104,15 @@ const SOCIAL_CONFIG = {
   GITHUB: 'i-ri-github-fill',
 };
 
-const defaultState = {
+const buildDefaultState = () => ({
   id: 0,
   name: '',
   email: '',
   firstName: '',
   lastName: '',
   phoneNumber: '',
+  ownerId: null,
+  customAttributes: {},
   additionalAttributes: {
     description: '',
     companyName: '',
@@ -73,9 +129,11 @@ const defaultState = {
       twitter: '',
     },
   },
-};
+});
 
-const state = reactive({ ...defaultState });
+const state = reactive(buildDefaultState());
+let hasEditedCustomAttributes = false;
+let hasEditedOwner = false;
 
 const validationRules = {
   firstName: { required },
@@ -86,14 +144,56 @@ const v$ = useVuelidate(validationRules, state);
 
 const isFormInvalid = computed(() => v$.value.$invalid);
 
+const rawContactCustomAttributes = computed(
+  () =>
+    props.contactData?.customAttributes ||
+    props.contactData?.custom_attributes ||
+    {}
+);
+
+const isCustomAttributeReadOnly = key =>
+  isProviderOwnedAttribute(key, rawContactCustomAttributes.value);
+
+const buildEmitPayload = () => {
+  const {
+    firstName,
+    lastName,
+    ownerId,
+    customAttributes,
+    ...stateWithoutNames
+  } = state;
+  const payload = { ...stateWithoutNames };
+
+  if (hasEditedOwner) {
+    payload.ownerId = ownerId ? Number(ownerId) : null;
+  }
+
+  if (hasEditedCustomAttributes) {
+    const editableCustomAttributes = {};
+    Object.entries(customAttributes || {}).forEach(([key, value]) => {
+      if (isCustomAttributeReadOnly(key)) return;
+      editableCustomAttributes[key] = value;
+    });
+    payload.customAttributes = editableCustomAttributes;
+  }
+
+  return payload;
+};
+
 const syncStateFromContact = contactData => {
   const {
     id = 0,
     name = '',
     email: emailAddress = '',
     phoneNumber = '',
+    ownerId = null,
+    owner = null,
     additionalAttributes = {},
   } = contactData || {};
+  const incomingCustomAttributes =
+    contactData?.customAttributes || contactData?.custom_attributes || {};
+  const isDifferentContact = id !== state.id;
+
   // A parent echo must preserve the name parts the user is editing.
   // Split again only for a different contact or an externally changed name.
   const { firstName, lastName } =
@@ -110,6 +210,12 @@ const syncStateFromContact = contactData => {
 
   const telegramUsername =
     socialProfiles?.telegram || socialTelegramUserName || '';
+  const resolvedOwnerId = ownerId ?? contactData?.owner_id ?? owner?.id ?? null;
+
+  if (isDifferentContact) {
+    hasEditedCustomAttributes = false;
+    hasEditedOwner = false;
+  }
 
   Object.assign(state, {
     id,
@@ -118,6 +224,10 @@ const syncStateFromContact = contactData => {
     lastName,
     email: emailAddress,
     phoneNumber,
+    ownerId: hasEditedOwner ? state.ownerId : resolvedOwnerId,
+    customAttributes: hasEditedCustomAttributes
+      ? state.customAttributes
+      : { ...incomingCustomAttributes },
     additionalAttributes: {
       description,
       companyName,
@@ -134,7 +244,9 @@ const syncStateFromContact = contactData => {
 
 const prepareStateBasedOnProps = () => {
   if (props.isNewContact && !props.contactData) {
-    Object.assign(state, defaultState);
+    hasEditedCustomAttributes = false;
+    hasEditedOwner = false;
+    Object.assign(state, buildDefaultState());
     return;
   }
 
@@ -163,6 +275,41 @@ const socialProfilesForm = computed(() =>
     icon,
   }))
 );
+
+const ownerSelection = computed({
+  get: () => (state.ownerId ? String(state.ownerId) : ''),
+  set: value => {
+    hasEditedOwner = true;
+    state.ownerId = value ? Number(value) : null;
+    emit('update', buildEmitPayload());
+  },
+});
+
+const getCustomAttributeValue = attr => {
+  const val = state.customAttributes?.[attr.key];
+  if (attr.displayType === 'checkbox') {
+    return val === true || val === 'true';
+  }
+  return val === null || val === undefined ? '' : String(val);
+};
+
+const updateCustomAttributeValue = (attr, value) => {
+  if (isCustomAttributeReadOnly(attr.key)) return;
+  hasEditedCustomAttributes = true;
+  if (attr.displayType === 'checkbox') {
+    state.customAttributes[attr.key] = Boolean(value);
+  } else if (attr.displayType === 'number') {
+    state.customAttributes[attr.key] = value === '' ? '' : Number(value);
+  } else {
+    state.customAttributes[attr.key] = value;
+  }
+  emit('update', buildEmitPayload());
+};
+
+const listOptionsForAttribute = attr => [
+  { value: '', label: '—' },
+  ...attr.values.map(item => ({ value: String(item), label: String(item) })),
+];
 
 const isValidationField = key => {
   const field = FORM_CONFIG[key]?.field;
@@ -212,8 +359,7 @@ const getFormBinding = key => {
 
       const isFormValid = await v$.value.$validate();
       if (isFormValid) {
-        const { firstName, lastName, ...stateWithoutNames } = state;
-        emit('update', stateWithoutNames);
+        emit('update', buildEmitPayload());
       }
     },
   });
@@ -228,7 +374,7 @@ const getMessageType = key => {
 const handleCountrySelection = value => {
   const selectedCountry = countries.find(option => option.id === value);
   state.additionalAttributes.country = selectedCountry?.name || '';
-  emit('update', state);
+  emit('update', buildEmitPayload());
 };
 
 const resetValidation = () => {
@@ -236,7 +382,9 @@ const resetValidation = () => {
 };
 
 const resetForm = () => {
-  Object.assign(state, defaultState);
+  hasEditedCustomAttributes = false;
+  hasEditedOwner = false;
+  Object.assign(state, buildDefaultState());
 };
 
 watch(
@@ -245,6 +393,7 @@ watch(
     props.contactData?.name,
     props.contactData?.email,
     props.contactData?.phoneNumber,
+    props.contactData?.ownerId,
     props.contactData?.additionalAttributes?.companyName,
   ],
   () => {
@@ -252,6 +401,18 @@ watch(
   },
   { immediate: true }
 );
+
+onMounted(() => {
+  if (!verifiedAgents.value.length && typeof store?.dispatch === 'function') {
+    store.dispatch('agents/get');
+  }
+  if (
+    !contactAttributeDefinitions.value.length &&
+    typeof store?.dispatch === 'function'
+  ) {
+    store.dispatch('attributes/get', 0);
+  }
+});
 
 // Expose state to parent component for avatar upload
 defineExpose({
@@ -311,8 +472,93 @@ defineExpose({
             "
           />
         </template>
+        <ComboBox
+          v-if="verifiedAgents.length"
+          v-model="ownerSelection"
+          data-test-id="contacts-form-owner"
+          :options="ownerOptions"
+          :placeholder="t('CONTACT_PANEL.OWNER_PLACEHOLDER')"
+          class="[&>div>button]:h-8"
+          :class="{
+            '[&>div>button]:bg-n-alpha-black2 [&>div>button:not(.focused)]:!outline-transparent':
+              !isDetailsView,
+            '[&>div>button]:!bg-n-alpha-black2': isDetailsView,
+          }"
+        />
       </div>
     </div>
+
+    <div
+      v-if="contactAttributeDefinitions.length"
+      data-test-id="contacts-form-custom-attributes"
+      class="flex flex-col items-start gap-2"
+    >
+      <span class="py-1 text-sm font-medium text-n-slate-12">
+        {{ t('CONTACTS_LAYOUT.DRAWER.CUSTOM_ATTRIBUTES') }}
+      </span>
+      <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+        <div
+          v-for="attr in contactAttributeDefinitions"
+          :key="attr.key"
+          class="flex flex-col gap-1"
+        >
+          <label
+            v-if="attr.displayType !== 'checkbox'"
+            class="text-xs font-medium text-n-slate-11"
+          >
+            {{ attr.label }}
+          </label>
+          <div
+            v-if="attr.displayType === 'checkbox'"
+            class="flex h-8 items-center gap-2"
+          >
+            <Checkbox
+              :model-value="getCustomAttributeValue(attr)"
+              :disabled="isCustomAttributeReadOnly(attr.key)"
+              @update:model-value="val => updateCustomAttributeValue(attr, val)"
+            />
+            <span class="text-sm text-n-slate-12">{{ attr.label }}</span>
+          </div>
+          <ComboBox
+            v-else-if="attr.displayType === 'list'"
+            :model-value="getCustomAttributeValue(attr)"
+            :options="listOptionsForAttribute(attr)"
+            :disabled="isCustomAttributeReadOnly(attr.key)"
+            :placeholder="attr.label"
+            class="[&>div>button]:h-8"
+            :class="{
+              '[&>div>button]:bg-n-alpha-black2 [&>div>button:not(.focused)]:!outline-transparent':
+                !isDetailsView,
+              '[&>div>button]:!bg-n-alpha-black2': isDetailsView,
+            }"
+            @update:model-value="val => updateCustomAttributeValue(attr, val)"
+          />
+          <Input
+            v-else
+            :model-value="getCustomAttributeValue(attr)"
+            :type="
+              attr.displayType === 'number'
+                ? 'number'
+                : attr.displayType === 'date'
+                  ? 'date'
+                  : attr.displayType === 'link'
+                    ? 'url'
+                    : 'text'
+            "
+            :disabled="isCustomAttributeReadOnly(attr.key)"
+            :placeholder="attr.label"
+            :custom-input-class="`h-8 !pt-1 !pb-1 ${
+              !isDetailsView
+                ? '[&:not(.error,.focus)]:!outline-transparent'
+                : ''
+            }`"
+            class="w-full"
+            @update:model-value="val => updateCustomAttributeValue(attr, val)"
+          />
+        </div>
+      </div>
+    </div>
+
     <div class="flex flex-col items-start gap-2">
       <span class="py-1 text-sm font-medium text-n-slate-12">
         {{ t('CONTACTS_LAYOUT.CARD.SOCIAL_MEDIA.TITLE') }}
@@ -338,7 +584,7 @@ defineExpose({
             class="w-auto min-w-[100px] text-sm bg-transparent outline-none reset-base text-n-slate-12 dark:text-n-slate-12 placeholder:text-n-slate-10 dark:placeholder:text-n-slate-10"
             :placeholder="item.placeholder"
             :size="item.placeholder.length"
-            @input="emit('update', state)"
+            @input="emit('update', buildEmitPayload())"
           />
         </div>
       </div>

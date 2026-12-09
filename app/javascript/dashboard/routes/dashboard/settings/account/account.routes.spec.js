@@ -40,7 +40,7 @@ describe('account settings routes', () => {
     ]);
   });
 
-  it('limits company and conversation settings to administrators', () => {
+  it('limits company and conversation settings to administrators without platform-only guards on visibility pages', () => {
     [
       'general_settings_index',
       'workspace_working_hours_settings_index',
@@ -54,6 +54,14 @@ describe('account settings routes', () => {
         permissions: ['administrator'],
       });
     });
+
+    expect(
+      generalChild('workspace_sidebar_visibility_settings_index').beforeEnter
+    ).toBeUndefined();
+    expect(
+      generalChild('workspace_conversation_visibility_settings_index')
+        .beforeEnter
+    ).toBeUndefined();
   });
 
   it('keeps lead forms routable without a general-settings tab', () => {
@@ -68,7 +76,7 @@ describe('account settings routes', () => {
   it('uses the SLA policy meta so the paywall stays reachable', () => {
     const slaRoute = generalChild('workspace_sla_settings_index');
 
-    expect(slaRoute.meta).toBe(SLA_SETTINGS_ROUTE_META);
+    expect(slaRoute.meta).toEqual(SLA_SETTINGS_ROUTE_META);
     expect(slaRoute.meta.featureFlag).toBeUndefined();
   });
 
@@ -89,12 +97,12 @@ describe('account settings routes', () => {
       initialTab: 'deal',
       tabs: WORKSPACE_ADDITIONAL_FIELD_TABS,
     });
-    expect(additionalFieldsProps({ query: { tab: ['deal', 'appointment'] } })).toEqual(
-      {
-        initialTab: 'deal',
-        tabs: WORKSPACE_ADDITIONAL_FIELD_TABS,
-      }
-    );
+    expect(
+      additionalFieldsProps({ query: { tab: ['deal', 'appointment'] } })
+    ).toEqual({
+      initialTab: 'deal',
+      tabs: WORKSPACE_ADDITIONAL_FIELD_TABS,
+    });
     expect(
       additionalFieldsProps({ query: { tab: 'unknown' } }).initialTab
     ).toBe('contact_attribute');
@@ -117,15 +125,16 @@ describe('account settings routes', () => {
     });
   });
 
-  it('redirects scheduling fields to the appointment tab of additional fields', () => {
-    const schedulingRoute = accountRoutes.routes.find(route =>
-      route.path.endsWith('/settings/scheduling')
+  it('routes settings/scheduling to unified settings page and preserves scheduling fields redirect', () => {
+    const schedulingRoute = accountRoutes.routes.find(
+      route => route.name === 'scheduling_settings_index'
     );
-    const fieldsRoute = schedulingRoute.children.find(
+    const fieldsRoute = accountRoutes.routes.find(
       route => route.name === 'scheduling_fields_settings_index'
     );
 
-    expect(schedulingRoute.props.showTabs).toBe(false);
+    expect(schedulingRoute.path.endsWith('/settings/scheduling')).toBe(true);
+    expect(schedulingRoute.props).toEqual({ initialTab: 'settings' });
     expect(fieldsRoute.redirect({ params: { accountId: '5' } })).toEqual({
       name: 'workspace_additional_fields_settings_index',
       params: { accountId: '5' },

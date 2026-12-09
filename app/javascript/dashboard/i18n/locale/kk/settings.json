@@ -423,7 +423,10 @@
     },
     "MEDIA": {
       "IMAGE_UNAVAILABLE": "This image is no longer available.",
-      "LOADING_FAILED": "Loading failed"
+      "LOADING_FAILED": "Loading failed",
+      "OPEN_ON_INSTAGRAM": "Instagram-да ашу",
+      "INSTAGRAM_REELS": "Instagram Reels",
+      "INSTAGRAM_POST": "Instagram"
     }
   },
   "CONFIRM_EMAIL": "Verifying...",
@@ -455,8 +458,7 @@
     "DEFAULT_PIPELINE": "Негізгі",
     "CRM_DEALS": "Мәмілелер",
     "CRM_TASKS": "Міндеттер",
-    "CRM_TASK_SETTINGS": "Міндет баптаулары",
-    "SCHEDULING": "Жазбалар",
+    "SCHEDULING": "Күнтізбе",
     "SCHEDULING_CALENDAR": "Күнтізбе",
     "SCHEDULING_RESOURCES": "Ресурстар",
     "SCHEDULING_SERVICES": "Қызметтер",
@@ -499,8 +501,8 @@
     "BILLING": "Тариф және төлем",
     "CUSTOM_VIEWS_FOLDER": "Folders",
     "CUSTOM_VIEWS_SEGMENTS": "Segments",
-    "ALL_CONTACTS": "All Contacts",
-    "TAGGED_WITH": "Tagged with",
+    "ALL_CONTACTS": "Контактілер",
+    "TAGGED_WITH": "Контакт тегтері",
     "NEW_LABEL": "New tag",
     "NEW_TEAM": "New team",
     "NEW_INBOX": "New inbox",
@@ -593,7 +595,8 @@
     "REPORTS_WHATSAPP": "WhatsApp",
     "OWNER_FINANCE": "Қаржы және мерзімдер",
     "TELEPHONY": "Телефония",
-    "WHATSAPP_FLOWS": "WhatsApp Flows формалары"
+    "WHATSAPP_FLOWS": "WhatsApp Flows формалары",
+    "CLIENTS": "Тізімдер"
   },
   "LEAD_FORMS": {
     "KICKER": "Lead intake",
@@ -759,7 +762,7 @@
       "SELECT_MODEL": "Select model",
       "MODEL_DIALOG_TITLE": "Select model for {feature}",
       "MODEL_DIALOG_DESCRIPTION": "Search and select a compatible model.",
-      "MODEL_SEARCH_PLACEHOLDER": "Search by model, provider, or capability",
+      "MODEL_SEARCH_PLACEHOLDER": "Іздеу",
       "CREDITS_PER_MESSAGE": "{credits} credit/message",
       "COMING_SOON": "Coming soon",
       "NOT_AVAILABLE_FOR_FEATURE": "Бұл функция үшін қолжетімсіз",
@@ -1208,7 +1211,7 @@
       "NO_ATTRIBUTES": "Қосымша өрістер әлі қосылмаған",
       "ADD": {
         "TITLE": "Өрістер қосу",
-        "SEARCH_PLACEHOLDER": "Өрістерді іздеу"
+        "SEARCH_PLACEHOLDER": "Іздеу"
       },
       "SAVE": {
         "SUCCESS": "Required attributes updated",
@@ -1453,7 +1456,7 @@
             "LABEL": "Exclude conversations with tags",
             "ADD_TAG": "add tag",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Search and select tags to add"
+              "SEARCH_PLACEHOLDER": "Іздеу"
             },
             "EMPTY_STATE": "No tags added to this policy."
           },
@@ -1497,7 +1500,7 @@
           "DESCRIPTION": "Add inboxes for which this policy will be applicable.",
           "ADD_BUTTON": "Add inbox",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Search and select inboxes to add",
+            "SEARCH_PLACEHOLDER": "Іздеу",
             "ADD_BUTTON": "Add"
           },
           "EMPTY_STATE": "No inboxes added to this policy, add an inbox to get started",
@@ -1609,7 +1612,7 @@
             "LABEL": "Exclude conversations tagged with specific tags",
             "ADD_TAG": "add tag",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Search and select tags to add"
+              "SEARCH_PLACEHOLDER": "Іздеу"
             },
             "EMPTY_STATE": "No tags added to this policy."
           },
@@ -1623,7 +1626,7 @@
           "DESCRIPTION": "Add agents for which this policy will be applicable.",
           "ADD_BUTTON": "Add agent",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Search and select agents to add",
+            "SEARCH_PLACEHOLDER": "Іздеу",
             "ADD_BUTTON": "Add"
           },
           "EMPTY_STATE": "No agents added",
@@ -1672,7 +1675,11 @@
       "NORMAL": "Қалыпты",
       "WARNING": "Назар аударыңыз (>80%)",
       "CRITICAL": "Қауіпті (>95%)",
-      "LAST_UPDATED": "Соңғы жаңарту"
+      "LAST_UPDATED": "Соңғы жаңарту",
+      "USED": "Пайдаланылды",
+      "LIMIT": "Тариф лимиті",
+      "IN_TRASH": "Себетте",
+      "FILES": "Файлдар"
     },
     "TYPES": {
       "TITLE": "Деректер түрлері бойынша есеп",

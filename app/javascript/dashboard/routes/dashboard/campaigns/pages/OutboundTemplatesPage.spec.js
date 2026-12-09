@@ -14,7 +14,8 @@ vi.mock('vue-router', () => ({
 vi.mock('../../settings/canned/Index.vue', () => ({
   default: {
     name: 'CannedHome',
-    template: '<div data-test="canned-home" />',
+    props: ['title'],
+    template: '<div data-test="canned-home" :data-title="title" />',
     methods: { openAddPopup: () => {} },
   },
 }));
@@ -22,7 +23,8 @@ vi.mock('../../settings/canned/Index.vue', () => ({
 vi.mock('../../settings/inbox/settingsPage/WhatsAppTemplatesPage.vue', () => ({
   default: {
     name: 'WhatsAppTemplatesPage',
-    template: '<div data-test="whatsapp-templates" />',
+    props: ['inbox', 'title', 'inboxOptions', 'selectedInboxId'],
+    template: '<div data-test="whatsapp-templates" :data-title="title" />',
   },
 }));
 
@@ -52,12 +54,8 @@ vi.mock('vue-i18n', () => ({
 }));
 
 vi.mock('dashboard/composables/store', () => ({
-  useStoreGetters: () => ({
-    getSortedCannedResponses: ref(() => [{ id: 1 }, { id: 2 }]),
-  }),
   useMapGetter: key => {
     if (key === 'inboxes/getOutboundCampaignInboxes') return inboxes;
-    if (key === 'inboxes/getFilteredWhatsAppTemplates') return ref(() => []);
     return ref(null);
   },
 }));
@@ -67,16 +65,25 @@ const mountComponent = () =>
     global: {
       mocks: { $t: key => key },
       stubs: {
+        DsPageHeader: {
+          props: ['title'],
+          template: '<header data-test="ds-page-header" :data-title="title" />',
+        },
         OutboundWorkspaceLayout: {
           props: ['title', 'description'],
           template:
             '<section :data-title="title" :data-description="description"><slot name="meta" /><slot name="actions" /><slot name="tabs" /><slot /></section>',
         },
         CannedHome: {
-          template: '<div data-test="canned-home" />',
+          props: ['title'],
+          template: '<div data-test="canned-home" :data-title="title" />',
           methods: { openAddPopup: () => {} },
         },
-        WhatsAppTemplatesPage: true,
+        WhatsAppTemplatesPage: {
+          props: ['inbox', 'title', 'inboxOptions', 'selectedInboxId'],
+          template:
+            '<div data-test="whatsapp-templates" :data-title="title" />',
+        },
         WhatsAppFlowsPage: true,
         ComboBox: true,
         Button: true,
@@ -91,27 +98,39 @@ describe('OutboundTemplatesPage', () => {
     inboxes.value = [];
   });
 
-  it('shows quick replies on the templates route without top tabs', () => {
+  it('renders full-bleed quick replies on the templates route without top tabs', () => {
     const wrapper = mountComponent();
-    const layout = wrapper.get('section');
+    const canned = wrapper.get('[data-test="canned-home"]');
 
-    expect(layout.attributes('data-title')).toBe(
+    expect(canned.attributes('data-title')).toBe(
       'OUTBOUND_WORKSPACE.TEMPLATES.FREE_TEXT.TITLE'
     );
-    expect(wrapper.find('[data-test="canned-home"]').exists()).toBe(true);
     expect(wrapper.findComponent({ name: 'TabBar' }).exists()).toBe(false);
   });
 
-  it('shows WhatsApp templates on the WhatsApp route', () => {
+  it('shows WhatsApp templates empty state on the WhatsApp route when no inbox exists', () => {
     route.name = 'outbound_whatsapp_templates_index';
     const wrapper = mountComponent();
 
-    expect(wrapper.get('section').attributes('data-title')).toBe(
-      'OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.TITLE'
-    );
+    expect(
+      wrapper.get('[data-test="ds-page-header"]').attributes('data-title')
+    ).toBe('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.TITLE');
     expect(wrapper.find('[data-test="canned-home"]').exists()).toBe(false);
     expect(wrapper.text()).toContain(
       'OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.EMPTY_TITLE'
+    );
+  });
+
+  it('renders full-bleed WhatsAppTemplatesPage when a WhatsApp inbox exists', () => {
+    route.name = 'outbound_whatsapp_templates_index';
+    inboxes.value = [
+      { id: 12, name: 'WA Main', channel_type: 'Channel::Whatsapp' },
+    ];
+    const wrapper = mountComponent();
+    const page = wrapper.get('[data-test="whatsapp-templates"]');
+
+    expect(page.attributes('data-title')).toBe(
+      'OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.TITLE'
     );
   });
 

@@ -1092,15 +1092,6 @@ const timelineBackgroundEvents = computed(() => {
   });
 });
 
-// In the shared week timeline several specialists share one day column, so a
-// thin stripe in the specialist colour keeps them apart (the fill is status).
-const showsResourceStripe = computed(
-  () =>
-    props.colorBy === 'status' &&
-    isWeekSharedTimeline.value &&
-    props.resources.length > 1
-);
-
 const eventLayoutMinutes = event => {
   const startMinute = minuteOfDayFromDate(event.start);
   const endsOnSameDay = formatDateKey(event.end) === formatDateKey(event.start);
@@ -1195,7 +1186,6 @@ const appointmentEvents = computed(() => {
       accentColor: tone.accent,
       tone: tone.variant,
       density: resolveEventDensity(durationMin * minutePixelSize.value),
-      showResourceStripe: showsResourceStripe.value,
       resourceColor,
       resourceName,
       muted: Boolean(appointment.muted),
@@ -1297,13 +1287,11 @@ const eventCardClasses = event => [
   {
     'scheduling-vue-cal__event-card--muted': isMutedAppointmentCard(event),
     'scheduling-vue-cal__event-card--no-show': event.status === 'no_show',
-    'scheduling-vue-cal__event-card--resource-stripe': event.showResourceStripe,
   },
 ];
 
 const eventCardStyle = event => ({
   '--appointment-accent': event.accentColor || '#2563eb',
-  '--appointment-resource': event.resourceColor || 'transparent',
 });
 
 const monthEventClasses = event => ({
@@ -2840,12 +2828,6 @@ const handleCalendarReady = async () => {
   font-weight: 500;
   text-decoration: line-through;
   text-decoration-color: rgb(var(--ruby-11) / 0.45);
-}
-
-/* Several specialists in one week column: the left edge carries the
-   specialist colour, the fill stays the status colour. */
-.scheduling-vue-cal__event-card--resource-stripe {
-  border-left: 3px solid var(--appointment-resource);
 }
 
 .scheduling-vue-cal__event-card--compact {

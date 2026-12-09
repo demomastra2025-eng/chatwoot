@@ -22,7 +22,7 @@
       "TITLE": "Search messages",
       "RESULT_TITLE": "Search Results",
       "LOADING_MESSAGE": "Crunching data...",
-      "PLACEHOLDER": "Type any text to search messages",
+      "PLACEHOLDER": "Search",
       "NO_MATCHING_RESULTS": "No results found."
     },
     "UNREAD_MESSAGES": "Unread Messages",
@@ -54,6 +54,8 @@
     "TWILIO_WHATSAPP_CAN_REPLY": "You can only reply to this conversation using a template message due to",
     "TWILIO_WHATSAPP_24_HOURS_WINDOW": "24 hour message window restriction",
     "OLD_INSTAGRAM_INBOX_REPLY_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. All new messages will show up there. You won’t be able to send messages from this conversation anymore.",
+    "INSTAGRAM_HUMAN_AGENT_WINDOW_BANNER": "24-hour standard window ended — Human Agent mode active (up to 7 days, until {until}). AI auto-replies, automations, and external API/MCP are disabled. Only manual replies by a live human agent are permitted.",
+    "INSTAGRAM_HUMAN_AGENT_EXPIRED_BANNER": "7-day Human Agent messaging window has expired. Sending Instagram messages is disabled until the customer sends a new message.",
     "REPLYING_TO": "You are replying to:",
     "REMOVE_SELECTION": "Remove Selection",
     "DOWNLOAD": "Download",
@@ -360,21 +362,29 @@
       },
       "EMAIL_HEAD": {
         "TO": "TO",
-        "ADD_BCC": "Add bcc",
+        "ADD_BCC": "Bcc",
         "CC": {
           "LABEL": "CC",
-          "PLACEHOLDER": "Emails separated by commas",
+          "PLACEHOLDER": "Comma-separated email addresses",
           "ERROR": "Please enter valid email addresses"
         },
         "BCC": {
-          "LABEL": "BCC",
-          "PLACEHOLDER": "Emails separated by commas",
+          "LABEL": "Bcc",
+          "PLACEHOLDER": "Comma-separated email addresses",
           "ERROR": "Please enter valid email addresses"
         },
         "SUBJECT": {
           "LABEL": "Subject",
           "PLACEHOLDER": "Enter email subject"
-        }
+        },
+        "TO_ERROR": "Please enter valid email addresses",
+        "REPLY_TO": "Reply:",
+        "NO_RECIPIENTS": "Add recipients",
+        "TOGGLE_FIELDS": "Subject / CC",
+        "CC_BADGE": "CC: {count}",
+        "BCC_BADGE": "BCC: {count}",
+        "REPLY": "Reply",
+        "REPLYING_TO_EMAIL": "Replying to selected email"
       },
       "UNDEFINED_VARIABLES": {
         "TITLE": "Undefined variables",
@@ -413,6 +423,13 @@
         "ACTION_CLOSE": "Close",
         "ACTION_FAILED": "Could not complete the action. Try again or do it by hand",
         "ACTION_REJECT_FAILED": "Could not deny the action. Try again"
+      },
+      "EMAIL_COMPOSER": {
+        "COLLAPSE": "Collapse reply",
+        "EXPAND": "Expand reply",
+        "COLLAPSED_PLACEHOLDER": "Write a reply...",
+        "DRAFT_PREFIX": "Draft:",
+        "PRIVATE_NOTE_SHORT": "Note"
       }
     },
     "VISIBLE_TO_AGENTS": "Private Note: Only visible to you and your team",
@@ -460,7 +477,8 @@
       "ACTIVE_CHANNEL": "Active channel: {channel}",
       "REPLY_RESTRICTED_SUFFIX": "(reply restricted)",
       "CALL_ACTION": "Call",
-      "WRITE_ACTION": "Write"
+      "WRITE_ACTION": "Write",
+      "CHANNEL_REPLY_RESTRICTED_BANNER": "Replies in {channel} are currently unavailable (reply window closed or awaiting customer reply). Write a private note or pick another channel below."
     },
     "SENT_BY": "Sent by:",
     "AUTOMATION_SYSTEM": "Automation",
@@ -555,7 +573,7 @@
         "REQUIRED_DESCRIPTION": "A reason is required before moving this conversation to {status}.",
         "OPTIONAL_DESCRIPTION": "Select a reason for moving this conversation to {status}.",
         "PLACEHOLDER": "Select reason",
-        "SEARCH_PLACEHOLDER": "Search reasons",
+        "SEARCH_PLACEHOLDER": "Search",
         "EMPTY_STATE": "No reasons configured",
         "REQUIRED_HINT": "Select a reason to continue"
       }
@@ -611,6 +629,26 @@
         }
       }
     },
+    "EMAIL_SYNC": {
+      "BUTTON_TOOLTIP": "Check email now",
+      "CHECKING": "Checking email...",
+      "COOLDOWN_TOOLTIP": "Check again in {seconds}s",
+      "QUEUED": "Checking for new emails...",
+      "ALREADY_RUNNING": "Email sync is already in progress",
+      "RATE_LIMITED": "Please wait {seconds}s before checking email again",
+      "ERROR": "Could not start email check. Please try again."
+    },
+    "JUMP_TO_LATEST": "Jump to latest",
+    "IN_CHAT_SEARCH": {
+      "OPEN_TOOLTIP": "Search in chat (Ctrl+F)",
+      "PLACEHOLDER": "Search",
+      "PREV_MATCH": "Previous match (Enter)",
+      "NEXT_MATCH": "Next match (Shift+Enter)",
+      "CLOSE": "Close search (Esc)",
+      "ERROR": "Could not search messages. Try again.",
+      "ERROR_SHORT": "Error",
+      "TRUNCATED_TOOLTIP": "Showing latest {shown} of {total} matches"
+    },
     "PDF_VIEWER": {
       "BADGE": "PDF",
       "VIEW": "View",
@@ -637,6 +675,27 @@
       },
       "TOO_LARGE_ERROR": "This PDF is too large for inline preview. Download the file to view it.",
       "PAGE_RENDER_ERROR": "Could not render page"
+    },
+    "REPLY_BLOCKED": {
+      "CALL": "This conversation was a call — choose a channel to reply",
+      "NO_CHANNEL": "No reply channel available. Add a phone number or connect WhatsApp"
+    },
+    "COMPOSER_STATE": {
+      "VOICE_CALL": "Voice-only channel — place a call or choose another channel",
+      "VOICE_CALL_WITH_PHONE": "Voice-only channel ({phone}) — place a call or choose another channel",
+      "VOICE_CALL_NO_ALTERNATIVE": "Voice-only channel — place a call or leave a private note",
+      "VOICE_CALL_WITH_PHONE_NO_ALTERNATIVE": "Voice-only channel ({phone}) — place a call or leave a private note",
+      "VOICE_CALL_NO_PHONE": "Voice-only channel — add a phone number to call or choose another channel",
+      "VOICE_CALL_NO_PHONE_NO_ALTERNATIVE": "Voice-only channel — add a phone number to call or leave a private note",
+      "VOICE_CALL_UNAVAILABLE": "Call channel unavailable — choose another channel to reply",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE": "Call channel unavailable ({phone}) — choose another channel to reply",
+      "VOICE_CALL_UNAVAILABLE_NO_ALTERNATIVE": "Call channel unavailable — leave a private note",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE_NO_ALTERNATIVE": "Call channel unavailable ({phone}) — leave a private note",
+      "REAUTHORIZATION_REQUIRED": "Channel disconnected — reconnect it in inbox settings to reply",
+      "REAUTHORIZATION_REQUIRED_CHANNEL": "{channel} disconnected — reconnect it in inbox settings to reply",
+      "PRIVATE_NOTE_UNAVAILABLE": "Cannot save a private note — this thread has no linked channel or conversation",
+      "CHANNEL_UNAVAILABLE_NO_ALTERNATIVE": "Replies in {channel} are currently unavailable. Leave a private note.",
+      "SWITCH_CHANNEL": "Choose channel"
     }
   },
   "EMAIL_TRANSCRIPT": {
@@ -761,7 +820,7 @@
     },
     "ATTRIBUTE_SELECT": {
       "TITLE": "Add attributes",
-      "PLACEHOLDER": "Search attributes",
+      "PLACEHOLDER": "Search",
       "NO_RESULT": "No attributes found"
     }
   },
@@ -771,7 +830,9 @@
     "BCC": "Bcc",
     "CC": "Cc",
     "SUBJECT": "Subject",
-    "EXPAND": "Expand email"
+    "EXPAND": "Expand email",
+    "SHOW_FULL_EMAIL": "Show full email",
+    "COLLAPSE_EMAIL": "Collapse"
   },
   "CONVERSATION_PARTICIPANTS": {
     "SIDEBAR_MENU_TITLE": "Participating",

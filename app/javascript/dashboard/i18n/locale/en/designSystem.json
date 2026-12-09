@@ -20,7 +20,8 @@
       "LEGEND": "Legend",
       "CATEGORY": "Period",
       "STAGE": "Stage",
-      "SHARE": "Share of the first stage"
+      "SHARE": "Share of the first stage",
+      "STEP_SHARE": "Conversion from previous stage"
     },
     "METER": {
       "VALUE": "{value}%"
@@ -29,7 +30,13 @@
       "LABEL": "Choose an option"
     },
     "TABLE": {
-      "EMPTY": "No data"
+      "EMPTY": "No data",
+      "SELECT_ALL": "Select all rows",
+      "SELECT_ROW": "Select row",
+      "SORT_BY": "Sort by {column}"
+    },
+    "DRAWER": {
+      "CLOSE": "Close preview panel"
     }
   }
 }

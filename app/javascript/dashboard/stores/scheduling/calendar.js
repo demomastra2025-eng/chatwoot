@@ -22,6 +22,16 @@ const NON_CANCELLED_APPOINTMENT_STATUS_VALUES =
 import { appointmentMatchesCustomFieldFilters } from 'dashboard/routes/dashboard/scheduling/customFieldFilters';
 import { preserveCustomAttributeKeys } from 'dashboard/utils/preserveCustomAttributeKeys';
 
+const normalizeSelectedResourceIds = resourceIds => {
+  if (!Array.isArray(resourceIds)) return [];
+  const normalized = [
+    ...new Set(
+      resourceIds.map(Number).filter(id => Number.isInteger(id) && id > 0)
+    ),
+  ];
+  return normalized.length === 1 ? normalized : [];
+};
+
 const defaultPayload = () => ({
   range: { from: null, to: null },
   resources: [],
@@ -75,9 +85,24 @@ const effectiveAppointmentStatusFilters = (
     : NON_CANCELLED_APPOINTMENT_STATUS_VALUES;
 };
 
+const buildCalendarFetchContextKey = ({
+  anchorDate = '',
+  currentView = '',
+  selectedResourceIds = [],
+  workspaceTimezone = null,
+}) =>
+  JSON.stringify({
+    anchorDate: String(anchorDate || ''),
+    resourceIds: normalizeSelectedResourceIds(selectedResourceIds),
+    view: String(currentView || ''),
+    workspaceTimezone: workspaceTimezone || null,
+  });
+
 export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
   state: () => ({
     activeRequestId: 0,
+    lastSucceededRequestId: 0,
+    lastSucceededContextKey: null,
     anchorDate: new Date().toISOString(),
     customAttributeFilters: {},
     currentView: 'week',
@@ -108,12 +133,19 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
         undefined,
         state.workspaceTimezone
       ),
+    currentFetchContextKey: state => buildCalendarFetchContextKey(state),
     currentRange: state =>
       buildCalendarRange(
         state.currentView,
         state.anchorDate,
         state.workspaceTimezone
       ),
+    isCurrentContextLoaded: state =>
+      !state.ui.isLoading &&
+      !state.ui.error &&
+      state.activeRequestId > 0 &&
+      state.lastSucceededRequestId === state.activeRequestId &&
+      state.lastSucceededContextKey === buildCalendarFetchContextKey(state),
     expenses: state => state.payload.expenses,
     holidays: state => state.payload.holidays,
     payments: state => state.payload.payments,
@@ -122,7 +154,7 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
     timeOffs: state => state.payload.timeOffs,
     visibleResources: state => {
       if (!state.selectedResourceIds.length) {
-        return [];
+        return state.payload.resources;
       }
 
       return state.payload.resources.filter(resource =>
@@ -144,6 +176,8 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
       const scope = accountId && userId ? `${accountId}:${userId}` : null;
       // A previous visit or actor's in-flight request must never populate this entry.
       this.activeRequestId += 1;
+      this.lastSucceededRequestId = 0;
+      this.lastSucceededContextKey = null;
       this.payload = defaultPayload();
       this.ui = { error: null, isLoading: false, lastLoadedAt: null };
       if (scope !== this.preferenceScope) {
@@ -180,17 +214,18 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
         if (['calendar', 'list'].includes(parsed.currentPresentation)) {
           this.currentPresentation = parsed.currentPresentation;
         }
-        this.selectedResourceIds = Array.isArray(parsed.selectedResourceIds)
-          ? [
-              ...new Set(
-                parsed.selectedResourceIds
-                  .map(Number)
-                  .filter(id => Number.isInteger(id) && id > 0)
-              ),
-            ]
+        const rawSelectedIds = Array.isArray(parsed.selectedResourceIds)
+          ? parsed.selectedResourceIds
           : [];
+        this.selectedResourceIds = normalizeSelectedResourceIds(rawSelectedIds);
         this.hideCancelledAppointments =
           parsed.hideCancelledAppointments === true;
+        if (
+          rawSelectedIds.length > 1 &&
+          this.selectedResourceIds.length === 0
+        ) {
+          this.persistPreferences();
+        }
       } catch {
         // Malformed or unavailable local preferences do not prevent entry.
       } finally {
@@ -244,20 +279,19 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
 
     toggleResource(resourceId) {
       const normalizedId = Number(resourceId);
-
-      if (this.selectedResourceIds.includes(normalizedId)) {
-        this.selectedResourceIds = this.selectedResourceIds.filter(
-          id => id !== normalizedId
-        );
-      } else {
-        this.selectedResourceIds = [...this.selectedResourceIds, normalizedId];
+      if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
+        this.setSelectedResources([]);
+        return;
       }
 
-      this.persistPreferences();
+      const isSoleSelected =
+        this.selectedResourceIds.length === 1 &&
+        this.selectedResourceIds[0] === normalizedId;
+      this.setSelectedResources(isSoleSelected ? [] : [normalizedId]);
     },
 
     setSelectedResources(resourceIds) {
-      this.selectedResourceIds = resourceIds.map(Number);
+      this.selectedResourceIds = normalizeSelectedResourceIds(resourceIds);
       this.persistPreferences();
     },
 
@@ -298,6 +332,7 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
       this.hydratePreferences();
       const requestId = this.activeRequestId + 1;
       this.activeRequestId = requestId;
+      const requestContextKey = buildCalendarFetchContextKey(this);
       this.ui.isLoading = true;
       this.ui.error = null;
 
@@ -342,6 +377,8 @@ export const useSchedulingCalendarStore = defineStore('schedulingCalendar', {
 
         const payload = normalizePayload(data);
         this.payload = { ...defaultPayload(), ...payload };
+        this.lastSucceededRequestId = requestId;
+        this.lastSucceededContextKey = requestContextKey;
         this.ui.lastLoadedAt = new Date().toISOString();
         return this.payload;
       } catch (error) {

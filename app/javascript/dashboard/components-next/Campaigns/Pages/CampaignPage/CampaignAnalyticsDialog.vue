@@ -319,29 +319,37 @@ defineExpose({ open, close });
             </div>
           </div>
 
-          <div class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-n-weak text-sm">
-              <thead class="text-left text-n-slate-11">
-                <tr>
-                  <th class="px-4 py-3">
+          <div
+            class="overflow-x-auto rounded-xl border border-n-weak bg-n-surface-1"
+          >
+            <table class="min-w-full border-collapse text-left text-sm">
+              <thead
+                class="border-b border-n-weak bg-n-solid-2 text-label-small font-medium uppercase tracking-wide text-n-slate-11"
+              >
+                <tr class="h-9">
+                  <th class="h-9 px-4 py-0 font-medium">
                     {{ t('CAMPAIGN.ANALYTICS.TABLE.CONTACT') }}
                   </th>
-                  <th class="px-4 py-3">
+                  <th class="h-9 px-4 py-0 font-medium">
                     {{ t('CAMPAIGN.ANALYTICS.TABLE.STATUS') }}
                   </th>
-                  <th class="px-4 py-3">
+                  <th class="h-9 px-4 py-0 font-medium">
                     {{ t('CAMPAIGN.ANALYTICS.TABLE.PROVIDER') }}
                   </th>
-                  <th class="px-4 py-3">
+                  <th class="h-9 px-4 py-0 text-right font-medium">
                     {{ t('CAMPAIGN.ANALYTICS.TABLE.UPDATED') }}
                   </th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-n-weak text-n-slate-12">
-                <tr v-for="delivery in analytics.deliveries" :key="delivery.id">
-                  <td class="px-4 py-3">
+                <tr
+                  v-for="delivery in analytics.deliveries"
+                  :key="delivery.id"
+                  class="h-11 transition-colors hover:bg-n-alpha-1"
+                >
+                  <td class="px-4 py-2.5">
                     <p class="mb-0 font-medium">{{ delivery.contact.name }}</p>
-                    <p class="mb-0 text-xs text-n-slate-11">
+                    <p class="mb-0 text-xs tabular-nums text-n-slate-11">
                       {{
                         delivery.target_identifier ||
                         delivery.contact.phone_number
@@ -354,11 +362,13 @@ defineExpose({ open, close });
                       {{ delivery.error_message }}
                     </p>
                   </td>
-                  <td class="px-4 py-3 capitalize">
+                  <td class="px-4 py-2.5 capitalize">
                     {{ delivery.status }}
                   </td>
-                  <td class="px-4 py-3">{{ delivery.provider }}</td>
-                  <td class="px-4 py-3">
+                  <td class="px-4 py-2.5">{{ delivery.provider }}</td>
+                  <td
+                    class="whitespace-nowrap px-4 py-2.5 text-right tabular-nums"
+                  >
                     {{
                       formatDate(delivery.last_status_at || delivery.updated_at)
                     }}

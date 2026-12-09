@@ -26,9 +26,7 @@ const openBilling = () => {
 </script>
 
 <template>
-  <div
-    class="w-full max-w-5xl mx-auto h-full max-h-[448px] grid place-content-center"
-  >
+  <div class="w-full mx-auto h-full max-h-[448px] grid place-content-center">
     <BasePaywallModal
       class="mx-auto"
       feature-prefix="CAPTAIN"

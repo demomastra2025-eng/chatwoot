@@ -5,28 +5,27 @@ import { useStore } from 'vuex';
 import { useElementSize } from '@vueuse/core';
 import Button from 'dashboard/components-next/button/Button.vue';
 import MoreActions from './MoreActions.vue';
+import EmailSyncButton from 'dashboard/components/EmailSyncButton.vue';
 import ConversationPatientTabs from './ConversationPatientTabs.vue';
 import Avatar from 'next/avatar/Avatar.vue';
 import SLACardLabel from './components/SLACardLabel.vue';
 import { useConversationPatientContext } from 'dashboard/composables/useConversationPatientContext';
 import wootConstants from 'dashboard/constants/globals';
 import { useConversationSidepanelAvailability } from 'dashboard/composables/useConversationSidepanelAvailability';
+import { useInChatSearch } from 'dashboard/composables/useInChatSearch';
 import { conversationListPageURL } from 'dashboard/helper/URLHelper';
 import { conversationListReturnPath } from 'dashboard/helper/conversationListReturnContext';
 import { snoozedReopenTime } from 'dashboard/helper/snoozeHelpers';
 import { useInbox } from 'dashboard/composables/useInbox';
+import { useAlert } from 'dashboard/composables';
 import { useI18n } from 'vue-i18n';
 import {
-  getCommunicationContactIdentityLabel,
+  getPrimaryContactIdentity,
   getUniqueCommunicationChannels,
   isCommunicationThread,
   isDraftDialog,
 } from 'dashboard/helper/communicationThreadHelper';
 import { PERSON_DIALOG_ROUTE_NAME } from 'dashboard/helper/personDialogHelper';
-import {
-  APPOINTMENT_STATUS_ICON_CLASSES,
-  APPOINTMENT_STATUS_ICONS,
-} from 'dashboard/routes/dashboard/scheduling/constants';
 
 const props = defineProps({
   chat: {
@@ -42,11 +41,24 @@ const props = defineProps({
 const { t } = useI18n();
 const store = useStore();
 const { openPanel } = useConversationSidepanelAvailability();
+const { isInChatSearchOpen, toggleInChatSearch } = useInChatSearch();
 const route = useRoute();
 const router = useRouter();
 const conversationHeader = ref(null);
 const { width } = useElementSize(conversationHeader);
-const { isAWebWidgetInbox } = useInbox();
+const {
+  isAWebWidgetInbox,
+  isAnEmailChannel,
+  inbox: activeConversationInbox,
+} = useInbox();
+
+const emailSyncInboxId = computed(() => {
+  if (!isAnEmailChannel?.value) return null;
+  const currentInbox = activeConversationInbox?.value;
+  if (!currentInbox?.id) return null;
+  if (!currentInbox.imapSyncEnabled && !currentInbox.imapEnabled) return null;
+  return currentInbox.id;
+});
 
 const currentChat = computed(() => store.getters.getSelectedChat);
 const accountId = computed(() => store.getters.getCurrentAccountId);
@@ -55,6 +67,63 @@ const currentUser = computed(() => store.getters.getCurrentUser);
 const chatMetadata = computed(() => props.chat.meta || {});
 // A person without a dialog has no status and nothing to assign or resolve yet.
 const isDraft = computed(() => isDraftDialog(props.chat));
+
+const assignTargetId = computed(
+  () => props.chat?.id || currentChat.value?.id || null
+);
+
+const assignedAgent = computed(() => {
+  if (props.chat?.meta && 'assignee' in props.chat.meta) {
+    return props.chat.meta.assignee;
+  }
+  return currentChat.value?.meta?.assignee ?? null;
+});
+
+const isAssignedToCurrentUser = computed(
+  () =>
+    Boolean(currentUser.value?.id) &&
+    Number(assignedAgent.value?.id) === Number(currentUser.value?.id)
+);
+
+const COMPACT_ASSIGN_TO_ME_HEADER_WIDTH = 520;
+
+const showAssignToMeButton = computed(
+  () =>
+    !isDraft.value &&
+    Boolean(assignTargetId.value) &&
+    Boolean(currentUser.value?.id) &&
+    !isAssignedToCurrentUser.value
+);
+
+const isCompactAssignToMe = computed(
+  () => width.value > 0 && width.value < COMPACT_ASSIGN_TO_ME_HEADER_WIDTH
+);
+
+const isAssigningToMe = ref(false);
+
+const onClickAssignToMe = async () => {
+  if (
+    isAssigningToMe.value ||
+    !assignTargetId.value ||
+    !currentUser.value?.id
+  ) {
+    return;
+  }
+
+  isAssigningToMe.value = true;
+  try {
+    await store.dispatch('assignAgent', {
+      conversationId: assignTargetId.value,
+      agentId: currentUser.value.id,
+      throwOnError: true,
+    });
+    useAlert(t('CONVERSATION.CHANGE_AGENT'));
+  } catch {
+    useAlert(t('CONVERSATION.CHANGE_AGENT_FAILED'));
+  } finally {
+    isAssigningToMe.value = false;
+  }
+};
 const isCommunicationThreadConversation = computed(() =>
   isCommunicationThread(props.chat)
 );
@@ -78,17 +147,6 @@ const patientConversationDisplayId = computed(() => {
 const communicationChannels = computed(() =>
   getUniqueCommunicationChannels(props.chat?.channels || [])
 );
-
-const compactUniqueValues = values => {
-  const uniqueValues = new Set();
-  return values
-    .map(value => String(value || '').trim())
-    .filter(value => {
-      if (!value || uniqueValues.has(value)) return false;
-      uniqueValues.add(value);
-      return true;
-    });
-};
 
 const backButtonUrl = computed(() => {
   const {
@@ -237,19 +295,9 @@ const totalAppointmentsCount = computed(() =>
   )
 );
 
-const extraAppointmentsCount = computed(() =>
-  Math.max(totalAppointmentsCount.value - 1, 0)
-);
-
 const hasHeaderContext = computed(() =>
   Boolean(primaryDealStage.value || primaryAppointmentStatus.value)
 );
-
-const appointmentStatusClass = status =>
-  APPOINTMENT_STATUS_ICON_CLASSES[status] || 'text-n-slate-11';
-
-const appointmentStatusIcon = status =>
-  APPOINTMENT_STATUS_ICONS[status] || APPOINTMENT_STATUS_ICONS.scheduled;
 
 const appointmentStatusLabels = computed(() => ({
   cancelled: t('SCHEDULING.APPOINTMENT_STATUS.cancelled'),
@@ -274,58 +322,29 @@ const appointmentsSummaryTooltip = computed(() =>
 const openDealsSidebar = () => openPanel('deals');
 const openAppointmentsSidebar = () => openPanel('appointments');
 
-const communicationContactIdentityLabels = computed(() => {
-  const contact = currentContact.value || props.chat.meta?.sender || {};
-  const contactIdentityValues = [
-    contact.phone_number,
-    contact.email,
-    contact.identifier,
-  ];
-  const channelIdentityValues = communicationChannels.value.map(
-    getCommunicationContactIdentityLabel
-  );
-
-  return compactUniqueValues([
-    ...contactIdentityValues,
-    ...channelIdentityValues,
-  ]).filter(value => value !== contactDisplayName.value);
-});
-
-const directContactIdentityLabels = computed(() => {
+const primaryContactIdentity = computed(() => {
   const contact = currentContact.value || props.chat.meta?.sender || {};
   const contactInbox =
-    props.chat.meta?.contact_inbox || props.chat.contact_inbox || {};
-  const contactInboxIdentity = getCommunicationContactIdentityLabel({
-    source_id: contactInbox.source_id,
-    contact_source_id: contactInbox.source_id,
-    channel_profile:
-      contactInbox.channel_profile || contactInbox.channelProfile,
+    props.chat.meta?.contact_inbox || props.chat.contact_inbox || null;
+
+  const identity = getPrimaryContactIdentity({
+    contact,
+    channels: isCommunicationThreadConversation.value
+      ? communicationChannels.value
+      : [],
+    contactInbox,
   });
 
-  return compactUniqueValues([
-    contact.phone_number,
-    contact.email,
-    contact.identifier,
-    contactInboxIdentity,
-  ]).filter(value => value !== contactDisplayName.value);
+  if (!identity) return '';
+  if (identity === contactDisplayName.value) return '';
+  return identity;
 });
 
-const contactIdentityLabels = computed(() =>
-  isCommunicationThreadConversation.value
-    ? communicationContactIdentityLabels.value
-    : directContactIdentityLabels.value
-);
-
-const visibleContactIdentities = computed(() =>
-  contactIdentityLabels.value.slice(0, 3)
-);
-
-const hiddenCommunicationContactIdentityCount = computed(() =>
-  Math.max(
-    contactIdentityLabels.value.length - visibleContactIdentities.value.length,
-    0
-  )
-);
+const shouldShowStatusBadge = computed(() => {
+  if (isDraft.value) return false;
+  const status = currentChat.value.status;
+  return ['snoozed', 'resolved'].includes(status);
+});
 
 const isSnoozed = computed(
   () => currentChat.value.status === wootConstants.STATUS_TYPE.SNOOZED
@@ -377,10 +396,10 @@ const statusMeta = computed(() => {
 <template>
   <div ref="conversationHeader" class="flex w-full min-w-0 shrink-0 flex-col">
     <div
-      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 w-full min-w-0 px-3 py-2 xl:flex xl:justify-between"
+      class="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 min-h-[56px]"
     >
-      <div class="flex items-center justify-start min-w-0 xl:flex-1">
-        <div v-if="showBackButton" class="shrink-0 ltr:mr-2 rtl:ml-2">
+      <div class="flex min-w-0 flex-1 items-center justify-start gap-2.5">
+        <div v-if="showBackButton" class="shrink-0">
           <Button
             type="button"
             size="sm"
@@ -396,27 +415,26 @@ const statusMeta = computed(() => {
           class="shrink-0"
           :name="contactDisplayName"
           :src="currentContact.thumbnail"
-          :size="32"
+          :size="36"
           :status="currentContact.availability_status"
           hide-offline-status
           rounded-full
         />
-        <div
-          class="flex flex-1 flex-col items-start min-w-0 ml-2 overflow-hidden rtl:ml-0 rtl:mr-2"
-        >
+        <div class="flex min-w-0 flex-1 flex-col items-start justify-center">
           <div
             data-test-id="conversation-header-title-row"
-            class="flex w-full min-w-0 items-center gap-1.5 p-0 m-0"
+            class="flex w-full min-w-0 items-center gap-1.5 m-0 p-0"
           >
             <span
               data-test-id="conversation-header-contact-name"
               :title="contactDisplayName"
-              class="min-w-0 truncate text-sm font-medium leading-tight text-n-slate-12"
+              class="min-w-0 truncate text-[14px] font-semibold leading-5 text-n-slate-12"
             >
               {{ contactDisplayName }}
             </span>
             <span
-              v-if="!isDraft"
+              v-if="shouldShowStatusBadge"
+              data-test-id="conversation-header-status-badge"
               class="hidden xl:inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap"
               :class="statusMeta.className"
             >
@@ -425,31 +443,28 @@ const statusMeta = computed(() => {
             <div
               v-if="hasHeaderContext"
               data-test-id="conversation-header-context-row"
-              class="hidden xl:inline-flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap"
+              class="hidden xl:inline-flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap"
             >
               <button
                 v-if="primaryDealStage"
                 type="button"
                 data-test-id="conversation-header-crm-stages"
                 :title="dealsSummaryTooltip"
-                class="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-n-alpha-1 px-2 py-0.5 text-[11px] font-medium leading-4 text-n-slate-12 ring-1 ring-inset ring-n-slate-6/20 transition-colors hover:bg-n-alpha-2 whitespace-nowrap cursor-pointer"
+                class="inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4 text-n-slate-11 transition-colors hover:bg-n-alpha-2 hover:text-n-slate-12 whitespace-nowrap cursor-pointer"
                 @click="openDealsSidebar"
               >
                 <span
-                  class="i-lucide-briefcase-business size-3 shrink-0 text-n-slate-10"
-                />
-                <span
                   data-test-id="conversation-header-crm-stage-dot"
-                  class="size-2 shrink-0 rounded-full"
+                  class="size-[7px] shrink-0 rounded-full"
                   :style="{ backgroundColor: primaryDealStage.color }"
                 />
-                <span class="max-w-36 truncate text-n-slate-12">
+                <span class="max-w-32 truncate">
                   {{ primaryDealStage.name }}
                 </span>
                 <span
                   v-if="extraDealsCount > 0"
                   data-test-id="conversation-header-crm-stages-more"
-                  class="shrink-0 text-[10px] font-semibold text-n-slate-10 tabular-nums"
+                  class="shrink-0 text-[11px] font-normal text-n-slate-10 tabular-nums"
                 >
                   {{ `+${extraDealsCount}` }}
                 </span>
@@ -459,34 +474,14 @@ const statusMeta = computed(() => {
                 type="button"
                 data-test-id="conversation-header-appointment-statuses"
                 :title="appointmentsSummaryTooltip"
-                class="inline-flex min-w-0 items-center gap-1 rounded-full bg-n-alpha-1 px-2 py-0.5 text-[11px] font-medium leading-4 text-n-slate-12 ring-1 ring-inset ring-n-slate-6/20 transition-colors hover:bg-n-alpha-2 whitespace-nowrap cursor-pointer"
+                class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4 text-n-slate-11 transition-colors hover:bg-n-alpha-2 hover:text-n-slate-12 whitespace-nowrap tabular-nums cursor-pointer"
                 @click="openAppointmentsSidebar"
               >
                 <span
-                  class="inline-flex min-w-0 items-center gap-1"
-                  :class="
-                    appointmentStatusClass(primaryAppointmentStatus.status)
-                  "
-                >
-                  <span
-                    class="size-3 shrink-0"
-                    :class="
-                      appointmentStatusIcon(primaryAppointmentStatus.status)
-                    "
-                  />
-                  <span class="max-w-36 truncate">
-                    {{
-                      appointmentStatusLabel(primaryAppointmentStatus.status)
-                    }}
-                  </span>
-                </span>
-                <span
-                  v-if="extraAppointmentsCount > 0"
-                  data-test-id="conversation-header-appointment-statuses-more"
-                  class="shrink-0 text-[10px] font-semibold text-n-slate-10 tabular-nums"
-                >
-                  {{ `+${extraAppointmentsCount}` }}
-                </span>
+                  class="i-lucide-clock size-3.5 shrink-0 text-n-slate-10"
+                  aria-hidden="true"
+                />
+                <span>{{ totalAppointmentsCount }}</span>
               </button>
             </div>
             <fluent-icon
@@ -500,35 +495,44 @@ const statusMeta = computed(() => {
             />
             <span
               v-if="isSnoozed"
-              class="hidden xl:inline font-medium text-xs text-n-amber-10"
+              class="hidden xl:inline font-medium text-xs text-n-amber-10 truncate"
             >
               {{ snoozedDisplayText }}
             </span>
           </div>
 
           <div
-            v-if="visibleContactIdentities.length"
+            v-if="primaryContactIdentity || hasMultiplePatients"
             data-test-id="conversation-header-identity-row"
-            class="hidden xl:flex max-w-full items-center gap-2 overflow-hidden text-xs conversation--header--actions text-ellipsis whitespace-nowrap"
+            class="flex max-w-full items-center gap-1 text-xs leading-4 text-n-slate-11 conversation--header--actions"
           >
             <span
-              v-for="identity in visibleContactIdentities"
-              :key="identity"
-              class="inline-flex items-center py-0.5 text-n-slate-11 whitespace-nowrap"
+              v-if="primaryContactIdentity"
+              data-test-id="conversation-header-primary-identity"
+              :title="primaryContactIdentity"
+              class="min-w-0 truncate"
             >
-              {{ identity }}
+              {{ primaryContactIdentity }}
             </span>
             <span
-              v-if="hiddenCommunicationContactIdentityCount"
-              class="inline-flex items-center px-2 py-0.5 rounded-full bg-n-alpha-1 text-n-slate-10 whitespace-nowrap"
+              v-if="primaryContactIdentity && hasMultiplePatients"
+              class="shrink-0 text-n-slate-9 select-none"
+              aria-hidden="true"
             >
-              {{ `+${hiddenCommunicationContactIdentityCount}` }}
+              ·
             </span>
+            <ConversationPatientTabs
+              v-if="hasMultiplePatients"
+              :context-key="patientContextKey"
+              :entry="patientEntry"
+              :conversation-display-id="patientConversationDisplayId"
+            />
           </div>
         </div>
       </div>
+
       <div
-        class="flex items-center justify-end shrink-0 gap-2 header-actions-wrap"
+        class="flex items-center justify-end shrink-0 gap-1.5 header-actions-wrap"
       >
         <SLACardLabel
           v-if="hasSlaPolicyId"
@@ -537,35 +541,43 @@ const statusMeta = computed(() => {
           :parent-width="width"
           class="hidden md:flex"
         />
+        <EmailSyncButton
+          v-if="!isDraft && emailSyncInboxId"
+          :inbox-id="emailSyncInboxId"
+        />
+        <Button
+          v-if="showAssignToMeButton"
+          v-tooltip="t('CONVERSATION.ASSIGN_TO_ME')"
+          type="button"
+          variant="faded"
+          color="slate"
+          size="xs"
+          icon="i-lucide-user-plus"
+          :label="isCompactAssignToMe ? '' : t('CONVERSATION.ASSIGN_TO_ME')"
+          :aria-label="t('CONVERSATION.ASSIGN_TO_ME')"
+          :is-loading="isAssigningToMe"
+          :disabled="isAssigningToMe"
+          class="shrink-0 whitespace-nowrap"
+          data-test-id="conversation-header-assign-to-me"
+          @click="onClickAssignToMe"
+        />
+        <button
+          v-if="!isDraft"
+          v-tooltip.bottom="t('CONVERSATION.IN_CHAT_SEARCH.OPEN_TOOLTIP')"
+          type="button"
+          data-testid="conversation-header-search-button"
+          :aria-label="t('CONVERSATION.IN_CHAT_SEARCH.OPEN_TOOLTIP')"
+          :aria-pressed="isInChatSearchOpen"
+          class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-n-slate-11 transition-colors hover:bg-n-alpha-2 hover:text-n-slate-12 active:scale-[0.97]"
+          :class="{
+            'bg-n-alpha-2 text-n-brand': isInChatSearchOpen,
+          }"
+          @click="toggleInChatSearch"
+        >
+          <span class="i-lucide-search size-4" />
+        </button>
         <MoreActions v-if="!isDraft" :conversation-id="currentChat.id" />
       </div>
-      <div
-        v-if="contactIdentityLabels.length || !isDraft"
-        data-test-id="conversation-header-mobile-context"
-        class="col-span-2 flex min-w-0 items-center gap-2 xl:hidden"
-      >
-        <span
-          v-if="contactIdentityLabels.length"
-          class="min-w-0 flex-1 truncate text-xs text-n-slate-11"
-          :title="contactIdentityLabels[0]"
-        >
-          {{ contactIdentityLabels[0] }}
-        </span>
-        <span
-          v-if="!isDraft"
-          class="min-w-0 truncate text-xs font-medium"
-          :class="isSnoozed ? 'text-n-amber-10' : 'text-n-slate-11'"
-          :title="isSnoozed ? snoozedDisplayText : statusMeta.label"
-        >
-          {{ isSnoozed ? snoozedDisplayText : statusMeta.label }}
-        </span>
-      </div>
     </div>
-    <ConversationPatientTabs
-      v-if="hasMultiplePatients"
-      :context-key="patientContextKey"
-      :entry="patientEntry"
-      :conversation-display-id="patientConversationDisplayId"
-    />
   </div>
 </template>

@@ -112,7 +112,7 @@
         "DONE": "Done"
       },
       "COUNT": "{n} webhook | {n} webhooks",
-      "SEARCH_PLACEHOLDER": "Search webhooks...",
+      "SEARCH_PLACEHOLDER": "Search",
       "NO_RESULTS": "No webhooks found matching your search",
       "DESCRIPTION": "Outgoing webhooks send OneLink events to an external URL. Configure the endpoint and events you want to send."
     },
@@ -285,7 +285,7 @@
         "API_ERROR": "Could not delete the plugin. Please try again later"
       },
       "COUNT": "{n} plugin | {n} plugins",
-      "SEARCH_PLACEHOLDER": "Search integrations...",
+      "SEARCH_PLACEHOLDER": "Search",
       "NO_RESULTS": "No integrations found matching your search"
     },
     "LINEAR": {
@@ -294,7 +294,7 @@
       "LOADING_ERROR": "There was an error fetching the linear issues, please try again",
       "CREATE": "Create",
       "LINK": {
-        "SEARCH": "Search issues",
+        "SEARCH": "Search",
         "SELECT": "Select issue",
         "TITLE": "Link",
         "EMPTY_LIST": "No linear issues found",
@@ -320,33 +320,33 @@
           "TEAM": {
             "LABEL": "Team",
             "PLACEHOLDER": "Select team",
-            "SEARCH": "Search team",
+            "SEARCH": "Search",
             "REQUIRED_ERROR": "Team is required"
           },
           "ASSIGNEE": {
             "LABEL": "Assignee",
             "PLACEHOLDER": "Select assignee",
-            "SEARCH": "Search assignee"
+            "SEARCH": "Search"
           },
           "PRIORITY": {
             "LABEL": "Priority",
             "PLACEHOLDER": "Select priority",
-            "SEARCH": "Search priority"
+            "SEARCH": "Search"
           },
           "LABEL": {
             "LABEL": "Tag",
             "PLACEHOLDER": "Select tag",
-            "SEARCH": "Search tag"
+            "SEARCH": "Search"
           },
           "STATUS": {
             "LABEL": "Status",
             "PLACEHOLDER": "Select status",
-            "SEARCH": "Search status"
+            "SEARCH": "Search"
           },
           "PROJECT": {
             "LABEL": "Project",
             "PLACEHOLDER": "Select project",
-            "SEARCH": "Search project"
+            "SEARCH": "Search"
           }
         },
         "CREATE": "Create",
@@ -392,7 +392,7 @@
       },
       "HEADER": "Notion"
     },
-    "SEARCH_PLACEHOLDER": "Search integrations...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No integrations found matching your search",
     "KASPI_PAY": {
       "TITLE": "Kaspi Pay",
@@ -2311,7 +2311,7 @@
           "DIAGNOSIS": "Deflect requests where the assistant is asked for legal or medical diagnosis or treatment."
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "EMPTY_MESSAGE": "No restrictions found. Create or add examples to begin.",
         "SEARCH_EMPTY_MESSAGE": "No restrictions found for this search.",
@@ -2384,7 +2384,7 @@
           "DIAGNOSIS": "Deflect requests where the assistant is asked for legal or medical diagnosis or treatment."
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "CUSTOM_EMPTY_MESSAGE": "No custom rules yet. Create one or start from the examples below.",
         "MALFORMED_RULE_HINT": "This rule is incomplete. Edit or delete it before saving other changes.",
@@ -2408,7 +2408,7 @@
       },
       "SKILLS": {
         "TITLE": "Skills",
-        "SEARCH_PLACEHOLDER": "Search skills or files...",
+        "SEARCH_PLACEHOLDER": "Search",
         "INSERT": "Insert",
         "USED": "Used",
         "SCRIPTS": "Scripts",
@@ -2457,7 +2457,7 @@
           }
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "EXAMPLES": {
           "OPEN_DIRECTLY": "Start with a short direct answer first, then add detail and explanation only when it helps.",
@@ -2552,7 +2552,7 @@
           "LABEL": "Availability"
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Search"
         },
         "EMPTY_MESSAGE": "No scenarios found. Create or add examples to begin.",
         "SEARCH_EMPTY_MESSAGE": "No scenarios found for this search.",
@@ -2685,8 +2685,10 @@
           "PRICING": "Pricing & Fees",
           "DOCTORS": "Doctors & Specialists",
           "BOOKING": "Booking & Schedule",
+          "DIAGNOSTICS": "Diagnostics & Labs",
           "PREPARATION": "Preparation & Labs",
           "LOCATION": "Locations & Rooms",
+          "DOCUMENTS": "Documents & Certificates",
           "GENERAL": "General Knowledge"
         },
         "REHEAT_PHYSICS": "Re-energize graph",
@@ -2901,6 +2903,27 @@
           "TITLE": "AI Agent Document",
           "NOTE": "An AI agent document serves as a knowledge resource for your AI agent. By connecting your help center or guides, AI Agents can analyze the content and provide accurate responses for customer inquiries."
         }
+      },
+      "SEARCH_PLACEHOLDER": "Search",
+      "PREVIEW_ACTION": "Text",
+      "FILTER_EMPTY": "No documents match the current filter",
+      "FILTERS": {
+        "ALL": "All",
+        "COMPLETED": "Ready",
+        "PROCESSING": "Processing",
+        "FAILED": "Failed"
+      },
+      "DROPZONE": {
+        "TITLE": "Drop files here or click to browse",
+        "SUBTITLE": "PDF, Word, Excel, TXT, Markdown, CSV & images · up to 10 MB",
+        "OVERLAY_TITLE": "Drop files to upload to knowledge base",
+        "ADD_URL": "Add from URL",
+        "UNSUPPORTED_TYPE": "Unsupported file format: “{name}”",
+        "TOO_LARGE": "File “{name}” exceeds the 10 MB limit",
+        "UPLOADING": "Uploading…",
+        "UPLOADED": "Uploaded",
+        "UPLOAD_FAILED": "Upload failed",
+        "UPLOAD_SUCCESS_COUNT": "Uploaded {count} file(s)"
       }
     },
     "CUSTOM_TOOLS": {
@@ -3014,7 +3037,8 @@
           "API_KEY_QUERY_NAME": "Query Parameter Name",
           "API_KEY_QUERY_NAME_PLACEHOLDER": "api_key",
           "API_VALUE": "API Key Value",
-          "API_VALUE_PLACEHOLDER": "Enter API key value"
+          "API_VALUE_PLACEHOLDER": "Enter API key value",
+          "SECRET_SAVED_PLACEHOLDER": "Secret saved — enter a new value to replace"
         },
         "PARAMETERS": {
           "LABEL": "Parameters",
@@ -3225,6 +3249,10 @@
       "HEADER": "MCP servers",
       "ADD_NEW": "Add MCP server",
       "FORM_DESCRIPTION": "Connect an MCP server and expose its discovered tools inside Captain.",
+      "EMPTY_STATE": {
+        "TITLE": "Connect MCP servers",
+        "SUBTITLE": "Connect an external MCP server to expose its tools to your AI agent."
+      },
       "SCOPES": {
         "AGENT": "Agent",
         "ASSISTANT": "Assistant",
@@ -3288,7 +3316,8 @@
           "ADVANCED_JSON": "Advanced Settings (JSON)",
           "PLACEHOLDER": "{\n  \"url\": \"https://example.com/mcp\"\n}",
           "HELP_TEXT": "Specify the connection details for your MCP server.",
-          "ERROR": "Server configuration must be valid JSON"
+          "ERROR": "Server configuration must be valid JSON",
+          "SECRET_SAVED_HELP_TEXT": "Saved secrets are masked as [FILTERED]. Leave them unchanged to keep existing values, or enter new values to replace."
         },
         "VALIDATION_ERROR": "Fix the form errors before discovering tools."
       },
@@ -3835,7 +3864,7 @@
       "SELECTED": "{count} selected",
       "SELECT_ALL": "Select all ({count})",
       "UNSELECT_ALL": "Unselect all ({count})",
-      "SEARCH_PLACEHOLDER": "Search FAQs...",
+      "SEARCH_PLACEHOLDER": "Search",
       "BULK_APPROVE_BUTTON": "Approve",
       "BULK_DELETE_BUTTON": "Delete",
       "BULK_APPROVE": {
@@ -4055,7 +4084,7 @@
     },
     "AI_SETTINGS": {
       "TITLE": "Settings",
-      "DESCRIPTION": "These settings apply to every AI agent in the workspace.",
+      "DESCRIPTION": "AI manages message understanding and protection automatically. You control when it replies to customers.",
       "SAVE": "Save",
       "SAVED": "Settings saved",
       "SAVE_ERROR": "Could not save the settings. Check the highlighted fields.",
@@ -4137,6 +4166,8 @@
         "RULES_LIMIT": "Maximum rules: {count}"
       },
       "ROUTING": {
+        "ENABLED": "AI replies to customers",
+        "ENABLED_DESCRIPTION": "Enable AI replies to customers in connected channels.",
         "MASTER": "AI replies to customers",
         "REPLY_TIME": "Reply time",
         "ALWAYS": "Always",
@@ -4166,7 +4197,7 @@
     },
     "GALLERY": {
       "EMPTY": "There are no AI agents yet.",
-      "NEW_TILE": "New agent",
+      "NEW_TILE": "New subagent",
       "CARD": {
         "NO_DESCRIPTION": "Add a description",
         "NO_CARD_HINT": "AI will not pick this agent: fill in “What the agent does”."
@@ -4177,7 +4208,7 @@
         "NAME_PLACEHOLDER": "For example, Receptionist",
         "NAME_ERROR": "Enter the agent name",
         "DESCRIPTION_LABEL": "What the agent does",
-        "DESCRIPTION_PLACEHOLDER": "For example: books patients for appointments and answers questions about prices",
+        "DESCRIPTION_PLACEHOLDER": "For example: books clients and answers questions about prices",
         "DESCRIPTION_ERROR_REQUIRED": "Describe what the agent does and when to hand a conversation over to it",
         "DESCRIPTION_ERROR_MAX": "The description is too long. Maximum characters: {max}",
         "AVATAR_LABEL": "Avatar",
@@ -4201,8 +4232,8 @@
       "CONFIRM_DELETE_VOICE": "This agent answers calls to {numbers}: once it is deleted, calls go to staff."
     },
     "NAV": {
-      "GROUP": "AI agents",
-      "AGENTS": "Agents",
+      "GROUP": "AI Agent",
+      "AGENTS": "Overview",
       "CHANNELS": "Channels",
       "KNOWLEDGE": "Knowledge",
       "TOOLS": "Tools",
@@ -4236,7 +4267,7 @@
       "STOPPED_BY": "Stopped by {id}",
       "CATEGORIES": {
         "price": "Wrong price or service",
-        "scheduling": "Wrong doctor or time",
+        "scheduling": "Wrong specialist or time",
         "tone": "Wrong tone",
         "critical": "Critical error"
       },
@@ -4257,6 +4288,98 @@
       "NO_VERIFIABLE": "No verifiable replies yet",
       "VERIFIABLE_BASE": "Verified in shadow: {equivalent} / {verifiable}",
       "UNCERTAIN_EXCLUDED": "Excluded from accuracy: {count}"
+    },
+    "WORKSPACE": {
+      "TITLE": "AI Agent",
+      "STATUS_ACTIVE": "Active",
+      "STATUS_PAUSED": "Paused",
+      "MASTER_TOGGLE": "AI agent is on",
+      "EDIT_NAME": "Edit name",
+      "NAME_PLACEHOLDER": "For example, Aylin",
+      "NAME_REQUIRED": "Enter the AI agent name",
+      "NAME_SAVED": "Name saved",
+      "NAME_ERROR": "Could not save the name. Try again.",
+      "SAVE": "Save",
+      "CANCEL": "Cancel",
+      "AVATAR_UPLOAD_ERROR": "Could not upload the avatar. Try again.",
+      "AVATAR_DELETE_ERROR": "Could not delete the avatar. Try again.",
+      "TOGGLE_ERROR": "Could not change the AI agent state. Try again.",
+      "CONFIRM_OFF_TITLE": "Switch the AI agent off?",
+      "CONFIRM_OFF_ACTION": "Switch off",
+      "CONFIRM_OFF_CHANNELS": "The AI answers customers in these channels: {channels}. After switching off, your team answers.",
+      "CONFIRM_OFF_VOICE": "The AI answers calls to {numbers}. After switching off, calls go to your team.",
+      "PAUSE_HINT": "Write to OneLink support: we review the conversations and switch the AI back on.",
+      "EMPTY": "The AI agent is not connected yet. Write to OneLink support.",
+      "SUMMARY": {
+        "TITLE": "Work summary",
+        "ANALYTICS_LINK": "Detailed analytics →",
+        "ACCURACY": "Answer accuracy",
+        "EVALUATED": "{count} conversations reviewed",
+        "COLLECTING": "Collecting statistics",
+        "SUCCESS": "Resolved on its own",
+        "BOOKING": "Booked clients",
+        "TAKEOVER": "Handed to the team",
+        "DIALOGS_NOTE": "conversations, all time",
+        "FAILED": "Could not load the summary.",
+        "RETRY": "Retry"
+      },
+      "FOLLOW_UPS": {
+        "TITLE": "Automatic follow-ups",
+        "DESCRIPTION": "The AI reminds a customer who did not reply. Set up the reminder chain here."
+      },
+      "LINKS": {
+        "ARIA": "AI agent sections",
+        "CHANNELS_TITLE": "Connected channels",
+        "CHANNELS_DESCRIPTION": "Where the AI answers",
+        "KNOWLEDGE_TITLE": "Knowledge base",
+        "KNOWLEDGE_DESCRIPTION": "Questions and answers",
+        "DOCUMENTS_TITLE": "Documents and price lists",
+        "DOCUMENTS_DESCRIPTION": "Files the AI answers from"
+      },
+      "ENGINEER": {
+        "TOGGLE": "Engineering mode",
+        "TITLE": "Internal roles (subagents) and rollout",
+        "DESCRIPTION": "Visible to the platform team only. Full readiness and stages live on the subagent page.",
+        "STATUS_LINE": "Stage {stage}% · Accuracy {accuracy}% · Critical: {critical}",
+        "EMPTY": "No subagents yet."
+      },
+      "REPLY_TIME": {
+        "TITLE": "Reply time",
+        "DESCRIPTION": "Choose when AI replies to customers: always, during working hours, or outside working hours.",
+        "CONFIGURE_HOURS": "Configure working hours",
+        "HIDE_HOURS": "Hide working hours"
+      },
+      "COMMAND": {
+        "STATUS_ACTIVE": "AI agent is active",
+        "STATUS_INACTIVE": "AI agent is off",
+        "STATUS_ENABLING": "Switching AI agent on",
+        "STATUS_DISABLING": "Switching AI agent off",
+        "ENABLE_ARIA": "Switch AI agent on",
+        "DISABLE_ARIA": "Switch AI agent off",
+        "FEED_ARIA": "AI agent switch progress",
+        "STEPS": {
+          "STOP_AGENT": "Stopping AI agent",
+          "TRANSFER_CONVERSATIONS": "Transferring active conversations from AI to Open",
+          "TRANSFER_ZERO": "No active conversations in AI status",
+          "TRANSFER_ONE": "Transferred {count} conversation",
+          "TRANSFER_FEW": "Transferred {count} conversations",
+          "TRANSFER_MANY": "Transferred {count} conversations",
+          "HANDOFF_CHANNELS": "Handing connected channels to operators",
+          "HANDOFF_ZERO": "No AI channels connected",
+          "HANDOFF_ONE": "Handed over {count} channel",
+          "HANDOFF_FEW": "Handed over {count} channels",
+          "HANDOFF_MANY": "Handed over {count} channels",
+          "AGENT_DISABLED": "AI agent is off",
+          "CHECK_CHANNELS": "Checking connected channels and reply time mode",
+          "CHECK_ZERO": "No connected channels. Mode {mode}",
+          "CHECK_ONE": "{count} connected channel. Mode {mode}",
+          "CHECK_FEW": "{count} connected channels. Mode {mode}",
+          "CHECK_MANY": "{count} connected channels. Mode {mode}",
+          "START_AGENT": "Starting AI agent",
+          "ENABLE_INTAKE": "New conversation intake is enabled. Open operator conversations stay with them",
+          "AGENT_ENABLED": "AI agent is active"
+        }
+      }
     }
   }
 }

@@ -54,10 +54,10 @@ export default {
     >
       <div class="min-w-0">
         <p class="m-0 text-sm font-semibold text-n-slate-12">
-          📅 Онлайн-запись на приём
+          {{ '📅' }} {{ $t('BOOKING.HOME.TITLE') }}
         </p>
         <p class="m-0 mt-0.5 text-xs text-n-slate-11">
-          Выберите врача и свободное время в расписании без ожидания ответа
+          {{ $t('BOOKING.HOME.SUBTITLE') }}
         </p>
       </div>
       <button
@@ -67,7 +67,7 @@ export default {
         :style="{ backgroundColor: widgetColor || '#1f93ff' }"
         @click="startBooking"
       >
-        Записаться
+        {{ $t('BOOKING.HOME.CTA') }}
       </button>
     </div>
 

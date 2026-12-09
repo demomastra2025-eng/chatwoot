@@ -59,13 +59,14 @@ describe('ReplyBox', () => {
     ReplyBox.methods.flushDraftBeforeStaleChunkRefresh.call(context);
 
     expect(LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)).toEqual({
-      'draft-42-reply': {
+      'draft-conversation-42-reply': {
         message: '  Latest unsaved reply  ',
         context: {
           accountId: 1,
           userId: 7,
           conversationId: 42,
           replyType: 'reply',
+          entityKind: 'conversation',
         },
         aiIdentity: null,
       },
@@ -98,13 +99,13 @@ describe('ReplyBox', () => {
         commit: (mutation, data) =>
           draftMessages.mutations[mutation](state, data),
       },
-      { key: 'draft-42-reply', message: 'Saved composed reply' }
+      { key: 'draft-conversation-42-reply', message: 'Saved composed reply' }
     );
 
     ReplyBox.methods.flushDraftBeforeStaleChunkRefresh.call(context);
 
     expect(LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)).toEqual({
-      'draft-42-reply': {
+      'draft-conversation-42-reply': {
         message: 'Saved composed reply',
         context: null,
         aiIdentity: null,
@@ -112,7 +113,7 @@ describe('ReplyBox', () => {
     });
   });
 
-  it('keeps the text editor enabled for communication-thread voice channels', () => {
+  it('disables the text editor on Reply tab for communication-thread voice channels while keeping Private Note unlocked', () => {
     expect(
       ReplyBox.computed.isEditorDisabled.call({
         isCommunicationVoiceReplyAction: true,
@@ -121,6 +122,18 @@ describe('ReplyBox', () => {
         isAPIInbox: false,
         isOnPrivateNote: false,
         selectedChannelCanReply: true,
+        selectedChannelCanSendText: false,
+      })
+    ).toBe(true);
+    expect(
+      ReplyBox.computed.isEditorDisabled.call({
+        isCommunicationVoiceReplyAction: false,
+        isCommunicationCallReplyAction: false,
+        isAWhatsAppChannel: false,
+        isAPIInbox: false,
+        isOnPrivateNote: true,
+        selectedChannelCanReply: false,
+        selectedChannelCanSendText: false,
       })
     ).toBe(false);
   });
@@ -215,16 +228,18 @@ describe('ReplyBox', () => {
     ).toEqual([]);
   });
 
-  it('keeps the text editor enabled for direct voice-channel conversations', () => {
+  it('disables the text editor on Reply tab for direct voice-channel conversations', () => {
     expect(
       ReplyBox.computed.isEditorDisabled.call({
         isCommunicationVoiceReplyAction: true,
+        isCommunicationCallReplyAction: true,
         isAWhatsAppChannel: false,
         isAPIInbox: false,
         isOnPrivateNote: false,
         selectedChannelCanReply: true,
+        selectedChannelCanSendText: false,
       })
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('treats direct voice-channel conversations as call actions', () => {
@@ -298,6 +313,16 @@ describe('ReplyBox', () => {
         isOnPrivateNote: false,
         selectedChannelCanSendText: false,
       })
+    ).toBe(true);
+    expect(
+      ReplyBox.computed.isWhatsappTemplateOnly.call({
+        isCommunicationCallReplyAction: true,
+        isAWhatsAppChannel: true,
+        isDraftOfficialWhatsApp: false,
+        isOnPrivateNote: false,
+        selectedChannelCanSendText: false,
+        isEditingMessage: false,
+      })
     ).toBe(false);
     expect(
       replyButtonLabel({
@@ -345,13 +370,19 @@ describe('ReplyBox', () => {
       })
     ).toBe(false);
     expect(
-      ReplyBox.computed.isReplyRestricted.call({
-        selectedChannelCanReply: false,
-        isAWhatsAppChannel: false,
-        isAPIInbox: false,
-        isAVoiceChannel: true,
+      ReplyBox.computed.composerUnavailableState.call({
+        isPrivateNoteUnavailable: false,
+        isOnPrivateNote: false,
+        isEditingMessage: false,
+
+        isCommunicationCallReplyAction: true,
+        blockedReplyReason: null,
+        voiceCallUnavailableMessage: 'Voice call only (+77001234567)',
       })
-    ).toBe(false);
+    ).toMatchObject({
+      type: 'voice_call',
+      message: 'Voice call only (+77001234567)',
+    });
   });
 
   it('treats communication-thread voice channels as replyable call channels', () => {
@@ -585,6 +616,7 @@ describe('ReplyBox', () => {
       decorateMessagePayload: payload => ({ ...payload }),
       normalizeMessageForCopilotComparison:
         ReplyBox.methods.normalizeMessageForCopilotComparison,
+      getDraftKey: () => 'conversation-42',
       removeFromDraft: vi.fn(),
       sendMessageAnalyticsData: ReplyBox.methods.sendMessageAnalyticsData,
       $store: {
@@ -684,6 +716,8 @@ describe('ReplyBox', () => {
       inReplyTo: {},
       hideWhatsappTemplatesModal: vi.fn(),
       removeFromDraft: vi.fn(),
+      getDraftKey: vi.fn(() => 'draft-key'),
+      canDispatchTemplateModalSend: vi.fn(() => true),
       sendMessageAnalyticsData: vi.fn(),
       normalizeMessageForCopilotComparison:
         ReplyBox.methods.normalizeMessageForCopilotComparison,
@@ -769,6 +803,8 @@ describe('ReplyBox', () => {
         setReplyToInPayload: payload => payload,
         setVoiceNoteInPayload: payload => payload,
         removeFromDraft: vi.fn(),
+        getDraftKey: vi.fn(() => 'draft-key'),
+        canDispatchTemplateModalSend: vi.fn(() => true),
         sendMessageAnalyticsData: vi.fn(),
         normalizeMessageForCopilotComparison:
           ReplyBox.methods.normalizeMessageForCopilotComparison,
@@ -776,8 +812,14 @@ describe('ReplyBox', () => {
         $store: { dispatch: dispatchSpy },
         $t: key => key,
       };
-      Object.defineProperty(ctx, 'conversationId', {
-        get: () => ReplyBox.computed.conversationId.call(ctx),
+      Object.defineProperties(ctx, {
+        conversationId: {
+          get: () => ReplyBox.computed.conversationId.call(ctx),
+        },
+        privateNoteTargetConversationId: {
+          get: () =>
+            ReplyBox.computed.privateNoteTargetConversationId.call(ctx),
+        },
       });
       return ctx;
     };

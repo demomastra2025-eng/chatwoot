@@ -1192,6 +1192,63 @@ describe('SchedulingVueCalCalendar', () => {
     expect(card.attributes('title')).toContain('Consultation · Dr. Sam');
   });
 
+  it.each(['week', 'day'])(
+    'renders NO left specialist stripe or border-left override across all appointment statuses in multi-specialist %s view',
+    async view => {
+      const allStatuses = [
+        'scheduled',
+        'confirmed',
+        'in_progress',
+        'completed',
+        'cancelled',
+        'no_show',
+      ];
+      const resources = [
+        { id: 12, name: 'Dr. Sam', color: '#2563eb', slotDurationMin: 30 },
+        { id: 13, name: 'Dr. Nina', color: '#10b981', slotDurationMin: 30 },
+      ];
+      const appointments = allStatuses.map((status, index) =>
+        visit(index + 1, {
+          clientName: `Patient ${status}`,
+          resourceId: index % 2 === 0 ? 12 : 13,
+          resourceColor: index % 2 === 0 ? '#2563eb' : '#10b981',
+          status,
+          startsAt: `2026-03-09T${String(9 + index).padStart(2, '0')}:00:00.000Z`,
+          endsAt: `2026-03-09T${String(9 + index).padStart(2, '0')}:30:00.000Z`,
+        })
+      );
+
+      const wrapper = mountCalendar({
+        view,
+        resources,
+        appointments,
+      });
+
+      await nextTick();
+      await nextTick();
+
+      const cards = wrapper.findAll('.scheduling-vue-cal__event-card');
+      expect(cards).toHaveLength(allStatuses.length);
+
+      cards.forEach(card => {
+        expect(card.classes()).not.toContain(
+          'scheduling-vue-cal__event-card--resource-stripe'
+        );
+        expect(
+          card.element.style.getPropertyValue('--appointment-resource')
+        ).toBe('');
+        expect(card.element.style.borderLeft).toBe('');
+        expect(card.element.style.borderLeftColor).toBe('');
+      });
+
+      const cancelledCard = cardFor(wrapper, 'Patient cancelled');
+      expect(cancelledCard.classes()).toContain(
+        'scheduling-vue-cal__event-card--ghost'
+      );
+      wrapper.unmount();
+    }
+  );
+
   it('keeps resource colours when the calendar is coloured by resource', async () => {
     const wrapper = mountCalendar({
       colorBy: 'resource',

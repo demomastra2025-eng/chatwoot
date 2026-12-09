@@ -1,4 +1,6 @@
 import {
+  isPhoneLikeInput,
+  normalizePhoneNumber,
   validatePhoneNumber,
   formatPhoneNumber,
   buildTagMenuItems,
@@ -359,6 +361,60 @@ describe('tagInputHelper', () => {
     it('handles empty menu items', () => {
       const result = findMatchingMenuItem([], 'test@example.com');
       expect(result).toBeUndefined();
+    });
+  });
+
+  describe('isPhoneLikeInput and normalizePhoneNumber', () => {
+    it('detects international + numbers and local KZ/RU numbers without + while preserving emails', () => {
+      expect(isPhoneLikeInput('+77014322114')).toBe(true);
+      expect(isPhoneLikeInput('87014322114')).toBe(true);
+      expect(isPhoneLikeInput('8 701 432 21 14')).toBe(true);
+      expect(isPhoneLikeInput('8(701)432-21-14')).toBe(true);
+      expect(isPhoneLikeInput('77014322114')).toBe(true);
+      expect(isPhoneLikeInput('test@example.com')).toBe(false);
+      expect(isPhoneLikeInput('88@example.com')).toBe(false);
+      expect(isPhoneLikeInput('')).toBe(false);
+    });
+
+    it('normalizes leading 8 and 7 (11 digits) to E.164 +7 and preserves international numbers', () => {
+      expect(normalizePhoneNumber('87014322114')).toBe('+77014322114');
+      expect(normalizePhoneNumber('8 701 432 21 14')).toBe('+77014322114');
+      expect(normalizePhoneNumber('8(701)432-21-14')).toBe('+77014322114');
+      expect(normalizePhoneNumber('77014322114')).toBe('+77014322114');
+      expect(normalizePhoneNumber('+7 701 432 2114')).toBe('+77014322114');
+      expect(normalizePhoneNumber('+918283838283')).toBe('+918283838283');
+      expect(normalizePhoneNumber('test@example.com')).toBe('test@example.com');
+    });
+
+    it('validates and builds create menu item with formatted label and E.164 value for 8/7 local numbers', () => {
+      expect(validatePhoneNumber('87014322114')).toBe(true);
+      expect(validatePhoneNumber('8(701)432-21-14')).toBe(true);
+      expect(validatePhoneNumber('77014322114')).toBe(true);
+      expect(formatPhoneNumber('87014322114')).toEqual({
+        isValid: true,
+        formattedValue: '+7 701 432 2114',
+      });
+
+      const items = buildTagMenuItems({
+        mode: MODE.SINGLE,
+        tags: [],
+        menuItems: [],
+        newTag: '87014322114',
+        isLoading: false,
+        type: INPUT_TYPES.TEL,
+        isNewTagInValidType: false,
+        allowCreate: true,
+      });
+
+      expect(items).toEqual([
+        {
+          label: '+7 701 432 2114',
+          value: '+77014322114',
+          phoneNumber: '+77014322114',
+          thumbnail: { name: '+7 701 432 2114', src: '' },
+          action: 'create',
+        },
+      ]);
     });
   });
 });

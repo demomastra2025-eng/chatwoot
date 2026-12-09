@@ -112,8 +112,8 @@
       "TRUE_NO_SHOW_APPOINTMENTS": "Нақты келмегендер (No-Show)",
       "ALL_FUNNEL_TITLE": "Толық воронка (бастапқы + қайталама)",
       "ALL_CONTACTS": "Барлық бірегей контактілер",
-      "ALL_BOOKED": "Қабылдауға жазылғандар",
-      "ALL_ATTENDED": "Қабылдауға келгендер",
+      "ALL_BOOKED": "Жазылғандар",
+      "ALL_ATTENDED": "Жазылу бойынша келгендер",
       "PRIMARY_VS_REPEAT": "Бастапқы / Қайталама",
       "FINANCE_TITLE": "Кесте бойынша қаржы (₸)",
       "COMPLETED_REVENUE": "Өткен қабылдаулар түсімі",
@@ -175,7 +175,7 @@
       "QUICK_TITLE": "Жылдам сүзгілер",
       "SHOW_INACTIVE": "Белсенді еместерін көрсету",
       "SEARCH": "Іздеу",
-      "SEARCH_PLACEHOLDER": "Атауы бойынша іздеу",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "SHORT_DESCRIPTION": "Жылдам сүзгі",
       "TITLE": "Сүзгілер"
     },
@@ -257,6 +257,8 @@
       "DEAL_STAGE_INVALID_TRANSITION_REASON": "Ауыстыру себебін бапталған тізімнен таңдаңыз.",
       "DEAL_STAGE_REQUIRES_CLOSING_REASONS": "Мәмілені осы кезеңге ауыстырмас бұрын жабу себебін таңдаңыз.",
       "DEAL_STAGE_REQUIRES_TRANSITION_REASON": "Мәмілені осы кезеңге ауыстырмас бұрын ауыстыру себебін таңдаңыз.",
+      "TASK_TYPE_IN_USE": "Бұл түр міндеттерде қолданылады немесе оның нәтижелері бар. Оны жою мүмкін емес.",
+      "TASK_OUTCOME_IN_USE": "Бұл нәтиже міндеттерде таңдалған. Оны жою мүмкін емес.",
       "VALIDATION": {
         "CURRENCY_REQUIRED_WITH_AMOUNT": "Мәміле сомасы көрсетілген кезде валютаны таңдаңыз.",
         "FIELD_INTEGER": "{field}: бүтін сан болуы керек.",
@@ -332,6 +334,7 @@
       "EMPTY_DESCRIPTION": "Құбырдағы қозғалысты бақылау үшін алғашқы мәмілені құрыңыз.",
       "EMPTY_TITLE": "Әзірге мәмілелер жоқ",
       "BOARD": {
+        "EMPTY": "Тапсырмалар жоқ",
         "ADD_TO_STAGE": "«{stage}» кезеңінде мәміле құру",
         "CREATE_STAGE": "Кезең құру",
         "EMPTY_COLUMN_DESCRIPTION": "Осы кезеңге өткен жаңа мәмілелер осында көрінеді.",
@@ -357,8 +360,11 @@
         }
       },
       "LIST": {
+        "SELECTED_COUNT": "Таңдалды: {count}",
+        "OWNER_PLACEHOLDER": "Жауапты…",
+        "NO_OWNER": "Жауаптысыз",
         "EMPTY_FILTERED": "Ағымдағы жедел сүзгілерге сәйкес мәміле жоқ.",
-        "SEARCH_PLACEHOLDER": "Іздеу және сүзгі",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "SELECT_ALL": "Осы беттегі барлық мәмілені таңдау",
         "SELECT_ROW": "«{title}» мәмілесін таңдау"
       },
@@ -369,7 +375,7 @@
         "COMPANY": "Компания",
         "CONTACTS": "Контактілер",
         "CONTACTS_EMPTY_STATE": "Контактілер табылмады",
-        "CONTACTS_SEARCH_PLACEHOLDER": "Аты, телефоны немесе email бойынша іздеу",
+        "CONTACTS_SEARCH_PLACEHOLDER": "Іздеу",
         "CREATE_COMPANY": "Құру",
         "CREATE_COMPANY_FROM_SEARCH": "Компания құру",
         "CREATE_CONTACT": "Құру",
@@ -466,7 +472,8 @@
         "SOURCE_ID": "Дереккөз ID",
         "SOURCE_TYPE": "Дереккөз түрі",
         "SOURCE_URL": "Дереккөз URL",
-        "TITLE": "Meta Ads дереккөзі"
+        "TITLE": "Meta Ads дереккөзі",
+        "OPEN_AD": "Жарнаманы ашу"
       },
       "PREFILL": {
         "COMMUNICATION_THREAD_GENERIC": "Коммуникация тармағынан мәміле #{threadId}",
@@ -496,7 +503,7 @@
         "PLACEHOLDER": "Себепті таңдаңыз",
         "REQUIRED_DESCRIPTION": "Мәмілені «{stage}» кезеңіне ауыстырмас бұрын жабу себебін көрсетіңіз.",
         "REQUIRED_HINT": "Бұл кезең үшін кемінде бір себеп қажет.",
-        "SEARCH_PLACEHOLDER": "Себеп іздеу",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "STAGE_FALLBACK": "жабық кезең",
         "TITLE": "Жабу себебі: {stage}"
       },
@@ -508,7 +515,7 @@
         "PLACEHOLDER": "Себепті таңдаңыз",
         "REQUIRED_DESCRIPTION": "Мәміленің «{stage}» кезеңіне неге ауыстырылып жатқанын көрсетіңіз.",
         "REQUIRED_HINT": "Бұл кезең үшін себеп қажет.",
-        "SEARCH_PLACEHOLDER": "Себеп іздеу",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "STAGE_FALLBACK": "кезең",
         "TITLE": "Ауыстыру себебі: {stage}"
       },
@@ -522,14 +529,14 @@
       "VALIDATION_ERROR_TITLE": "Мәмілені сақтау мүмкін болмады"
     },
     "TASKS": {
-      "PANEL_TITLE": "Задачи",
+      "PANEL_TITLE": "Тапсырмалар",
       "PANEL_ADD": "+ Задача",
-      "PANEL_EMPTY": "Задач пока нет",
+      "PANEL_EMPTY": "Әзірге тапсырма жоқ",
       "PANEL_MORE": "Загрузить ещё",
-      "CREATE_TITLE": "Міндет құру",
+      "CREATE_TITLE": "Жаңа тапсырма",
       "DESCRIPTION": "Жеке жұмыстар мен мәмілеге байланған follow-up міндеттерін бір жерден жүргізіңіз.",
       "DRAWER_DESCRIPTION": "Күй өзгерістері мен міндет контексті бір drawer ішінде қалады.",
-      "EDIT_TITLE": "Міндетті өңдеу",
+      "EDIT_TITLE": "Тапсырма",
       "VIEW_DESCRIPTION": "Міндет орындалған. Деректер тек қарау режимінде қолжетімді.",
       "VIEW_TITLE": "Міндетті қарау",
       "EMPTY_DESCRIPTION": "Follow-up және ішкі жұмысты ұйымдастыру үшін алғашқы CRM міндетін құрыңыз.",
@@ -539,6 +546,7 @@
         "NO_TASKS_DAY": "Бұл күнге міндеттер жоспарланбаған"
       },
       "BOARD": {
+        "EMPTY": "Тапсырмалар жоқ",
         "CREATE_STATUS": "Күй құру",
         "EMPTY_COLUMN": "Бұл күйде міндеттер жоқ",
         "EMPTY_COLUMN_DESCRIPTION": "Осы күйге ауыстырылған жаңа міндеттер осында көрінеді.",
@@ -577,8 +585,11 @@
         "PLANNING_ONLY": "Жоспарлау · орындалған және мұрағатталған міндеттер жасырылған"
       },
       "LIST": {
+        "SELECTED_COUNT": "Таңдалды: {count}",
+        "OWNER_PLACEHOLDER": "Жауапты…",
+        "NO_OWNER": "Жауаптысыз",
         "EMPTY_FILTERED": "Ағымдағы жылдам сүзгілерге сәйкес міндеттер табылмады.",
-        "SEARCH_PLACEHOLDER": "Міндеттерді сүзу..."
+        "SEARCH_PLACEHOLDER": "Іздеу"
       },
       "SCOPE": {
         "ALL": "Барлығы",
@@ -602,7 +613,22 @@
         "START_AT": "Басталуы",
         "STATUS": "Күйі",
         "TEAM": "Команда",
-        "TITLE": "Атауы"
+        "TITLE": "Атауы",
+        "MORE_ACTIONS": "Басқа әрекеттер",
+        "CLOSE": "Жабу",
+        "PLUS_THREE_DAYS": "+3 күн",
+        "MORE_DETAILS": "Қосымша",
+        "TITLE_PLACEHOLDER": "Міндет атауы",
+        "DESCRIPTION_PLACEHOLDER": "Сипаттама қосыңыз",
+        "ADD_START_AT": "Басталуы",
+        "ADD_START_AT_ARIA": "Басталу уақытын қосу",
+        "REMOVE_START_AT": "Басталу уақытын алып тастау",
+        "CONTACT": "Контакт",
+        "CONTACT_PLACEHOLDER": "Контактіні таңдаңыз",
+        "APPOINTMENT": "Жазылым",
+        "APPOINTMENT_PLACEHOLDER": "Жазылымды таңдаңыз",
+        "DEAL_PLACEHOLDER": "Мәмілені таңдаңыз",
+        "CLEAR_SELECTION": "Тазалау"
       },
       "CONTEXT_KIND": {
         "personal": "Жеке",
@@ -615,7 +641,8 @@
       "PREFILL": {
         "CONVERSATION_GENERIC": "Диалог бойынша follow-up #{conversationId}",
         "CONVERSATION_WITH_CONTACT": "{contactName} контактісімен follow-up",
-        "DEAL": "«{dealTitle}» мәмілесі бойынша тапсырма"
+        "DEAL": "«{dealTitle}» мәмілесі бойынша тапсырма",
+        "APPOINTMENT": "Жазылым: {label}"
       },
       "PRIORITY": {
         "high": "Жоғары",
@@ -629,7 +656,8 @@
         "completed": "Орындады"
       },
       "RESULT_DIALOG": {
-        "ACTION": "Орындау",
+        "ACTION": "Аяқтау",
+        "CONFIRM_ACTION": "Тапсырманы аяқтау",
         "CANCELLED_DESCRIPTION": "Міндет неге орындалмағанын және не қалғанын қысқаша жазыңыз.",
         "CANCELLED_LABEL": "Неге орындалмады?",
         "CANCELLED_PREFIX": "Орындамады",
@@ -640,9 +668,9 @@
         "COMPLETED_LABEL": "Не орындалды?",
         "COMPLETED_PREFIX": "Орындалды",
         "COMPLETED_TITLE": "Міндет орындалды",
-        "CONFIRM_WITHOUT_NOTE": "Міндетті түсініктемесіз орындадым",
-        "CONFIRM_WITHOUT_NOTE_HELP": "Нәтиже мәтіні қажет болмаса, осы тармақты белгілеңіз. Бұл кездейсоқ орындаудан қорғайды.",
-        "DESCRIPTION": "Нәтижені жазыңыз немесе түсініктемесіз орындалғанын нақты растаңыз.",
+        "CONFIRM_WITHOUT_NOTE": "Міндетті түсініктемесіз аяқтау",
+        "CONFIRM_WITHOUT_NOTE_HELP": "Нәтиже мәтіні қажет болмаса, осы тармақты белгілеңіз. Бұл кездейсоқ жабудан қорғайды.",
+        "DESCRIPTION": "Нәтижені жазыңыз немесе түсініктемесіз аяқтауды растаңыз.",
         "NOTE_LABEL": "Нәтиже туралы пікір",
         "NOT_DONE_LABEL": "Себеп",
         "OPTIONAL_NOTE_LABEL": "Орындалу нәтижесі",
@@ -715,14 +743,37 @@
         "STATUS": "Күйі",
         "TITLE": "Міндет"
       },
-      "TITLE": "Міндеттер"
+      "TITLE": "Міндеттер",
+      "TYPE_MANAGER": {
+        "CREATE": "Түр жасау",
+        "CREATE_NAMED": "Жасау",
+        "NEW_TITLE": "Жаңа міндет түрі",
+        "EDIT_TITLE": "Міндет түрін өзгерту",
+        "EDIT": "«{name}» түрін өзгерту",
+        "NAME": "Түр атауы",
+        "ICON": "Белгіше",
+        "ICON_OPTION": "Белгіше {number}",
+        "DELETE": "Түрді жою",
+        "SAVED": "Міндет түрі сақталды",
+        "DELETED": "Міндет түрі жойылды",
+        "HIDDEN": "Түр қолданыста, сондықтан тізімнен жасырылды",
+        "COLOR": "Түс",
+        "COLOR_OPTION": "Түс {number}"
+      },
+      "OUTCOME_MANAGER": {
+        "TOGGLE": "Нәтижелерді баптау",
+        "DONE": "Дайын",
+        "ADD": "Нәтиже қосу",
+        "NAME": "Нәтиже атауы",
+        "EDIT": "«{name}» нәтижесін өзгерту",
+        "DELETE": "«{name}» нәтижесін жою",
+        "SAVED": "Нәтиже сақталды",
+        "DELETED": "Нәтиже жойылды",
+        "HIDDEN": "Нәтиже міндеттерде қолданылады, сондықтан тізімнен жасырылды"
+      }
     },
     "SETTINGS": {
       "DESCRIPTION": "Құбырлар мен міндет күйлерін сол бір баптаулар бөлімінде реттеңіз.",
-      "TASK_SETTINGS": {
-        "TITLE": "Міндет баптаулары",
-        "DESCRIPTION": "CRM міндет түрлерін және қолжетімді орындау нәтижелерін баптаңыз."
-      },
       "FIELD_TABS": {
         "DEALS": "Мәмілелер",
         "TASKS": "Міндеттер",
@@ -822,7 +873,7 @@
         "NEW_PIPELINE_HELP": "Код автоматты түрде жасалады",
         "EMPTY_FILTERED": "Бұл іздеу бойынша құбырлар табылмады",
         "RESTORE": "Қалпына келтіру",
-        "SEARCH_PLACEHOLDER": "Құбырлар немесе кезеңдер бойынша іздеу...",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "SHOW_ARCHIVED": "Мұрағатталғандарды көрсету",
         "SUCCESS_ARCHIVED": "Құбыр мұрағатқа жіберілді",
         "SUCCESS_DELETE": "Құбыр жойылды",
@@ -965,24 +1016,6 @@
           "NAME": "Күй"
         },
         "TITLE": "Міндет күйлері"
-      },
-      "TASK_CATALOGS": {
-        "ACTIVATE": "Белсендіру",
-        "ACTIVE": "Белсенді",
-        "ADD_OUTCOME": "Нәтиже қосу",
-        "ADD_TYPE": "Түр қосу",
-        "DEACTIVATE": "Өшіру",
-        "DEFAULT": "Әдепкі",
-        "DESCRIPTION": "Тапсырма түрлерін және олардың орындалу нәтижелерін баптаңыз.",
-        "EDIT_OUTCOME": "Нәтижені өзгерту",
-        "EDIT_TYPE": "Түрді өзгерту",
-        "ICON": "Белгіше",
-        "ICON_OPTION": "Белгіше {number}",
-        "INACTIVE": "Белсенді емес",
-        "NAME": "Атауы",
-        "REQUIRES_NOTE": "Түсініктемені талап ету",
-        "SAVED": "Тапсырма баптаулары сақталды",
-        "TITLE": "Тапсырма түрлері мен нәтижелері"
       },
       "TITLE": "CRM баптаулары"
     }

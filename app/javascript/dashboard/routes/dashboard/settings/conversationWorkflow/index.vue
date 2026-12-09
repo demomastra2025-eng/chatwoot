@@ -39,9 +39,15 @@ const showRequiredAttributes = computed(() => {
     </template>
 
     <template #body>
-      <div class="flex flex-col gap-6">
-        <AutoResolve v-if="showAutoResolutionConfig" />
-        <ConversationRequiredAttributes :is-enabled="showRequiredAttributes" />
+      <div
+        data-test="conversation-workflow-grid"
+        class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start min-w-0"
+      >
+        <AutoResolve v-if="showAutoResolutionConfig" class="min-w-0" />
+        <ConversationRequiredAttributes
+          :is-enabled="showRequiredAttributes"
+          class="min-w-0"
+        />
       </div>
     </template>
   </SettingsLayout>

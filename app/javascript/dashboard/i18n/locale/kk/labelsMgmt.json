@@ -106,6 +106,7 @@
       "ADD_RULE": "Ереже қосу",
       "SAVED_MESSAGE": "Meta Ads автотегтеу баптаулары сақталды",
       "ERROR_MESSAGE": "Meta Ads баптауларын сақтау мүмкін болмады"
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу"
   }
 }

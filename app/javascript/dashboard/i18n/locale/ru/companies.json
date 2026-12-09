@@ -22,7 +22,7 @@
         "DESCENDING": "По убыванию"
       }
     },
-    "SEARCH_PLACEHOLDER": "Поиск организаций...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "LOADING": "Загрузка организаций...",
     "UNNAMED": "Безымянная организация",
     "CONTACTS_COUNT": "{n} контакт | {n} контакта(-ов)",
@@ -113,7 +113,7 @@
         "EMPTY": "Для контактов этой организации пока нет заметок."
       },
       "ATTRIBUTES": {
-        "SEARCH_PLACEHOLDER": "Поиск по полям...",
+        "SEARCH_PLACEHOLDER": "Поиск",
         "EMPTY_STATE": "Дополнительные поля организации ещё не настроены.",
         "NO_ATTRIBUTES": "Подходящие поля не найдены.",
         "UNUSED_ATTRIBUTES": "{count} неиспользуемое поле | {count} неиспользуемых полей",
@@ -135,7 +135,7 @@
         "DIALOGS": {
           "ADD": {
             "DESCRIPTION": "Найдите существующий контакт и привяжите его к этой организации.",
-            "SEARCH_PLACEHOLDER": "Поиск контактов...",
+            "SEARCH_PLACEHOLDER": "Поиск",
             "INITIAL": "Начните печатать для поиска контактов.",
             "EMPTY": "Контакты не найдены.",
             "CONFIRM_TITLE": "Связать контакт",
@@ -196,6 +196,37 @@
     },
     "EMPTY_STATE": {
       "TITLE": "Организаций не найдено"
+    },
+    "TABLE": {
+      "COLUMNS": {
+        "COMPANY": "Компания",
+        "DOMAIN": "Сайт / Домен",
+        "CONTACTS": "Контакты",
+        "DEALS": "Сделки",
+        "ACTIVITY": "Активность"
+      },
+      "SELECTED_COUNT": "Выбрано: {count}",
+      "CLEAR_SELECTION": "Снять выбор"
+    },
+    "DRAWER": {
+      "TABS": {
+        "CONTACTS": "Контакты",
+        "NOTES": "Заметки",
+        "DEALS": "Сделки"
+      },
+      "FIELDS": {
+        "DOMAIN": "Сайт / Домен",
+        "CONTACTS": "Контакты",
+        "LAST_ACTIVITY": "Активность",
+        "CREATED_AT": "Создана",
+        "DESCRIPTION": "Описание"
+      },
+      "OPEN_FULL_PROFILE": "Открыть полную карточку",
+      "EMPTY_CONTACTS": "С этой компанией пока нет связанных контактов",
+      "EMPTY_NOTES": "По этой компании пока нет заметок",
+      "EMPTY_DEALS": "По этой компании пока нет сделок",
+      "DEALS_UNAVAILABLE": "Раздел сделок не подключён для этого аккаунта",
+      "STAGES_LOAD_ERROR": "Не удалось загрузить этапы сделок"
     }
   },
   "COMPANIES_LAYOUT": {

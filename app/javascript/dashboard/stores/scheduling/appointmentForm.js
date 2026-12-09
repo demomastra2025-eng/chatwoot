@@ -220,6 +220,7 @@ export const useSchedulingAppointmentFormStore = defineStore(
   'schedulingAppointmentForm',
   {
     state: () => ({
+      contactLoadRequestId: 0,
       contacts: [],
       contactsMeta: {},
       form: createDefaultForm(),
@@ -340,7 +341,9 @@ export const useSchedulingAppointmentFormStore = defineStore(
     actions: {
       reset() {
         this.formVersion += 1;
+        this.contactLoadRequestId += 1;
         this.ui.mutationOperationId += 1;
+        this.ui.isLoadingContacts = false;
         this.ui.isSaving = false;
         this.form = createDefaultForm();
         this.mode = 'create';
@@ -442,7 +445,9 @@ export const useSchedulingAppointmentFormStore = defineStore(
 
       close() {
         this.formVersion += 1;
+        this.contactLoadRequestId += 1;
         this.ui.mutationOperationId += 1;
+        this.ui.isLoadingContacts = false;
         this.ui.isSaving = false;
         this.isOpen = false;
         this.ui.error = null;
@@ -662,7 +667,14 @@ export const useSchedulingAppointmentFormStore = defineStore(
         }
       },
 
-      async loadContact(contactId) {
+      async loadContact(contactId, { isCurrent = () => true } = {}) {
+        const requestId = this.contactLoadRequestId + 1;
+        this.contactLoadRequestId = requestId;
+        const formVersion = this.formVersion;
+        const isStillCurrent = () =>
+          requestId === this.contactLoadRequestId &&
+          formVersion === this.formVersion &&
+          isCurrent();
         this.ui.isLoadingContacts = true;
 
         try {
@@ -670,6 +682,8 @@ export const useSchedulingAppointmentFormStore = defineStore(
             contact_id: contactId,
             limit: 1,
           });
+          if (!isStillCurrent()) return null;
+
           const contact = normalizePayload(data)[0] || null;
           if (!contact) return null;
 
@@ -680,10 +694,14 @@ export const useSchedulingAppointmentFormStore = defineStore(
           this.applyContact(contact);
           return contact;
         } catch (error) {
+          if (!isStillCurrent()) return null;
+
           this.ui.error = extractSchedulingError(error);
           throw error;
         } finally {
-          this.ui.isLoadingContacts = false;
+          if (requestId === this.contactLoadRequestId) {
+            this.ui.isLoadingContacts = false;
+          }
         }
       },
 
