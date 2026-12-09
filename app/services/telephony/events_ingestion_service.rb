@@ -220,7 +220,6 @@ class Telephony::EventsIngestionService
       end
 
       call_session = resolve_call_session!(account)
-      lock_call_intake!(call_session, account)
       call_session.with_lock do
         call_session.reload
         validate_call_session_tenant_links!(call_session, account)
@@ -270,8 +269,7 @@ class Telephony::EventsIngestionService
       if duplicate_terminal_branch
         run_side_effects!(call_session, account, event, linked_runtime_call_sessions: linked_runtime_call_sessions)
       else
-        # The session row is taken inside: the caller's intake lock goes first, as everywhere.
-        with_call_intake_lock(call_session, account) { reconcile_stale_terminal_voice_message!(call_session, account, event) }
+        with_native_sip_voice_group_lock(call_session) { reconcile_stale_terminal_voice_message!(call_session, account, event) }
       end
     elsif call_session.present? && !immutable_ai_finalized_late_event && !terminal_late_non_terminal_event
       run_side_effects!(call_session, account, event, linked_runtime_call_sessions: linked_runtime_call_sessions)
@@ -314,18 +312,23 @@ class Telephony::EventsIngestionService
   # Legs of one inbound call take turns: the caller's intake lock goes before
   # the call session row, the conversation and its messages.
   def lock_call_intake!(call_session, account)
-    return unless native_sip_call_session?(call_session)
-    return unless call_session.direction == 'inbound' || resolved_direction == 'inbound'
-
-    intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number.presence || caller_number, call_session.inbox_id)
-    Telephony::CallIntakeLock.acquire!(account_id: account.id, phone_number: intake_key)
+    intake_key = call_intake_key(call_session, account)
+    Telephony::CallIntakeLock.acquire!(account_id: account.id, phone_number: intake_key) if intake_key.present?
   end
 
-  def with_call_intake_lock(call_session, account, &)
-    return yield unless native_sip_call_session?(call_session) && call_session.direction == 'inbound'
+  def call_intake_key(call_session, account)
+    return unless native_sip_call_session?(call_session)
 
-    intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number, call_session.inbox_id)
-    Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: intake_key, &)
+    if call_session.direction == 'inbound' || next_direction(call_session) == 'inbound'
+      inbound_call_intake_key(call_session, account)
+    elsif call_session.conversation_id.blank?
+      normalized_call_phone(resolved_outbound_customer_number(call_session))
+    end
+  end
+
+  def inbound_call_intake_key(call_session, account)
+    inbox_id = call_session.inbox_id || resolve_inbox(account, call_session)&.id
+    Telephony::CallIntakeLock.inbound_key(call_session.from_number.presence || caller_number, inbox_id)
   end
 
   def immutable_ai_finalized_late_event?(call_session)
@@ -438,7 +441,7 @@ class Telephony::EventsIngestionService
       rescue StandardError => e
         failure = e
       end
-      with_call_intake_lock(call_session, account) do
+      with_native_sip_voice_group_lock(call_session, *linked_runtime_call_sessions) do
         call_session.reload
         if answered_by_other_operator_leg?(call_session)
           skipped = true
@@ -760,20 +763,19 @@ class Telephony::EventsIngestionService
   def resolve_call_session!(account)
     raise Telephony::Error.new(code: 'CALL_REF_REQUIRED', message: 'call_ref is required', status: :unprocessable_content) if call_ref.blank?
 
-    if provider_call_sid.present?
-      existing_by_provider_sid = account.telephony_call_sessions.find_by(provider_call_sid: provider_call_sid)
-      if existing_by_provider_sid.present?
-        existing_by_provider_sid = resolve_beeline_sibling_winner(existing_by_provider_sid)
-        return existing_by_provider_sid
-      end
+    by_provider_sid = account.telephony_call_sessions.find_by(provider_call_sid: provider_call_sid) if provider_call_sid.present?
+    existing_session = by_provider_sid || account.telephony_call_sessions.find_by(external_call_ref: call_ref) ||
+                       correlated_wazo_cdr_session(account) || correlated_beeline_cdr_session(account)
+    if existing_session
+      # The Beeline winner lookup can clear a SID on the losing session.
+      lock_call_intake!(existing_session, account)
+      return by_provider_sid ? resolve_beeline_sibling_winner(existing_session) : existing_session
     end
 
-    existing_call_session = account.telephony_call_sessions.find_by(external_call_ref: call_ref)
-    return existing_call_session if existing_call_session.present?
+    create_call_session!(account)
+  end
 
-    correlated_session = correlated_wazo_cdr_session(account) || correlated_beeline_cdr_session(account)
-    return correlated_session if correlated_session.present?
-
+  def create_call_session!(account)
     provider = resolved_provider(account)
     if provider.blank?
       raise Telephony::Error.new(
@@ -783,6 +785,7 @@ class Telephony::EventsIngestionService
       )
     end
 
+    lock_call_intake!(account.telephony_call_sessions.new(provider: provider), account)
     account.telephony_call_sessions.create_or_find_by!(external_call_ref: call_ref) do |call_session|
       call_session.provider = provider
     end
@@ -2074,17 +2077,15 @@ class Telephony::EventsIngestionService
   def sync_voice_message!(call_session, require_canonical_message: false)
     return sync_voice_message_without_group_lock!(call_session) unless native_sip_call_session?(call_session) && call_session.direction == 'inbound'
 
-    with_native_sip_voice_group_lock(call_session) do
-      call_session.reload
-      presentation_session = native_sip_group_presentation_session(call_session)
-      if require_canonical_message
-        presentation_session.conversation = call_session.conversation
-        ensure_canonical_native_sip_voice_message!(presentation_session, call_session.conversation)
-      end
-      message = sync_voice_message_without_group_lock!(presentation_session)
-      mark_linked_runtime_duplicate_message!(call_session, message) if presentation_session.id != call_session.id
-      message
+    call_session.reload
+    presentation_session = native_sip_group_presentation_session(call_session)
+    if require_canonical_message
+      presentation_session.conversation = call_session.conversation
+      ensure_canonical_native_sip_voice_message!(presentation_session, call_session.conversation)
     end
+    message = sync_voice_message_without_group_lock!(presentation_session)
+    mark_linked_runtime_duplicate_message!(call_session, message) if presentation_session.id != call_session.id
+    message
   end
 
   def ensure_canonical_native_sip_voice_message!(presentation_session, conversation)
@@ -2221,17 +2222,33 @@ class Telephony::EventsIngestionService
     call_session.terminal? && call_session.logical_group_sessions.all?(&:terminal?)
   end
 
-  def with_native_sip_voice_group_lock(call_session)
-    canonical_session = call_session.canonical_logical_call_session
-    identity = [call_session.account_id, call_session.inbox_id, call_session.provider, canonical_session.external_call_ref].join(':')
-    lock_id = Digest::SHA256.digest(identity).unpack1('q>')
+  def with_native_sip_voice_group_lock(call_session, *linked_sessions)
+    sessions = [call_session, *linked_sessions].select do |session|
+      native_sip_call_session?(session) && (session.direction == 'inbound' || session.conversation_id.blank?)
+    end
+    return yield if sessions.empty?
 
     Telephony::CallSession.transaction do
-      intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number, call_session.inbox_id)
-      Telephony::CallIntakeLock.acquire!(account_id: call_session.account_id, phone_number: intake_key)
-      ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(#{lock_id})")
+      lock_voice_side_effects!(sessions, call_session.account)
       yield
     end
+  end
+
+  # Take every linked leg's intake and group locks before any side effect writes a session.
+  def lock_voice_side_effects!(sessions, account)
+    intake_keys = sessions.filter_map { |session| call_intake_key(session, account) }
+    intake_keys.map { |key| Telephony::CallIntakeLock.normalize(key) }.uniq.sort.each do |key|
+      Telephony::CallIntakeLock.acquire!(account_id: account.id, phone_number: key)
+    end
+    sessions.select { |session| session.direction == 'inbound' }.map { |session| native_sip_voice_group_lock_id(session) }.uniq.sort.each do |id|
+      ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(#{id})")
+    end
+  end
+
+  def native_sip_voice_group_lock_id(call_session)
+    canonical_session = call_session.canonical_logical_call_session
+    identity = [call_session.account_id, call_session.inbox_id, call_session.provider, canonical_session.external_call_ref].join(':')
+    Digest::SHA256.digest(identity).unpack1('q>')
   end
 
   def native_sip_group_presentation_session(call_session)
