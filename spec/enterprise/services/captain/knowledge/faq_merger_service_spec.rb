@@ -8,7 +8,11 @@ RSpec.describe Captain::Knowledge::FaqMergerService do
   let(:other_assistant) { create(:captain_assistant, account: account) }
 
   describe '.merge_records!' do
-    it 'merges duplicate FAQs losslessly into one canonical approved FAQ and updates the Knowledge Graph' do
+    around do |example|
+      with_modified_env('CAPTAIN_FAQ_GRAPH_EXTRACTOR_ENABLED' => nil) { example.run }
+    end
+
+    it 'merges duplicate FAQs losslessly into one approved FAQ with graph extraction disabled' do
       canonical_faq = create(
         :captain_assistant_response,
         account: account, assistant: assistant, status: :approved, visibility: :personal,
@@ -27,14 +31,12 @@ RSpec.describe Captain::Knowledge::FaqMergerService do
       )
 
       merged = described_class.merge_records!([canonical_faq, duplicate_faq], use_llm: false)
-      service_node = Captain::KnowledgeNode.find_by(account_id: account.id, node_type: 'service', canonical_name: 'УЗИ брюшной полости')
 
       expect(merged.id).to eq(canonical_faq.id)
       expect(merged.answer).to include('Кудлай Сергей Павлович', '6–8 часов без еды и воды', '6–8 сағат')
       expect(merged.allowed_assistant_ids).to contain_exactly(assistant.id, other_assistant.id)
       expect(Captain::AssistantResponse.exists?(duplicate_faq.id)).to be(false)
-      expect(service_node.attributes_data).to include('primary_price_kzt' => 7000, 'preparation' => a_string_including('6–8 часов'))
-      expect(service_node.evidence_response_ids).to eq([canonical_faq.id])
+      expect(account.captain_knowledge_nodes).to be_empty
     end
   end
 

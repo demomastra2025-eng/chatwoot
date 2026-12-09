@@ -17,7 +17,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
   end
 
   describe 'Layer 1 & 2: FaqExtractorService + SubgraphQueryService + FaqLookupTool/FaqLookupService' do
-    let!(:surgeon_faq) do
+    let(:surgeon_faq) do
       create(
         :captain_assistant_response,
         account: account,
@@ -30,7 +30,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       )
     end
 
-    let!(:uzi_price_faq) do
+    let(:uzi_price_faq) do
       create(
         :captain_assistant_response,
         account: account,
@@ -42,7 +42,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       )
     end
 
-    let!(:uzi_prep_faq) do
+    let(:uzi_prep_faq) do
       create(
         :captain_assistant_response,
         account: account,
@@ -53,7 +53,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       )
     end
 
-    let!(:eeg_faq) do
+    let(:eeg_faq) do
       create(
         :captain_assistant_response,
         account: account,
@@ -62,6 +62,12 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
         answer: 'RU: ЭЭГ (электроэнцефалография) в клинике не проводится.',
         status: :approved
       )
+    end
+
+    before do
+      [surgeon_faq, uzi_price_faq, uzi_prep_faq, eeg_faq].each do |faq|
+        Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+      end
     end
 
     it 'extracts specialist, specialty, location, age policy, and prices into graph nodes and edges' do
@@ -157,7 +163,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       expect(fgds_node.attributes_data['primary_price_kzt']).to eq(18_000)
       expect(fgds_node.conflicts).to be_empty
 
-      create(
+      faq = create(
         :captain_assistant_response,
         account: account,
         assistant: assistant,
@@ -165,6 +171,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
         answer: 'RU: Да, стоимость ФГДС составляет 15 000 ₸.',
         status: :approved
       )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
 
       fgds_node.reload
       expect(fgds_node.conflicts).not_to be_empty
@@ -219,6 +226,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
         question: 'Кто проводит профгигиену?',
         answer: 'RU: Профгигиену проводит Валиева Айдана — стаж 7 лет, первичный приём — 12 000 ₸.'
       )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
 
       node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: resource.id)
       expect(node.evidence_response_ids).to include(faq.id)
@@ -268,11 +276,12 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
     it 'prunes or marks specialty unavailable when the last specialist of that specialty is deactivated' do
       neuro = create(:scheduling_resource, account: account, name: 'Оспанов Марат', specialty: 'невролог', active: true)
       cardio = create(:scheduling_resource, account: account, name: 'Ахметова Динара', specialty: 'кардиолог', active: true)
-      create(
+      faq = create(
         :captain_assistant_response,
         account: account, assistant: assistant, status: :approved,
         question: 'Есть ли кардиолог?', answer: 'RU: У нас ведёт приём опытный кардиолог, первичный приём — 14 000 ₸.'
       )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
       Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
 
       neuro_initial = account.captain_knowledge_nodes.find_by(node_type: 'specialty', canonical_name: 'невролог')
@@ -359,6 +368,7 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
         account: account, assistant: assistant, status: :approved,
         question: 'Принимает ли кардиолог?', answer: 'RU: Кардиолог ведёт приём по будням, стоимость 14 000 ₸.'
       )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(cardio_faq)
       Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
       cardio.update!(active: false)
       Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)

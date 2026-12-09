@@ -52,8 +52,8 @@ class Captain::AssistantResponse < ApplicationRecord
   before_validation :ensure_status
   before_validation :mark_as_edited, on: :update
   after_commit :update_response_embedding
-  after_commit :sync_knowledge_graph_entry, on: [:create, :update]
-  after_commit :remove_knowledge_graph_entry, on: :destroy
+  after_commit :sync_knowledge_graph_entry, on: [:create, :update], if: :faq_graph_extractor_enabled?
+  after_commit :remove_knowledge_graph_entry, on: [:update, :destroy], if: -> { destroyed? || !faq_graph_extractor_enabled? }
 
   scope :ordered, -> { order(created_at: :desc) }
   scope :by_account, ->(account_id) { where(account_id: account_id) }
@@ -235,6 +235,8 @@ class Captain::AssistantResponse < ApplicationRecord
 
     Captain::Llm::UpdateEmbeddingJob.perform_later(self, "#{question}: #{answer}")
   end
+
+  def faq_graph_extractor_enabled? = ENV['CAPTAIN_FAQ_GRAPH_EXTRACTOR_ENABLED'] == 'true'
 
   def sync_knowledge_graph_entry
     Captain::Knowledge::Graph::FaqExtractorService.sync_response!(self)

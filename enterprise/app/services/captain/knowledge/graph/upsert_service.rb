@@ -22,11 +22,15 @@ class Captain::Knowledge::Graph::UpsertService
   end
 
   def remove_response_evidence!(response_id, except_node_ids: [])
-    prune_response_edges!(response_id.to_i)
+    response_id = response_id.to_i
     source_key = "faq:#{response_id}"
-    scope = Captain::KnowledgeNode.where(account_id: @account.id)
+    scope = node_scope_for_response(response_id, source_key)
     scope = scope.where.not(id: except_node_ids) if except_node_ids.present?
-    scope.find_each { |node| prune_node_observation!(node, response_id.to_i, source_key) }
+
+    Captain::KnowledgeNode.transaction(requires_new: true) do
+      prune_response_edges!(response_id)
+      scope.lock.find_each { |node| prune_node_observation!(node, response_id, source_key) }
+    end
   end
 
   def prune_catalog_edges!(node, relation_type: nil, except_target_ids: [])
@@ -204,13 +208,8 @@ class Captain::Knowledge::Graph::UpsertService
   end
 
   def prune_response_edges!(response_id)
-    edge_scope_for_response(response_id).find_each do |edge|
-      Captain::KnowledgeEdge.transaction(requires_new: true) do
-        locked = Captain::KnowledgeEdge.uncached { Captain::KnowledgeEdge.lock.find_by(id: edge.id) }
-        next unless locked
-
-        remove_edge_source!(locked, source_key: "faq:#{response_id}", response_id: response_id)
-      end
+    edge_scope_for_response(response_id).lock.find_each do |edge|
+      remove_edge_source!(edge, source_key: "faq:#{response_id}", response_id: response_id)
     end
   end
 
@@ -300,18 +299,33 @@ class Captain::Knowledge::Graph::UpsertService
     node.source_id = source_id
   end
 
-  def prune_node_observation!(node, response_id, source_key)
-    meta = node.metadata.to_h.deep_dup
-    obs = remaining_observations(meta, response_id, source_key)
-    ids = Array(meta['evidence_response_ids']).map(&:to_i) - [response_id]
-    return node.destroy! if obs.empty? && ids.empty? && node.source_type.blank?
+  def node_scope_for_response(response_id, source_key)
+    @account.captain_knowledge_nodes.where(<<~SQL.squish, observation: [{ source_key: source_key }].to_json, rid: response_id)
+      metadata -> 'source_observations' @> CAST(:observation AS jsonb)
+      OR metadata -> 'evidence_response_ids' @> to_jsonb(ARRAY[CAST(:rid AS bigint)])
+      OR metadata -> 'evidence_response_ids' @> to_jsonb(ARRAY[CAST(:rid AS text)])
+      OR :rid = ANY(evidence_response_ids)
+    SQL
+  end
 
-    rebuild_node_from_observations!(node, obs, ids, refresh_aliases: obs.any? { |item| item.key?('aliases') })
+  def prune_node_observation!(node, response_id, source_key)
+    observations = Array(node.metadata['source_observations'])
+    remaining = observations.reject { |item| item['source_key'] == source_key }
+    ids = node.evidence_response_ids
+    legacy_ids = node[:evidence_response_ids]
+    return if remaining.size == observations.size && (ids | legacy_ids).exclude?(response_id)
+
+    ids -= [response_id]
+    node[:evidence_response_ids] = legacy_ids - [response_id]
+    return node.destroy! if unreferenced_node?(node, remaining, ids)
+
+    rebuild_node_from_observations!(node, remaining, ids, refresh_aliases: remaining.any? { |item| item.key?('aliases') })
     node.save!
   end
 
-  def remaining_observations(meta, response_id, source_key)
-    Array(meta['source_observations']).reject { |item| item['source_key'] == source_key || item['response_id'] == response_id }
+  def unreferenced_node?(node, observations, evidence_ids)
+    observations.empty? && evidence_ids.empty? && node[:evidence_response_ids].empty? &&
+      node.source_type.blank? && node.source_id.nil? && !node.outgoing_edges.exists? && !node.incoming_edges.exists?
   end
 
   def merge_observation!(node, source_key:, canonical_name:, options:)
