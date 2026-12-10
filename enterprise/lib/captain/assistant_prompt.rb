@@ -18,7 +18,7 @@ class Captain::AssistantPrompt
 
   # done: the actions the agents already did in this conversation and the request being answered (Captain::DoneActions.for_run).
   # preload: what a reply suggestion read at its start instead of with tools (Captain::ReplySuggestion::PatientPreload).
-  def initialize(assistant:, context:, state:, prompt_state:, part: false, suggestion: false, done: nil, preload: nil) # rubocop:disable Metrics/ParameterLists
+  def initialize(assistant:, context:, state:, prompt_state:, part: false, suggestion: false, done: nil, preload: nil, step_bound_tool_ids: nil) # rubocop:disable Metrics/ParameterLists
     @assistant = assistant
     @context = context
     @state = state.to_h
@@ -27,6 +27,7 @@ class Captain::AssistantPrompt
     @suggestion = suggestion
     @done = done
     @preload = preload.to_h
+    @step_bound_tool_ids = step_bound_tool_ids
   end
 
   def variables
@@ -36,7 +37,12 @@ class Captain::AssistantPrompt
       @prompt_state, bound_tool_ids: bound_tool_ids, time_zone: time_zone
     )
     register_clinic_contacts!(texts.values)
-    variables = texts.merge(now_text: now_text, patient_lines: patient_lines, iin_enabled: iin_enabled_value)
+    variables = texts.merge(
+      now_text: now_text,
+      patient_lines: patient_lines,
+      memory_lines: memory_lines,
+      iin_enabled: iin_enabled_value
+    )
     return variables unless @suggestion
 
     faqs = faq_lines
@@ -119,6 +125,14 @@ class Captain::AssistantPrompt
       *preload_lines,
       *done_action_lines
     ].compact
+  end
+
+  def memory_lines
+    active_tools = @step_bound_tool_ids.nil? ? bound_tool_ids : @step_bound_tool_ids
+    Captain::Memory::ContextBuilder.prompt_lines(
+      @state[:customer_memory],
+      search_tool_bound: Array(active_tools).include?('search_customer_history')
+    )
   end
 
   def done_action_lines

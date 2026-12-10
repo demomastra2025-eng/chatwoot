@@ -104,7 +104,7 @@ module Captain::Assistant::RunPayloadHelper
   # clock of the run. The message being answered is the input of the run and stays unstamped (the guardrails, the router and the
   # lookups read its text); its time reaches the prompt as message_sent_at of the run clock (see last_user_message_sent_at).
   def stamped_content(content, message)
-    stamp = Captain::PromptClock.message_stamp(message_value(message, :sent_at), history_time_zone)
+    stamp = Captain::Memory::TimeContext.format_history_stamp(message, time_zone: history_time_zone)
     return content if stamp.blank?
     return "#{stamp} #{content}" if content.is_a?(String)
     return content unless content.is_a?(Array)

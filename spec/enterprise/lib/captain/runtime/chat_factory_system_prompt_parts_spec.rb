@@ -131,4 +131,20 @@ RSpec.describe Captain::Runtime::ChatFactory, '.system_prompt_parts' do
     expect(parts.stable).to start_with('# Platform rules')
     expect(parts.volatile).to start_with('# Now')
   end
+
+  it 'omits ARCHIVE_RULE on finalization_only retry steps when tools are stripped while keeping stable prefix identical (M11)' do
+    scopes = Captain::ToolAccess::SCOPE_ORDER.index_with { { 'enabled' => false, 'tool_ids' => [] } }
+    scopes['agent'] = { 'enabled' => true, 'tool_ids' => ['search_customer_history'] }
+    entry.update!(config: (entry.config || {}).merge('capabilities' => { 'version' => Captain::Capabilities::VERSION, 'scopes' => scopes }))
+    ctx = context_for(**first_request)
+    ctx[:state][:customer_memory] = { has_deep_archive: true, profile_lines: ['- Предпочитаемый филиал: Филиал на Абая'] }
+    agent = entry.agent
+
+    normal_parts = described_class.system_prompt_parts(agent, Captain::Runtime::RunContext.new(ctx), finalization_only: false)
+    final_parts = described_class.system_prompt_parts(agent, Captain::Runtime::RunContext.new(ctx), finalization_only: true)
+
+    expect(normal_parts.volatile).to include(Captain::Memory::ContextBuilder::ARCHIVE_RULE)
+    expect(final_parts.volatile).not_to include(Captain::Memory::ContextBuilder::ARCHIVE_RULE)
+    expect(final_parts.stable).to eq(normal_parts.stable)
+  end
 end

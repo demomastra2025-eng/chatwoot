@@ -18,7 +18,7 @@ class Captain::ReplySuggestion::DraftStream
   FIRST_PREVIEW_MIN_CHARS = 12
   # The agent copies the send stamp of a history message into its reply now and then ("[Sat 24.10 09:50]"); the run removes it
   # (Captain::PromptClock.unstamped). A text that may still turn out to start with one is held until it is clear that it does not.
-  STAMP_HEAD_LIMIT = 24
+  STAMP_HEAD_LIMIT = 96
   REFUSAL_HEAD_LIMIT = 180
   REFUSAL_HEAD_PREFIXES = "as\\s+an\\s+ai|i'm\\s+sorry|i\\s+am\\s+sorry|sorry\\b|i\\s+apologize|" \
                           "i\\s+(?:cannot|can't|am\\s+(?:not\\s+)?able|am\\s+unable|won't|will\\s+not)|i'm\\s+(?:unable|not\\s+able)"
@@ -138,6 +138,9 @@ class Captain::ReplySuggestion::DraftStream
 
   def stamp_may_follow?(text)
     head = text.lstrip
-    head.start_with?('[') && head.length < STAMP_HEAD_LIMIT && !Captain::PromptClock::STAMP_PATTERN.match?(head)
+    return false unless head.start_with?('[') && !Captain::PromptClock::STAMP_PATTERN.match?(head)
+    return true if head.length < 24
+
+    head.length < STAMP_HEAD_LIMIT && head.exclude?(']')
   end
 end

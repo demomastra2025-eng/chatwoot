@@ -616,6 +616,24 @@ class Captain::ToolRegistry
           risk_level: 'low'
         ),
         definition(
+          id: 'search_customer_history',
+          title: 'Search Customer History',
+          description: "Search this customer's older messages and voice calls across channels by keyword, month, or date range",
+          group_name: 'Conversations',
+          icon: 'search',
+          allowed_scopes: Captain::ToolAccess::SCOPE_ORDER,
+          agent_tool_class: Captain::Tools::Agent::AccountToolAdapter,
+          assistant_tool_class: Captain::Tools::Account::SearchCustomerHistoryService,
+          required_permissions: %w[
+            conversation_manage
+            conversation_unassigned_manage
+            conversation_participating_manage
+          ],
+          risk_level: 'low',
+          idempotent: true,
+          selected_by_default: false
+        ),
+        definition(
           id: 'get_contact',
           title: 'Get Contact',
           description: 'Get details of a contact including profile information',

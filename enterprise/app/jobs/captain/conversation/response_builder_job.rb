@@ -839,34 +839,43 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   def collect_previous_messages
     messages, protected_ids = history_messages
     budget = Captain::Conversation::HistoryBudget.new
+    reference_time = Time.current
 
     messages.each_with_index.to_a.reverse.filter_map do |message, index|
-      history_entry(message, messages, index, budget, protected_ids)
+      history_entry(message, messages, index, budget, protected_ids, reference_time)
     end.reverse
   end
 
   def history_messages
     scope = conversation_messages_scope
-    messages = scope.reorder(created_at: :desc, id: :desc).limit(history_message_limit).to_a.reverse
-    required = required_history_messages(scope, messages)
+    latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
+    cutoff = (latest_inbound&.created_at || Time.current) - Captain::Memory::TimeContext::DEFAULT_HISTORY_LOOKBACK
+    messages = scope.where('messages.created_at >= ?', cutoff).reorder(created_at: :desc, id: :desc).limit(history_message_limit).to_a.reverse
+    required = required_history_messages(scope, messages, latest_inbound: latest_inbound)
+    append_required_messages!(messages, required)
+    messages.sort_by! { |message| [message.created_at, message.id] }
+    ActiveRecord::Associations::Preloader.new(records: messages, associations: :conversation).call
+    sync_customer_profile(messages)
+    [messages, required.map(&:id).uniq]
+  end
+
+  def append_required_messages!(messages, required)
     ids = messages.to_set(&:id)
-    required.each do |message|
+    required.compact.each do |message|
       next if ids.include?(message.id)
 
       messages << message
       ids << message.id
     end
-    messages.sort_by! { |message| [message.created_at, message.id] }
-    [messages, required.map(&:id).uniq]
   end
 
-  def required_history_messages(scope, recent_messages)
-    latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
+  def required_history_messages(scope, recent_messages, latest_inbound: nil)
+    latest_inbound ||= scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
     quoted_replies = Captain::Conversation::ContextMemory.quoted_reply_messages(scope, recent_messages: recent_messages)
     ([latest_inbound] + quoted_replies).compact.uniq(&:id)
   end
 
-  def history_entry(message, messages, index, budget, protected_ids)
+  def history_entry(message, messages, index, budget, protected_ids, reference_time = Time.current) # rubocop:disable Metrics/ParameterLists
     previous_assistant_message = previous_assistant_message_for(messages, index)
     message_hash = {
       content: prepare_multimodal_message_content(message, previous_assistant_message: previous_assistant_message, budget: budget),
@@ -881,8 +890,33 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
     agent_name = message_agent_name_for_history(message)
     message_hash[:agent_name] = agent_name if agent_name.present?
+    annotate_history_memory!(message_hash, message, reference_time)
 
     message_hash
+  end
+
+  def annotate_history_memory!(message_hash, message, reference_time)
+    Captain::Memory::TimeContext.annotate_history_entry!(
+      message_hash, message, now: reference_time, time_zone: @conversation&.inbox&.timezone
+    )
+  end
+
+  def sync_customer_profile(messages)
+    contact = @conversation&.contact
+    return if messages.blank? || !Captain::Memory::CustomerProfileStore.valid_conversation_contact?(
+      conversation: @conversation, contact: contact, account: @conversation&.account
+    )
+
+    Captain::Memory::CustomerProfileStore.sync_from_messages!(
+      contact,
+      messages: messages,
+      time_zone: @conversation.inbox&.timezone,
+      now: Time.current,
+      account: @conversation.account,
+      conversation: @conversation
+    )
+  rescue StandardError => e
+    Rails.logger.warn("Captain memory profile sync skipped: #{e.class}: #{e.message}")
   end
 
   def conversation_messages_scope

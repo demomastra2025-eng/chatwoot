@@ -7,7 +7,7 @@ class Captain::Tools::Agent::PatientScope
     'get_deal' => [:deals, :deal_id, 'deal'],
     'list_deal_stages' => [:deals, :deal_id, 'deal']
   }.freeze
-  FILTER_TOOLS = %w[search_appointments search_deals search_conversations].freeze
+  FILTER_TOOLS = %w[search_appointments search_deals search_conversations search_customer_history].freeze
   UNSCOPED_TOOL_KINDS = {
     'get_company' => 'company', 'search_companies' => 'company',
     'create_company' => 'company', 'update_company' => 'company',

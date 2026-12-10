@@ -51,7 +51,8 @@ class Captain::Runtime::ChatFactory
     # other agents of the clinic: the router decides who answers.
     def system_prompt_parts(agent, context_wrapper, finalization_only: false)
       context = context_wrapper.context
-      parts = [agent.get_system_prompt_parts(context_wrapper)]
+      prompt_wrapper = prompt_context_wrapper(agent, context_wrapper, finalization_only: finalization_only)
+      parts = [agent.get_system_prompt_parts(prompt_wrapper)]
       parts << Captain::PromptParts.new(stable: '', volatile: context[:patient_context_memory].to_s) if context[:patient_context_memory].present?
       parts << if context[:part_run]
                  part_prompt_parts(context)
@@ -303,6 +304,16 @@ class Captain::Runtime::ChatFactory
         bound_tool_names
       context_wrapper.context[:captain_v2_bound_tool_ids] = bound_tool_names
       context_wrapper.context[:captain_v2_bound_tool_gate] = true
+    end
+
+    def prompt_context_wrapper(agent, context_wrapper, finalization_only:)
+      actual_tools = finalization_only ? [] : regular_tool_names(agent)
+      ctx = context_wrapper.context
+      return context_wrapper if ctx[:captain_v2_bound_tool_gate] && Array(ctx[:captain_v2_bound_tool_ids]).map(&:to_s) == actual_tools
+
+      Captain::Runtime::RunContext.new(
+        ctx.merge(captain_v2_bound_tool_ids: actual_tools, captain_v2_bound_tool_gate: true)
+      )
     end
 
     def regular_tool_names(agent)

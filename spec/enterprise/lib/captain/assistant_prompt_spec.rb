@@ -22,6 +22,7 @@ RSpec.describe Captain::AssistantPrompt do
       clinic_context: nil,
       now_text: 'Monday, 12 October 2026 (2026-10-12), 23:56, Almaty (UTC+5). Tomorrow: Tuesday, 13 October 2026 (2026-10-13).',
       patient_lines: ['Aigerim, +77000000000.'],
+      memory_lines: [],
       iin_enabled: false
     )
   end
@@ -436,5 +437,21 @@ RSpec.describe Captain::AssistantPrompt do
     variables(state: state)
 
     expect(state).to eq(before)
+  end
+
+  it 'always passes memory_lines (defaulting to []) so assistant.liquid renders cleanly when memory is empty' do
+    vars = variables(state: { runtime_clock: clock, prompt_context: { contact: contact } })
+    expect(vars[:memory_lines]).to eq([])
+
+    template_variables = vars.merge(
+      prompt_section: 'volatile',
+      reply_suggestion_mode: false,
+      council_part: false,
+      human_handoff_enabled: false
+    )
+    rendered = Captain::PromptRenderer.render('assistant', template_variables.with_indifferent_access)
+
+    expect(rendered).to include('Aigerim')
+    expect(rendered).not_to include('# Customer memory')
   end
 end

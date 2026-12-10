@@ -658,7 +658,7 @@ module Enterprise::Captain::ReplySuggestionService
     Llm::EventBus.with_context(user_id: user&.id) do
       Captain::Assistant::AgentRunnerService.new(
         scope: scope, conversation: conversation, source: 'reply_suggestion', callbacks: @trace_collector.callbacks,
-        request_id: @request_id
+        request_id: @request_id, user: user
       ).generate_response(message_history: history)
     end
   end

@@ -1326,6 +1326,78 @@ RSpec.describe 'Contacts API', type: :request do
     end
   end
 
+  describe 'dedicated captain_contact_memories isolation boundary' do
+    let(:operator) { create(:user, account: account, role: :agent) }
+    let(:channel_a_inbox) { create(:inbox, account: account, name: 'Channel A') }
+    let(:channel_b_inbox) { create(:inbox, account: account, name: 'Channel B') }
+    let(:contact) { create(:contact, account: account, name: 'Patient H1', additional_attributes: { 'city' => 'Almaty' }) }
+
+    before do
+      InboxMember.where(user: operator).delete_all
+      create(:inbox_member, user: operator, inbox: channel_a_inbox)
+      conv_b = create(:conversation, account: account, inbox: channel_b_inbox, contact: contact)
+      msg_b = create(:message, account: account, inbox: channel_b_inbox, conversation: conv_b, message_type: :incoming,
+                               content: 'У меня аллергия на секретный_латекс_B')
+      Captain::Memory::CustomerProfileStore.sync_from_messages!(
+        contact, messages: [msg_b], now: Time.current, account: account, conversation: conv_b
+      )
+    end
+
+    it 'never leaks captain_contact_memories facts into GET /contacts/:id, push_event_data, webhook_data, or as_json' do
+      get "/api/v1/accounts/#{account.id}/contacts/#{contact.id}", headers: operator.create_new_auth_token, as: :json
+
+      expect(response).to have_http_status(:success)
+      additional = response.parsed_body.dig('payload', 'additional_attributes')
+      expect(additional).to include('city' => 'Almaty')
+      expect(response.body).not_to include('captain_memory', 'секретный_латекс_B', 'Секретный_латекс_B')
+      contact.reload
+      serialized_attrs = [
+        contact.additional_attributes, contact.custom_attributes,
+        contact.push_event_data[:additional_attributes], contact.webhook_data[:additional_attributes],
+        contact.as_json['additional_attributes']
+      ]
+      expect(serialized_attrs).to all(satisfy { |attrs| !attrs.to_h.key?('captain_memory') })
+    end
+
+    it 'keeps captain_contact_memories intact when PATCH /contacts/:id updates additional_attributes or custom_attributes' do
+      stored_before = contact.captain_contact_memory.reload.profile
+      expect(stored_before['facts']).to have_key('allergies')
+
+      patch "/api/v1/accounts/#{account.id}/contacts/#{contact.id}",
+            headers: operator.create_new_auth_token,
+            params: {
+              additional_attributes: {
+                description: 'Updated via API',
+                captain_memory: { version: 99, facts: { injected: { value: 'hacked' } } }
+              },
+              custom_attributes: {
+                captain_memory: { facts: { injected: { value: 'hacked' } } }
+              }
+            },
+            as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(contact.reload.additional_attributes['description']).to eq('Updated via API')
+      expect(contact.captain_contact_memory.reload.profile).to eq(stored_before)
+      expect(Captain::Memory::CustomerProfileStore.active_facts(contact)).not_to have_key('injected')
+    end
+
+    it 'never populates captain_contact_memories from client-supplied attributes on POST /contacts' do
+      post "/api/v1/accounts/#{account.id}/contacts",
+           headers: operator.create_new_auth_token,
+           params: {
+             name: 'Client Injected Memory',
+             additional_attributes: { city: 'Astana', captain_memory: { facts: { allergies: { value: 'Fake' } } } }
+           },
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      created = account.contacts.find(response.parsed_body.dig('payload', 'contact', 'id'))
+      expect(created.captain_contact_memory).to be_nil
+      expect(Captain::Memory::CustomerProfileStore.active_facts(created)).to eq({})
+    end
+  end
+
   describe 'DELETE /api/v1/accounts/{account.id}/contacts/:id/avatar' do
     let(:contact) { create(:contact, account: account) }
     let(:agent) { create(:user, account: account, role: :agent) }

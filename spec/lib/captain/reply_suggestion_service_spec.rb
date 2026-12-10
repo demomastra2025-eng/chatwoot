@@ -137,7 +137,8 @@ RSpec.describe Captain::ReplySuggestionService do
           conversation: conversation,
           source: 'reply_suggestion',
           callbacks: kind_of(Hash),
-          request_id: nil
+          request_id: nil,
+          user: agent
         ).and_return(runner_double)
 
         allow(runner_double).to receive(:generate_response).with(
