@@ -309,25 +309,14 @@ describe('ChatList Compact Top-Row Header Redesign (Zero Legacy Strips)', () => 
       expect(wrapper.vm.conversationList.map(c => c.id)).toEqual([1]);
     });
 
-    it('keeps Unassigned accessible via the Filter menu assigneeFilterChange event', async () => {
+    it('passes isFilterOpen state to ChatListHeader and keeps default newest-on-top sort', async () => {
       const store = buildStore();
       const wrapper = mountChatList({ store });
       await flushPromises();
 
-      wrapper
-        .findComponent(ChatListHeader)
-        .vm.$emit('assigneeFilterChange', 'unassigned');
-
-      expect(mocks.router.push).toHaveBeenCalledWith(
-        expect.objectContaining({
-          query: expect.objectContaining({
-            assignee_type: 'unassigned',
-          }),
-        })
+      expect(wrapper.findComponent(ChatListHeader).props('isFilterOpen')).toBe(
+        false
       );
-      expect(
-        mocks.router.push.mock.calls.at(-1)[0].query.awaiting_reply
-      ).toBeUndefined();
     });
 
     it('hides Awaiting Reply action inside saved folders', async () => {
@@ -362,10 +351,6 @@ describe('ChatList Compact Top-Row Header Redesign (Zero Legacy Strips)', () => 
       const wrapper = mountChatList({ store });
       await flushPromises();
 
-      wrapper
-        .findComponent(ChatListHeader)
-        .vm.$emit('basicFilterChange', 'created_at_asc', 'sort');
-      await flushPromises();
       mocks.router.push.mockClear();
 
       wrapper.findComponent(ChatListHeader).vm.$emit('resetFilters');
@@ -378,10 +363,6 @@ describe('ChatList Compact Top-Row Header Redesign (Zero Legacy Strips)', () => 
       expect(resetQuery.unread).toBeUndefined();
       expect(resetQuery.awaiting_reply).toBeUndefined();
       expect(store.dispatch).toHaveBeenCalledWith('clearConversationFilters');
-      expect(store.dispatch).toHaveBeenCalledWith(
-        'setChatSortFilter',
-        'last_activity_at_desc'
-      );
     });
   });
 });

@@ -1035,14 +1035,6 @@ const activeStreamSegment = computed(() => {
   return 'chats';
 });
 
-const showAssigneeFilter = computed(
-  () =>
-    !hasActiveFolders.value &&
-    !isCallsSegment.value &&
-    !isAssigneeSelectionLocked.value &&
-    !hasExclusivePrimaryScope.value
-);
-
 const showAwaitingReplyAction = computed(() => !hasActiveFolders.value);
 
 const headerSearchPlaceholder = computed(() =>
@@ -1508,13 +1500,9 @@ const uniqueInboxes = computed(() => {
 
 // ---------------------- Methods -----------------------
 function setFiltersFromUISettings() {
-  const { order_by: orderBy } = conversationListContextState(
-    uiSettings.value,
-    currentListContextKey.value
-  );
   activeStatus.value = routeConversationStatus.value;
   activeAssigneeTab.value = routeConversationAssigneeType.value;
-  activeSortBy.value = orderBy;
+  activeSortBy.value = wootConstants.SORT_BY_TYPE.LAST_ACTIVITY_AT_DESC;
 }
 
 function persistConversationListContext(updates) {
@@ -1616,29 +1604,6 @@ function updateConversationStatusQuery(status) {
     name: route.name,
     params: route.params,
     query: conversationNavigationQuery({ status: nextStatus }),
-  });
-}
-
-function updateConversationAssigneeQuery(assigneeType) {
-  const allowedAssignees = Object.values(wootConstants.ASSIGNEE_TYPE);
-  const nextAssigneeType = allowedAssignees.includes(assigneeType)
-    ? assigneeType
-    : wootConstants.ASSIGNEE_TYPE.ALL;
-
-  if (
-    activeAssigneeTab.value === nextAssigneeType &&
-    !activeAwaitingReplyOnly.value
-  ) {
-    return;
-  }
-
-  router.push({
-    name: route.name,
-    params: route.params,
-    query: conversationNavigationQuery({
-      assignee_type: nextAssigneeType,
-      awaiting_reply: undefined,
-    }),
   });
 }
 
@@ -2081,17 +2046,6 @@ const intersectionObserverOptions = computed(() => ({
   root: conversationListRef.value,
   rootMargin: '100px 0px 100px 0px',
 }));
-
-function onBasicFilterChange(value, type) {
-  if (type === 'status') {
-    updateConversationStatusQuery(value);
-    return;
-  }
-
-  activeSortBy.value = value;
-  persistConversationListContext({ order_by: value });
-  resetAndFetchData();
-}
 
 function openLastSavedItemInFolder() {
   const lastItemOfFolder = folders.value[folders.value.length - 1];
@@ -2759,14 +2713,11 @@ provide('deleteConversation', handleDelete);
 // Registered before the scope watchers below so the context sort order is in
 // place before they refetch the list for the new context.
 watch(currentListContextKey, () => {
-  const { order_by: orderBy } = conversationListContextState(
-    uiSettings.value,
-    currentListContextKey.value
-  );
-  if (orderBy === activeSortBy.value) return;
+  const defaultSortBy = wootConstants.SORT_BY_TYPE.LAST_ACTIVITY_AT_DESC;
+  if (activeSortBy.value === defaultSortBy) return;
 
-  activeSortBy.value = orderBy;
-  store.dispatch('setChatSortFilter', orderBy);
+  activeSortBy.value = defaultSortBy;
+  store.dispatch('setChatSortFilter', defaultSortBy);
 });
 
 watch(activeTeam, () => {
@@ -2971,20 +2922,15 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
       :missed-calls-count="missedCallsCount"
       :show-calls-action="showCallsSegmentOption"
       :active-status="activeStatus"
-      :active-assignee-tab="activeAssigneeTab"
-      :active-sort-by="activeSortBy"
       :show-status-filter="showStatusFilter"
       :show-ai-status="showAiStatus"
-      :show-assignee-filter="showAssigneeFilter"
       :email-sync-inbox-id="emailSyncInboxId"
       :search-placeholder="headerSearchPlaceholder"
       @add-folders="onClickOpenAddFoldersModal"
       @delete-folders="onClickOpenDeleteFoldersModal"
       @filters-modal="onToggleAdvanceFiltersModal"
       @reset-filters="resetConversationFilters"
-      @basic-filter-change="onBasicFilterChange"
       @status-filter-change="updateConversationStatusQuery"
-      @assignee-filter-change="updateConversationAssigneeQuery"
       @toggle-awaiting-reply="toggleAwaitingReply"
       @toggle-calls="toggleCallsStream"
     >

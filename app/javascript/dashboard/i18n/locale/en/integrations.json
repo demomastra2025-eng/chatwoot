@@ -2890,6 +2890,7 @@
       },
       "OPTIONS": {
         "VIEW_SOURCE_TEXT": "View parsed text",
+        "EDIT_ACCESS": "Edit access",
         "VIEW_RELATED_RESPONSES": "View Related Responses",
         "RESYNC_DOCUMENT": "Re-sync document",
         "REFRESH_CHANGED_ONLY": "Refresh changed only",

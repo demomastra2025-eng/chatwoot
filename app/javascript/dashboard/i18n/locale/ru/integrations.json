@@ -2666,6 +2666,7 @@
       },
       "OPTIONS": {
         "VIEW_SOURCE_TEXT": "Посмотреть распарсенный текст",
+        "EDIT_ACCESS": "Настроить доступ",
         "VIEW_RELATED_RESPONSES": "Просмотр связанных ответов",
         "RESYNC_DOCUMENT": "Повторно синхронизировать",
         "REFRESH_CHANGED_ONLY": "Обновить только изменившееся",

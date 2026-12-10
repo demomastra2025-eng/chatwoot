@@ -178,7 +178,7 @@
       "MINE": "Mine"
     },
     "FILTER_MENU": {
-      "BUTTON_LABEL": "Filters and sorting",
+      "BUTTON_LABEL": "Filters",
       "STATUS_LABEL": "Status",
       "ASSIGNEE_LABEL": "Assignee",
       "SORT_LABEL": "Sort by",

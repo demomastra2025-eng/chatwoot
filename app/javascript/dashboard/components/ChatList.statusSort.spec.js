@@ -500,7 +500,7 @@ describe('ChatList status and sort orchestration', () => {
   });
 
   describe('sort order per list context', () => {
-    it('restores the sort order of each context when switching contexts', async () => {
+    it('always enforces newest-on-top sort (last_activity_at_desc) even when legacy uiSettings store another order_by', async () => {
       mocks.uiSettings.value = {
         [CONVERSATION_LIST_CONTEXT_SETTINGS_KEY]: {
           'assignee:me': { order_by: 'priority_desc' },
@@ -521,55 +521,9 @@ describe('ChatList status and sort orchestration', () => {
       mocks.route.query = { status: 'open', assignee_type: 'me' };
       await flushPromises();
 
-      expect(store.dispatch).toHaveBeenCalledWith(
-        'setChatSortFilter',
-        'priority_desc'
-      );
       expect(lastListFilters(store)).toMatchObject({
         assigneeType: 'me',
-        sortBy: 'priority_desc',
-      });
-      store.dispatch.mockClear();
-
-      mocks.route.query = { status: 'open', assignee_type: 'all' };
-      await flushPromises();
-
-      expect(store.dispatch).toHaveBeenCalledWith(
-        'setChatSortFilter',
-        'last_activity_at_desc'
-      );
-      expect(lastListFilters(store)).toMatchObject({
-        assigneeType: 'all',
         sortBy: 'last_activity_at_desc',
-      });
-    });
-
-    it('stores a chosen sort order for the current context only', async () => {
-      setRoute({
-        name: 'communication_threads_dashboard',
-        query: { status: 'open', assignee_type: 'unassigned' },
-      });
-      const store = buildStore();
-      const wrapper = mountChatList({
-        store,
-        props: { communicationThreadMode: true },
-      });
-      await flushPromises();
-
-      wrapper
-        .findComponent(ChatListHeader)
-        .vm.$emit('basicFilterChange', 'created_at_asc', 'sort');
-      await flushPromises();
-
-      const [updates] = mocks.updateUISettings.mock.calls.at(-1);
-      expect(updates[CONVERSATION_LIST_CONTEXT_SETTINGS_KEY]).toMatchObject({
-        'assignee:unassigned': { order_by: 'created_at_asc' },
-      });
-      expect(
-        updates[CONVERSATION_LIST_CONTEXT_SETTINGS_KEY]['assignee:all']
-      ).toBeUndefined();
-      expect(lastListFilters(store)).toMatchObject({
-        sortBy: 'created_at_asc',
       });
     });
   });
