@@ -51,12 +51,6 @@ const LEGACY_OUTBOUND_VISIBILITY_KEYS = Object.freeze([
 ]);
 // Notifications keep a product-defined first position and cannot be hidden.
 const PINNED_FIRST_ITEM_KEY = 'Inbox';
-const CATALOG_VISIBILITY_KEY = 'Catalog';
-const CATALOG_CHILD_VISIBILITY_KEYS = new Set([
-  'Catalog:Products',
-  'Catalog:Services',
-]);
-
 const item = (key, labelKey, children = [], configurable = true) => ({
   key,
   labelKey,
@@ -359,7 +353,11 @@ export const isConversationAssigneeSelectionLocked = settings =>
   );
 
 export const filterSidebarMenuItems = (menuItems, settings) => {
-  const hiddenItems = new Set(getSidebarHiddenItems(settings));
+  // Only «Навигация диалогов» (Conversation:* keys) can hide sidebar entries.
+  // Primary modules (Catalog, Reports, Campaigns, Captain, Companies, CRM,
+  // CRM Tasks, Scheduling, Portals) are strictly controlled by SuperAdmin
+  // account feature flags and must never be hidden by sidebar visibility state.
+  const hiddenItems = new Set(getConversationSidebarHiddenItems(settings));
   const isAssigneeLocked = hiddenItems.has(
     CONVERSATION_ASSIGNEE_VISIBILITY_KEY
   );
@@ -369,14 +367,9 @@ export const filterSidebarMenuItems = (menuItems, settings) => {
       return itemKey !== CONVERSATION_ASSIGNEE_ALL_VISIBILITY_KEY;
     }
 
-    if (
-      CATALOG_CHILD_VISIBILITY_KEYS.has(itemKey) &&
-      hiddenItems.has(CATALOG_VISIBILITY_KEY)
-    ) {
-      return true;
-    }
-
-    return hiddenItems.has(itemKey);
+    return (
+      conversationVisibilityItemKeys.has(itemKey) && hiddenItems.has(itemKey)
+    );
   };
 
   const filterItems = items =>

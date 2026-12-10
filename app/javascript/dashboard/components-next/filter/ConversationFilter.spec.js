@@ -96,4 +96,25 @@ describe('ConversationFilter', () => {
       queryOperator: 'and',
     });
   });
+
+  it('renders a compact viewport-safe dialog with close button', async () => {
+    const wrapper = mountComponent([
+      {
+        attributeKey: 'status',
+        filterOperator: 'equal_to',
+        values: [{ id: 'open', name: 'Open' }],
+        queryOperator: 'and',
+      },
+    ]);
+
+    const dialog = wrapper.get('[data-testid="conversation-filter-popover"]');
+    expect(dialog.classes()).toContain('p-3.5');
+    expect(dialog.classes()).toContain('gap-3');
+    expect(dialog.classes()).toContain('w-[min(600px,calc(100vw-2rem))]');
+
+    await wrapper
+      .get('[data-testid="conversation-filter-close"]')
+      .trigger('click');
+    expect(wrapper.emitted('close')).toHaveLength(1);
+  });
 });

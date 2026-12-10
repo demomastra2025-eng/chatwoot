@@ -14,6 +14,7 @@ import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
 import ResponseCard from 'dashboard/components-next/captain/assistant/ResponseCard.vue';
 import KnowledgeGraphCloud from 'dashboard/components-next/captain/assistant/KnowledgeGraphCloud.vue';
+import { resolveGraphLabel } from 'dashboard/components-next/captain/assistant/knowledgeGraphTopics';
 import ResponsePageEmptyState from 'dashboard/components-next/captain/pageComponents/emptyStates/ResponsePageEmptyState.vue';
 import LimitBanner from 'dashboard/components-next/captain/pageComponents/response/LimitBanner.vue';
 
@@ -43,7 +44,9 @@ const isGraphEmpty = computed(
 
 const searchQuery = ref('');
 const viewMode = ref('graph');
-const { t } = useI18n();
+const { t, te } = useI18n();
+const graphLabel = (subKey, fallback) =>
+  resolveGraphLabel(subKey, fallback, t, te);
 const route = useRoute();
 const router = useRouter();
 
@@ -155,11 +158,13 @@ onMounted(() => {
     @update:current-page="onPageChange"
   >
     <template #search>
-      <div class="flex gap-3 justify-between w-full items-center">
+      <div
+        class="flex flex-wrap gap-2.5 sm:gap-3 justify-between w-full items-center"
+      >
         <Input
           v-model="searchQuery"
           :placeholder="$t('CAPTAIN.RESPONSES.SEARCH_PLACEHOLDER')"
-          class="w-64"
+          class="min-w-0 flex-1 sm:w-64 sm:flex-none"
           size="sm"
           type="search"
           autofocus
@@ -170,7 +175,7 @@ onMounted(() => {
           class="inline-flex items-center gap-1 rounded-xl border border-n-weak bg-n-solid-2 p-1"
         >
           <Button
-            :label="t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.VIEW_GRAPH')"
+            :label="graphLabel('VIEW_GRAPH', 'Облако знаний')"
             icon="i-lucide-network"
             size="xs"
             :color="viewMode === 'graph' ? 'blue' : 'slate'"
@@ -179,7 +184,7 @@ onMounted(() => {
             @click="viewMode = 'graph'"
           />
           <Button
-            :label="t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.VIEW_LIST')"
+            :label="graphLabel('VIEW_LIST', 'Список')"
             icon="i-lucide-list"
             size="xs"
             :color="viewMode === 'list' ? 'blue' : 'slate'"

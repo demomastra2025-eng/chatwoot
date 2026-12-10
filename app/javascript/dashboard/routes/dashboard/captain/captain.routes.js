@@ -16,8 +16,6 @@ import {
 const CaptainPageRouteView = () => import('./pages/CaptainPageRouteView.vue');
 const AgentsIndex = () => import('./agents/Index.vue');
 const AgentPage = () => import('./agents/AgentPage.vue');
-const ChannelsIndex = () => import('./channels/Index.vue');
-const AiSettingsIndex = () => import('./aiSettings/Index.vue');
 const DocumentsIndex = () => import('./documents/Index.vue');
 const ResponsesIndex = () => import('./responses/Index.vue');
 const ResponsesPendingIndex = () => import('./responses/Pending.vue');
@@ -76,13 +74,13 @@ const agentRoutes = [
   },
   {
     path: frontendURL('accounts/:accountId/captain/channels'),
-    component: ChannelsIndex,
+    redirect: redirectToAgents,
     name: 'captain_channels_index',
     meta: adminMeta,
   },
   {
     path: frontendURL('accounts/:accountId/captain/settings'),
-    component: AiSettingsIndex,
+    redirect: redirectToAgents,
     name: 'captain_ai_settings_index',
     meta: adminMeta,
   },

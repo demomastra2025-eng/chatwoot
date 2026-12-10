@@ -5,7 +5,6 @@ import {
   onBeforeUnmount,
   reactive,
   ref,
-  unref,
   watch,
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -21,8 +20,6 @@ import CaptainWorkspaceAPI from 'dashboard/api/captain/workspace';
 import Banner from 'dashboard/components-next/banner/Banner.vue';
 import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
-import { DsStatGroup } from 'dashboard/components-next/ds';
-import AgentReadiness from 'dashboard/components-next/captain/agent/AgentReadiness.vue';
 import WorkspaceProfileHeader from 'dashboard/components-next/captain/workspace/WorkspaceProfileHeader.vue';
 import WorkspaceCommandCenter from 'dashboard/components-next/captain/workspace/WorkspaceCommandCenter.vue';
 import WorkspaceSummaryCard from 'dashboard/components-next/captain/workspace/WorkspaceSummaryCard.vue';
@@ -39,13 +36,8 @@ import {
   isAgentActive,
   switchOffWarnings,
 } from 'dashboard/components-next/captain/agent/agentSwitchOff';
-import {
-  computeShadowAccuracyPercent,
-  extractShadowCounts,
-  formatAccuracyPercent,
-} from 'dashboard/components-next/captain/agent/shadowAccuracy';
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 // The clinic's unified AI agent overview: profile and master switch, four
 // business figures from one read, and reply schedule controls. Internal roles
 // are hidden from client UI and accessible only via the SuperAdmin query guard.
@@ -80,7 +72,6 @@ const transitionByAccount = reactive({});
 const savingNameByAccount = reactive({});
 const avatarBusyByAccount = reactive({});
 
-const readiness = ref({});
 const uiFlags = useMapGetter('captainAssistants/getUIFlags');
 const assistants = useMapGetter('captainAssistants/getRecords');
 const inboxes = useMapGetter('inboxes/getInboxes');
@@ -138,33 +129,6 @@ const agents = computed(() =>
     );
   })
 );
-
-const readinessStats = computed(() => {
-  const rows = agents.value
-    .map(agent => readiness.value[agent.id])
-    .filter(Boolean);
-  const totalDialogs = rows.reduce(
-    (sum, row) => sum + Number(row.evaluated || 0),
-    0
-  );
-  const uncertain = rows.reduce(
-    (sum, row) => sum + extractShadowCounts(row).uncertain,
-    0
-  );
-  const accuracy = computeShadowAccuracyPercent(rows);
-  const accuracyNote =
-    uncertain > 0
-      ? t('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED', { count: uncertain })
-      : undefined;
-  return [
-    {
-      label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'),
-      value: formatAccuracyPercent(accuracy, unref(locale)),
-      note: accuracyNote,
-    },
-    { label: t('CAPTAIN.READINESS.ACCOUNT_STUDIED'), value: totalDialogs },
-  ];
-});
 
 const enabledCount = computed(() => enabledAgentsCount(agents.value));
 const hasAgents = computed(() => agents.value.length > 0);
@@ -376,7 +340,6 @@ const resetOverviewForAccountSwitch = prevId => {
     delete liveConnectedChannelsByAccount[String(prevId)];
   }
   summary.value = null;
-  readiness.value = {};
   summaryFailed.value = false;
   isSummaryLoading.value = false;
   hasLoaded.value = false;
@@ -724,19 +687,6 @@ const handleCreated = agent => {
           :failed="summaryFailed"
           :analytics-route="analyticsRoute"
           @retry="loadSummary"
-        />
-
-        <DsStatGroup
-          v-if="Object.keys(readiness).length"
-          :items="readinessStats"
-        />
-        <AgentReadiness
-          v-for="agent in agents"
-          :key="`${accountId}:readiness-${agent.id}`"
-          :assistant-id="agent.id"
-          :assistant-name="agent.name"
-          :can-advance="isAdmin"
-          @loaded="value => (readiness[agent.id] = value)"
         />
 
         <section

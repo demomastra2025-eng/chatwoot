@@ -63,7 +63,6 @@ describe('CRM settings routes', () => {
     ).toEqual({
       name: 'workspace_additional_fields_settings_index',
       params: { accountId: '7' },
-      query: { tab: 'task' },
     });
   });
 

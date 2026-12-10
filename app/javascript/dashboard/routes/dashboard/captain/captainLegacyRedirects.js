@@ -87,11 +87,8 @@ export const redirectToChannels = to => ({
   query: to.query,
 });
 
-export const redirectToAiSettings =
-  (hash = '') =>
-  to => ({
-    name: CAPTAIN_AI_SETTINGS_ROUTE,
-    params: accountParams(to),
-    query: to.query,
-    ...(hash ? { hash } : {}),
-  });
+export const redirectToAiSettings = () => to => ({
+  name: CAPTAIN_AGENTS_ROUTE,
+  params: accountParams(to),
+  query: to.query,
+});

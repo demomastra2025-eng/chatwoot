@@ -17,18 +17,13 @@ import { useCaptainAiSettingsStore } from 'dashboard/store/captain/aiSettings';
 import {
   buildAiSettingsPatch,
   mapAiSettingsErrors,
-  readAiSettingsAvailability,
   toAiSettingsDraft,
-  validateAiSettingsDraft,
 } from 'dashboard/helper/captainAiSettings';
 import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
 import Banner from 'dashboard/components-next/banner/Banner.vue';
 import Select from 'dashboard/components-next/select/Select.vue';
-import UnderstandingSection from 'dashboard/components-next/captain/aiSettings/UnderstandingSection.vue';
-import HandoffSection from 'dashboard/components-next/captain/aiSettings/HandoffSection.vue';
-import ResponseSpeedSection from 'dashboard/components-next/captain/aiSettings/ResponseSpeedSection.vue';
-import SafetySection from 'dashboard/components-next/captain/aiSettings/SafetySection.vue';
+import SettingsToggleSection from 'dashboard/components-next/Settings/SettingsToggleSection.vue';
 
 // «ИИ-агенты › Настройки»: one settings object for all agents of the
 // workspace, edited as a draft and saved with one button in the header.
@@ -66,8 +61,6 @@ const EMPTY_SERVER_ERRORS = Object.freeze({
 
 const baseDraft = ref(null);
 const draft = ref(null);
-const availability = ref({ web_access_configured: true });
-const showValidation = ref(false);
 const serverErrors = ref(EMPTY_SERVER_ERRORS);
 const isSaving = ref(false);
 
@@ -79,47 +72,19 @@ const isLoading = computed(
 
 const patch = computed(() =>
   draft.value && baseDraft.value
-    ? buildAiSettingsPatch(baseDraft.value, draft.value)
+    ? buildAiSettingsPatch(
+        { routing: baseDraft.value.routing },
+        { routing: draft.value.routing }
+      )
     : {}
 );
 const isDirty = computed(() => Object.keys(patch.value).length > 0);
-const validation = computed(() =>
-  draft.value ? validateAiSettingsDraft(draft.value) : null
-);
-
-const VALIDATION_MESSAGE_KEYS = {
-  handoff_reasons: 'CAPTAIN.ASSISTANTS.OUTCOMES.VALIDATION',
-  completion_reasons: 'CAPTAIN.ASSISTANTS.OUTCOMES.VALIDATION',
-  handoff_message: 'CAPTAIN.AI_SETTINGS.HANDOFF.TEXT_REQUIRED',
-  resolution_message: 'CAPTAIN.AI_SETTINGS.HANDOFF.TEXT_REQUIRED',
-  handoff_message_instruction:
-    'CAPTAIN.AI_SETTINGS.HANDOFF.INSTRUCTION_TOO_LONG',
-  resolution_message_instruction:
-    'CAPTAIN.AI_SETTINGS.HANDOFF.INSTRUCTION_TOO_LONG',
-  collapse_window: 'CAPTAIN.AI_SETTINGS.SPEED.COLLAPSE_INVALID',
-};
-
-// Inline messages by field: live validation after a save attempt wins over
-// the last server answer.
-const fieldErrors = computed(() => {
-  const result = { ...serverErrors.value.fields };
-  if (!showValidation.value || !validation.value) return result;
-  Object.keys(validation.value.errors).forEach(key => {
-    if (VALIDATION_MESSAGE_KEYS[key]) {
-      result[key] = t(VALIDATION_MESSAGE_KEYS[key]);
-    }
-  });
-  return result;
-});
-
 const applySettings = settings => {
   const options = {
     otherLabel: t('CAPTAIN.ASSISTANTS.OUTCOMES.DEFAULTS.COMMON.OTHER'),
   };
   baseDraft.value = toAiSettingsDraft(settings, options);
   draft.value = toAiSettingsDraft(settings, options);
-  availability.value = readAiSettingsAvailability(settings);
-  showValidation.value = false;
 };
 
 const scrollToHash = async () => {
@@ -141,17 +106,11 @@ const resetPage = () => {
   baseDraft.value = null;
   draft.value = null;
   serverErrors.value = EMPTY_SERVER_ERRORS;
-  showValidation.value = false;
 };
 
 const save = async () => {
   if (!draft.value || isSaving.value) return;
   serverErrors.value = EMPTY_SERVER_ERRORS;
-  if (!validation.value.valid) {
-    showValidation.value = true;
-    useAlert(t('CAPTAIN.AI_SETTINGS.VALIDATION_ERROR'));
-    return;
-  }
   const body = patch.value;
   if (!Object.keys(body).length) return;
 
@@ -166,6 +125,8 @@ const save = async () => {
       return;
     }
     serverErrors.value = mapAiSettingsErrors(result.errors, sentDraft);
+    serverErrors.value.general =
+      result.errors?.map(error => error.message).filter(Boolean) || [];
     useAlert(t('CAPTAIN.AI_SETTINGS.SAVE_ERROR'));
   } finally {
     isSaving.value = false;
@@ -254,30 +215,36 @@ onBeforeUnmount(() => {
           {{ t('CAPTAIN.AI_SETTINGS.DESCRIPTION') }}
         </p>
 
-        <section
+        <SettingsToggleSection
+          v-model="draft.routing.ai_enabled"
           data-testid="ai-routing"
-          class="flex flex-col gap-2 rounded-xl bg-n-solid-2 p-4 outline outline-1 -outline-offset-1 outline-n-weak"
+          :header="t('CAPTAIN.AI_SETTINGS.ROUTING.ENABLED')"
+          :description="t('CAPTAIN.AI_SETTINGS.ROUTING.ENABLED_DESCRIPTION')"
+          :disabled="isSaving"
         >
-          <label
-            for="ai-settings-auto-reply-mode"
-            class="mb-0 text-heading-3 text-n-slate-12"
-          >
-            {{ t('CAPTAIN.AI_SETTINGS.ROUTING.REPLY_TIME') }}
-          </label>
-          <Select
-            id="ai-settings-auto-reply-mode"
-            v-model="draft.routing.auto_reply_mode"
-            :options="replyTimeOptions"
-            :disabled="isSaving"
-            class="w-full sm:max-w-xs"
-          />
-          <p
-            v-if="!hasWorkspaceSchedule"
-            class="mb-0 text-body-main text-n-slate-11"
-          >
-            {{ t('CAPTAIN.AI_SETTINGS.ROUTING.SCHEDULE_REQUIRED') }}
-          </p>
-        </section>
+          <template v-if="draft.routing.ai_enabled" #editor>
+            <div class="flex flex-col gap-1">
+              <label
+                for="ai-settings-auto-reply-mode"
+                class="mb-0 text-body-main text-n-slate-12"
+              >
+                {{ t('CAPTAIN.AI_SETTINGS.ROUTING.REPLY_TIME') }}
+              </label>
+              <Select
+                id="ai-settings-auto-reply-mode"
+                v-model="draft.routing.auto_reply_mode"
+                :options="replyTimeOptions"
+                :disabled="isSaving"
+              />
+              <p
+                v-if="!hasWorkspaceSchedule"
+                class="mb-0 text-body-main text-n-slate-11"
+              >
+                {{ t('CAPTAIN.AI_SETTINGS.ROUTING.SCHEDULE_REQUIRED') }}
+              </p>
+            </div>
+          </template>
+        </SettingsToggleSection>
 
         <Banner
           v-if="serverErrors.general.length"
@@ -293,31 +260,6 @@ onBeforeUnmount(() => {
             </ul>
           </div>
         </Banner>
-
-        <UnderstandingSection
-          v-model="draft.understanding"
-          :availability="availability"
-          :errors="fieldErrors"
-          :disabled="isSaving"
-        />
-        <HandoffSection
-          v-model="draft.handoff"
-          :errors="fieldErrors"
-          :show-errors="showValidation"
-          :disabled="isSaving"
-        />
-        <ResponseSpeedSection
-          v-model="draft.conversation"
-          :errors="fieldErrors"
-          :disabled="isSaving"
-        />
-        <SafetySection
-          v-model="draft.safety"
-          :errors="fieldErrors"
-          :rule-errors="serverErrors.rules"
-          :show-errors="showValidation"
-          :disabled="isSaving"
-        />
       </div>
     </template>
   </PageLayout>

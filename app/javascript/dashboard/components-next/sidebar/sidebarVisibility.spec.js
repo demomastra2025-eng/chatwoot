@@ -135,6 +135,8 @@ describe('sidebarVisibility', () => {
         expect(
           buildSidebarVisibilityState(settings)['Campaigns:MassBroadcasts']
         ).toBe(false);
+        // Primary sections are controlled by SuperAdmin feature flags, not
+        // dashboard_sidebar_hidden_items, so filterSidebarMenuItems keeps them.
         expect(
           filterSidebarMenuItems(
             [
@@ -146,7 +148,7 @@ describe('sidebarVisibility', () => {
             ],
             settings
           ).map(item => item.name)
-        ).toEqual(['Reports']);
+        ).toEqual(['Mass broadcasts', 'Reports']);
       }
     );
 
@@ -285,9 +287,14 @@ describe('sidebarVisibility', () => {
     ).toBe(false);
   });
 
-  it('keeps settings visible and filters a hidden primary section as a whole', () => {
+  it('never hides primary sections or settings via dashboard_sidebar_hidden_items', () => {
     const items = [
       { name: 'Conversation', children: [{ name: 'Conversation:Open' }] },
+      { name: 'Captain' },
+      { name: 'Companies' },
+      { name: 'CRM' },
+      { name: 'CRM Tasks' },
+      { name: 'Scheduling' },
       { name: 'Reports' },
       { name: 'Settings', children: [{ name: 'Settings:Macros' }] },
     ];
@@ -295,12 +302,19 @@ describe('sidebarVisibility', () => {
     expect(
       filterSidebarMenuItems(
         items,
-        currentSettings(['Conversation', 'Settings', 'Settings:Macros'])
+        currentSettings([
+          'Conversation',
+          'Captain',
+          'Companies',
+          'CRM',
+          'CRM Tasks',
+          'Scheduling',
+          'Reports',
+          'Settings',
+          'Settings:Macros',
+        ])
       )
-    ).toEqual([
-      { name: 'Reports' },
-      { name: 'Settings', children: [{ name: 'Settings:Macros' }] },
-    ]);
+    ).toEqual(items);
   });
 
   it('keeps «Все» and the «Диалоги» section when every conversation list is hidden', () => {
@@ -355,7 +369,7 @@ describe('sidebarVisibility', () => {
     );
   });
 
-  it('applies the saved order after filtering and keeps notifications first', () => {
+  it('applies the saved order and keeps notifications first without hiding primary sections', () => {
     const items = [
       { name: 'Inbox' },
       { name: 'Conversation' },
@@ -377,7 +391,7 @@ describe('sidebarVisibility', () => {
           ],
         })
       ).map(item => item.name)
-    ).toEqual(['Inbox', 'Settings', 'Contacts', 'Conversation']);
+    ).toEqual(['Inbox', 'Settings', 'Contacts', 'Conversation', 'Reports']);
   });
 
   it('does not reorder nested items', () => {
@@ -615,7 +629,7 @@ describe('sidebarVisibility', () => {
     });
   });
 
-  it('hides flat Catalog:Products and Catalog:Services when Catalog is hidden', () => {
+  it('never hides Catalog:Products or Catalog:Services via dashboard_sidebar_hidden_items', () => {
     const items = [
       {
         name: 'Contacts',
@@ -636,6 +650,8 @@ describe('sidebarVisibility', () => {
     expect(filtered[0].children.map(child => child.name)).toEqual([
       'Companies',
       'All Contacts',
+      'Catalog Products',
+      'Catalog Services',
       'Duplicates',
     ]);
   });

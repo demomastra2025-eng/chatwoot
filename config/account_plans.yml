@@ -51,6 +51,7 @@ base:
     - crm_deals
     - crm_tasks
     - scheduling
+    - catalog
     # Telephony is part of the base
     - channel_voice
     - whatsapp_call

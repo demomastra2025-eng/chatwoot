@@ -493,6 +493,7 @@ ru:
       scheduling_finance: "Финансы записи"
       crm_deals: "Сделки"
       crm_tasks: "Задачи"
+      catalog: "Каталог (товары и услуги)"
       whatsapp_call: "Звонки WhatsApp"
       custom_tools: "Свои инструменты агента"
       communication_threads: "Один чат на контакт"

@@ -11,7 +11,6 @@ import {
 import { provideSidebarContext } from './provider';
 import { useAccount } from 'dashboard/composables/useAccount';
 import { usePolicy } from 'dashboard/composables/usePolicy';
-import { useKbd } from 'dashboard/composables/utils/useKbd';
 import { useUISettings } from 'dashboard/composables/useUISettings';
 import { useMapGetter } from 'dashboard/composables/store';
 import { useStore } from 'vuex';
@@ -92,7 +91,6 @@ const crmReferencesStore = useCrmReferencesStore();
 // Only the remembered conversation list status is read from ui_settings; the
 // sidebar layout itself is configured per company (see below).
 const { uiSettings } = useUISettings();
-const searchShortcut = useKbd([`$mod`, 'k']);
 const { t } = useI18n();
 const composeConversationRef = ref(null);
 const notificationPanelRef = ref(null);
@@ -225,6 +223,34 @@ const hasCrmSettingsAccess = computed(() => {
 const hasTagSettingsShortcut = computed(
   () => hasContactSettingsAccess.value && !hasSettingsAccess.value
 );
+
+const hasCaptain = computed(() => {
+  return isFeatureEnabledonAccount.value(
+    accountId.value,
+    FEATURE_FLAGS.CAPTAIN
+  );
+});
+
+const hasCampaigns = computed(() => {
+  return isFeatureEnabledonAccount.value(
+    accountId.value,
+    FEATURE_FLAGS.CAMPAIGNS
+  );
+});
+
+const hasReports = computed(() => {
+  return isFeatureEnabledonAccount.value(
+    accountId.value,
+    FEATURE_FLAGS.REPORTS
+  );
+});
+
+const hasCatalog = computed(() => {
+  return isFeatureEnabledonAccount.value(
+    accountId.value,
+    FEATURE_FLAGS.CATALOG
+  );
+});
 
 const hasCompanies = computed(() => {
   return isFeatureEnabledonAccount.value(
@@ -1163,7 +1189,7 @@ const menuItems = computed(() => {
       // Outbound is a single administrator item without a secondary column.
       // Quick replies and WhatsApp templates live in the settings hub; the
       // reminders list (former touches) is reached from Settings > Automation.
-      ...(checkPermissions(['administrator'])
+      ...(checkPermissions(['administrator']) && hasCampaigns.value
         ? [
             {
               name: 'Mass broadcasts',
@@ -1175,66 +1201,59 @@ const menuItems = computed(() => {
             },
           ]
         : []),
-      {
-        name: 'Captain',
-        icon: 'i-woot-captain',
-        label: t('CAPTAIN.NAV.GROUP'),
-        defaultChildName: 'Agents',
-        // As in aset/dev the AI children have no icons. Each agent is opened
-        // from the gallery («Агенты»); its pages are tabs, not sidebar items.
-        children: [
-          {
-            name: 'Agents',
-            visibilityKey: 'Captain:Agents',
-            label: t('CAPTAIN.NAV.AGENTS'),
-            activeOn: ['captain_agents_index', 'captain_agent_show'],
-            to: accountScopedRoute('captain_agents_index'),
-          },
-          {
-            name: 'Knowledge Base',
-            visibilityKey: 'Captain:FAQs',
-            label: t('CAPTAIN.NAV.KNOWLEDGE'),
-            activeOn: [
-              'captain_assistants_responses_index',
-              'captain_assistants_responses_pending',
-            ],
-            to: accountScopedRoute('captain_assistants_responses_index'),
-          },
-          {
-            name: 'Documents',
-            visibilityKey: 'Captain:Documents',
-            label: t('CAPTAIN.NAV.DOCUMENTS'),
-            activeOn: ['captain_assistants_documents_index'],
-            to: accountScopedRoute('captain_assistants_documents_index'),
-          },
-          ...(checkPermissions(['administrator'])
-            ? [
+      ...(hasCaptain.value
+        ? [
+            {
+              name: 'Captain',
+              icon: 'i-woot-captain',
+              label: t('CAPTAIN.NAV.GROUP'),
+              defaultChildName: 'Agents',
+              // As in aset/dev the AI children have no icons. Each agent is opened
+              // from the gallery («Агенты»); its pages are tabs, not sidebar items.
+              children: [
                 {
-                  name: 'AI Settings',
-                  visibilityKey: 'Captain:AiSettings',
-                  label: t('CAPTAIN.NAV.SETTINGS'),
-                  activeOn: ['captain_ai_settings_index'],
-                  to: accountScopedRoute('captain_ai_settings_index'),
+                  name: 'Agents',
+                  visibilityKey: 'Captain:Agents',
+                  label: t('CAPTAIN.NAV.AGENTS'),
+                  activeOn: ['captain_agents_index', 'captain_agent_show'],
+                  to: accountScopedRoute('captain_agents_index'),
                 },
-              ]
-            : []),
-          ...(hasCaptainToolsAccess.value
-            ? [
                 {
-                  name: 'Tools',
-                  visibilityKey: 'Captain:Tools',
-                  label: t('CAPTAIN.NAV.TOOLS'),
-                  activeOn: ['captain_tools_index'],
-                  to: accountScopedRoute('captain_tools_index'),
+                  name: 'Knowledge Base',
+                  visibilityKey: 'Captain:FAQs',
+                  label: t('CAPTAIN.NAV.KNOWLEDGE'),
+                  activeOn: [
+                    'captain_assistants_responses_index',
+                    'captain_assistants_responses_pending',
+                  ],
+                  to: accountScopedRoute('captain_assistants_responses_index'),
                 },
-              ]
-            : []),
-        ],
-      },
+                {
+                  name: 'Documents',
+                  visibilityKey: 'Captain:Documents',
+                  label: t('CAPTAIN.NAV.DOCUMENTS'),
+                  activeOn: ['captain_assistants_documents_index'],
+                  to: accountScopedRoute('captain_assistants_documents_index'),
+                },
+                ...(hasCaptainToolsAccess.value
+                  ? [
+                      {
+                        name: 'Tools',
+                        visibilityKey: 'Captain:Tools',
+                        label: t('CAPTAIN.NAV.TOOLS'),
+                        activeOn: ['captain_tools_index'],
+                        to: accountScopedRoute('captain_tools_index'),
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ]
+        : []),
       {
         name: 'Contacts',
         label: t(
-          hasCompanies.value || hasSettingsAccess.value
+          hasCompanies.value || (hasSettingsAccess.value && hasCatalog.value)
             ? 'SIDEBAR.CLIENTS'
             : 'SIDEBAR.CONTACTS'
         ),
@@ -1247,7 +1266,9 @@ const menuItems = computed(() => {
           'contacts_dashboard_labels_index',
           'contacts_edit_label',
           ...(hasCompanies.value ? COMPANY_ACTIVE_ROUTE_NAMES : []),
-          ...(hasSettingsAccess.value ? CATALOG_ACTIVE_ROUTE_NAMES : []),
+          ...(hasSettingsAccess.value && hasCatalog.value
+            ? CATALOG_ACTIVE_ROUTE_NAMES
+            : []),
         ],
         icon: 'i-lucide-database',
         defaultChildName: 'All Contacts',
@@ -1270,7 +1291,7 @@ const menuItems = computed(() => {
             ),
             activeOn: ['contacts_dashboard_index', 'contacts_edit'],
           },
-          ...(hasSettingsAccess.value
+          ...(hasSettingsAccess.value && hasCatalog.value
             ? [
                 {
                   name: 'Catalog Products',
@@ -1354,88 +1375,104 @@ const menuItems = computed(() => {
             : []),
         ],
       },
-      {
-        name: 'CRM',
-        label: t('SIDEBAR.PIPELINES'),
-        icon: 'i-lucide-briefcase-business',
-        to: accountScopedRoute('crm_deals_index'),
-        activeOn: [
-          'crm_deals_index',
-          'crm_deal_show',
-          'crm_settings_index',
-          'lead_forms_index',
-        ],
-      },
-      {
-        name: 'CRM Tasks',
-        label: t('SIDEBAR.CRM_TASKS'),
-        icon: 'i-lucide-list-todo',
-        count: crmTaskBadge.value.count,
-        countClass: (() => {
-          const ringClass = isEffectivelyCollapsed.value
-            ? 'ring-2 ring-n-rail-bg'
-            : 'ring-2 ring-n-solid-2';
-          if (crmTaskBadge.value.urgent) {
-            return `rounded-full bg-n-ruby-9 px-1 text-white ${ringClass}`;
-          }
-          return isEffectivelyCollapsed.value
-            ? `rounded-full bg-n-blue-9 px-1 text-white ${ringClass}`
-            : `rounded-full bg-n-blue-3 px-1 text-n-blue-11 ${ringClass}`;
-        })(),
-        to: accountScopedRoute('crm_tasks_index'),
-        activeOn: ['crm_tasks_index'],
-      },
-      {
-        name: 'Scheduling',
-        label: t('SIDEBAR.SCHEDULING'),
-        icon: 'i-lucide-calendar-clock',
-        to: accountScopedRoute('scheduling_calendar'),
-        activeOn: [
-          'scheduling_calendar',
-          'scheduling_appointment_show',
-          'scheduling_resources',
-          'scheduling_settings_index',
-          'scheduling_exceptions',
-        ],
-      },
-      {
-        name: 'Reports',
-        label: t('SIDEBAR.REPORTS'),
-        icon: 'i-lucide-chart-spline',
-        defaultChildName: 'Report Overview',
-        children: [
-          {
-            name: 'Report Overview',
-            label: t('REPORT_GROUPS.OVERVIEW'),
-            to: accountScopedRoute('account_overview_reports'),
-            activeOn: ['account_overview_reports'],
-          },
-          {
-            name: 'Reports Sales',
-            label: t('REPORT_GROUPS.SALES'),
-            to: accountScopedRoute('sales_reports'),
-            activeOn: ['sales_reports', 'deal_reports', 'lead_reports'],
-          },
-          {
-            name: 'Report Conversation',
-            label: t('REPORT_GROUPS.CHATS'),
-            to: accountScopedRoute('conversation_reports'),
-            activeOn: ['conversation_reports', 'call_reports'],
-          },
-          {
-            name: 'Reports Agent',
-            label: t('REPORT_GROUPS.TEAM'),
-            to: accountScopedRoute('agent_reports_index'),
-            activeOn: ['agent_reports_index', 'agent_reports_show'],
-          },
-          {
-            name: 'Reports Bot',
-            label: t('REPORT_GROUPS.AI'),
-            to: accountScopedRoute('bot_reports'),
-            activeOn: ['bot_reports'],
-          },
-        ],
-      },
+      ...(hasCrmDeals.value
+        ? [
+            {
+              name: 'CRM',
+              label: t('SIDEBAR.PIPELINES'),
+              icon: 'i-lucide-briefcase-business',
+              to: accountScopedRoute('crm_deals_index'),
+              activeOn: [
+                'crm_deals_index',
+                'crm_deal_show',
+                'crm_settings_index',
+                'lead_forms_index',
+              ],
+            },
+          ]
+        : []),
+      ...(hasCrmTasks.value
+        ? [
+            {
+              name: 'CRM Tasks',
+              label: t('SIDEBAR.CRM_TASKS'),
+              icon: 'i-lucide-list-todo',
+              count: crmTaskBadge.value.count,
+              countClass: (() => {
+                const ringClass = isEffectivelyCollapsed.value
+                  ? 'ring-2 ring-n-rail-bg'
+                  : 'ring-2 ring-n-solid-2';
+                if (crmTaskBadge.value.urgent) {
+                  return `rounded-full bg-n-ruby-9 px-1 text-white ${ringClass}`;
+                }
+                return isEffectivelyCollapsed.value
+                  ? `rounded-full bg-n-blue-9 px-1 text-white ${ringClass}`
+                  : `rounded-full bg-n-blue-3 px-1 text-n-blue-11 ${ringClass}`;
+              })(),
+              to: accountScopedRoute('crm_tasks_index'),
+              activeOn: ['crm_tasks_index'],
+            },
+          ]
+        : []),
+      ...(hasSchedulingSettings.value
+        ? [
+            {
+              name: 'Scheduling',
+              label: t('SIDEBAR.SCHEDULING'),
+              icon: 'i-lucide-calendar-clock',
+              to: accountScopedRoute('scheduling_calendar'),
+              activeOn: [
+                'scheduling_calendar',
+                'scheduling_appointment_show',
+                'scheduling_resources',
+                'scheduling_settings_index',
+                'scheduling_exceptions',
+              ],
+            },
+          ]
+        : []),
+      ...(hasReports.value
+        ? [
+            {
+              name: 'Reports',
+              label: t('SIDEBAR.REPORTS'),
+              icon: 'i-lucide-chart-spline',
+              defaultChildName: 'Report Overview',
+              children: [
+                {
+                  name: 'Report Overview',
+                  label: t('REPORT_GROUPS.OVERVIEW'),
+                  to: accountScopedRoute('account_overview_reports'),
+                  activeOn: ['account_overview_reports'],
+                },
+                {
+                  name: 'Reports Sales',
+                  label: t('REPORT_GROUPS.SALES'),
+                  to: accountScopedRoute('sales_reports'),
+                  activeOn: ['sales_reports', 'deal_reports', 'lead_reports'],
+                },
+                {
+                  name: 'Report Conversation',
+                  label: t('REPORT_GROUPS.CHATS'),
+                  to: accountScopedRoute('conversation_reports'),
+                  activeOn: ['conversation_reports', 'call_reports'],
+                },
+                {
+                  name: 'Reports Agent',
+                  label: t('REPORT_GROUPS.TEAM'),
+                  to: accountScopedRoute('agent_reports_index'),
+                  activeOn: ['agent_reports_index', 'agent_reports_show'],
+                },
+                {
+                  name: 'Reports Bot',
+                  label: t('REPORT_GROUPS.AI'),
+                  to: accountScopedRoute('bot_reports'),
+                  activeOn: ['bot_reports'],
+                },
+              ],
+            },
+          ]
+        : []),
       ...(hasSettingsAccess.value ||
       hasCrmSettingsAccess.value ||
       checkPermissions(['report_manage'])
@@ -1785,37 +1822,6 @@ const desktopSidebarWidth = computed(() => {
               @show-create-account-modal="emit('showCreateAccountModal')"
             />
           </template>
-        </div>
-        <div
-          class="flex gap-2"
-          :class="isEffectivelyCollapsed ? 'flex-col items-center' : 'px-2'"
-        >
-          <RouterLink
-            v-if="!isEffectivelyCollapsed"
-            :to="{ name: 'search' }"
-            class="flex gap-2 items-center px-2 py-1 w-full h-7 rounded-lg outline outline-1 outline-n-weak bg-n-button-color transition-all duration-100 ease-out"
-          >
-            <span
-              class="flex-shrink-0 i-lucide-search size-4 text-n-slate-10"
-            />
-            <span class="flex-grow text-start text-n-slate-10">
-              {{ t('COMBOBOX.SEARCH_PLACEHOLDER') }}
-            </span>
-            <span
-              class="hidden tracking-wide pointer-events-none select-none text-n-slate-10"
-            >
-              {{ searchShortcut }}
-            </span>
-          </RouterLink>
-          <RouterLink
-            v-else
-            :to="{ name: 'search' }"
-            class="inline-flex size-9 items-center justify-center rounded-lg bg-n-rail-surface text-n-rail-muted ring-1 ring-inset ring-n-rail-border transition-colors duration-150 hover:bg-n-rail-hover hover:text-n-rail-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
-            :aria-label="t('COMBOBOX.SEARCH_PLACEHOLDER')"
-            :title="t('COMBOBOX.SEARCH_PLACEHOLDER')"
-          >
-            <span class="i-lucide-search size-4" />
-          </RouterLink>
         </div>
       </section>
       <nav

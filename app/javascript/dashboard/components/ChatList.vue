@@ -2962,6 +2962,7 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
       :has-applied-filters="hasAppliedFilters"
       :has-active-folders="hasActiveFolders"
       :is-on-expanded-layout="isOnExpandedLayout"
+      :is-filter-open="showAdvancedFilters"
       :active-unread-only="activeUnreadOnly"
       :active-awaiting-reply-only="activeAwaitingReplyOnly"
       :awaiting-reply-count="awaitingReplyCount"

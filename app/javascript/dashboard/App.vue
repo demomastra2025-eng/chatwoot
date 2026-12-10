@@ -4,7 +4,6 @@ import LoadingState from './components/widgets/LoadingState.vue';
 import NetworkNotification from './components/NetworkNotification.vue';
 import StatusBanner from './components/app/StatusBanner.vue';
 import PendingEmailVerificationBanner from './components/app/PendingEmailVerificationBanner.vue';
-import WhatsappUsageBanner from './components/app/WhatsappUsageBanner.vue';
 import StorageUsageBanner from './components/app/StorageUsageBanner.vue';
 import vueActionCable from './helper/actionCable';
 import AuthAPI from './api/auth';
@@ -34,7 +33,6 @@ export default {
     StatusBanner,
     WootSnackbarBox,
     PendingEmailVerificationBanner,
-    WhatsappUsageBanner,
     StorageUsageBanner,
   },
   setup() {
@@ -167,7 +165,6 @@ export default {
     class="flex flex-col w-full h-full min-h-0 overflow-hidden bg-n-background"
     :dir="isRTL ? 'rtl' : 'ltr'"
   >
-    <WhatsappUsageBanner v-if="currentAccountId" />
     <StorageUsageBanner v-if="currentAccountId" />
     <!-- Onelink intentionally hides the global update banner in the app chrome. -->
     <StatusBanner />

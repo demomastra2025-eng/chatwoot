@@ -69,7 +69,7 @@ const preset = ref('30d');
 const customFrom = ref('');
 const customTo = ref('');
 const selectedAssistantId = ref('all');
-const tableMode = ref(canInspectPrompts.value ? 'agents' : 'reasons');
+const tableMode = ref('reasons');
 
 const report = ref({});
 const isLoading = ref(false);
@@ -444,11 +444,11 @@ const funnelChartConfig = computed(() => {
 const formatChartValue = val => formatNumber(val, localeCode.value);
 
 const tableModeOptions = computed(() => [
+  { value: 'reasons', label: t('REPORTS_V2.AI.TABLE.MODE_REASONS') },
+  { value: 'quality', label: t('REPORTS_V2.AI.TABLE.MODE_QUALITY') },
   ...(canInspectPrompts.value
     ? [{ value: 'agents', label: t('REPORTS_V2.AI.TABLE.MODE_AGENTS') }]
     : []),
-  { value: 'reasons', label: t('REPORTS_V2.AI.TABLE.MODE_REASONS') },
-  { value: 'quality', label: t('REPORTS_V2.AI.TABLE.MODE_QUALITY') },
 ]);
 
 watch(canInspectPrompts, allowed => {

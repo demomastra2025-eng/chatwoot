@@ -108,28 +108,28 @@ describe('captain routes', () => {
       expect(mocks.dispatch).not.toHaveBeenCalled();
     });
 
-    it('keeps captain_channels_index as an administrator page', () => {
+    it('keeps captain_channels_index as a safe redirect to captain_agents_index', () => {
       const route = findRoute('captain_channels_index');
 
       expect(route.path).toBe('/app/accounts/:accountId/captain/channels');
-      expect(route.component).toBeTypeOf('function');
+      expect(route.redirect).toBeTypeOf('function');
       expect(route.meta.permissions).toEqual(['administrator']);
       expect(route.meta.featureFlag).toBe(FEATURE_FLAGS.CAPTAIN);
     });
 
-    it('keeps captain_ai_settings_index as an administrator page', () => {
+    it('keeps captain_ai_settings_index as a safe redirect to captain_agents_index', () => {
       const route = findRoute('captain_ai_settings_index');
 
       expect(route.path).toBe('/app/accounts/:accountId/captain/settings');
-      expect(route.component).toBeTypeOf('function');
+      expect(route.redirect).toBeTypeOf('function');
     });
 
     it.each([
       [`${BASE}/agents`, 'captain_agents_index'],
       [`${BASE}/agents/2`, 'captain_agent_show'],
       [`${BASE}/playground`, 'captain_agents_index'],
-      [`${BASE}/channels`, 'captain_channels_index'],
-      [`${BASE}/settings`, 'captain_ai_settings_index'],
+      [`${BASE}/channels`, 'captain_agents_index'],
+      [`${BASE}/settings`, 'captain_agents_index'],
       [`${BASE}/faqs`, 'captain_assistants_responses_index'],
       [`${BASE}/faqs/pending`, 'captain_assistants_responses_pending'],
       [`${BASE}/documents`, 'captain_assistants_documents_index'],
@@ -213,26 +213,22 @@ describe('captain routes', () => {
       expect(route.query).toEqual({ tab: 'follow-ups' });
     });
 
-    it.each([
-      ['settings/guardrails', '#safety'],
-      ['outcomes', '#handoff'],
-    ])(
-      'redirects retired AI settings route /:assistantId/%s to the settings section',
-      async (page, hash) => {
+    it.each(['settings/guardrails', 'outcomes'])(
+      'redirects retired AI settings route /:assistantId/%s to captain_agents_index',
+      async page => {
         const route = await open(`${BASE}/2/${page}?source=legacy`);
 
-        expect(route.name).toBe('captain_ai_settings_index');
-        expect(route.hash).toBe(hash);
+        expect(route.name).toBe('captain_agents_index');
         expect(route.query).toEqual({ source: 'legacy' });
       }
     );
 
     it.each(['channels', 'inboxes'])(
-      'redirects /:assistantId/%s to the channels settings',
+      'redirects /:assistantId/%s to the unified AI agent page',
       async page => {
         const route = await open(`${BASE}/2/${page}`);
 
-        expect(route.name).toBe('captain_channels_index');
+        expect(route.name).toBe('captain_agents_index');
       }
     );
 
@@ -280,7 +276,7 @@ describe('captain routes', () => {
       ['knowledge_base', 'captain_assistants_responses_index'],
       ['documents', 'captain_assistants_documents_index'],
       ['tools', 'captain_tools_index'],
-      ['channels', 'captain_channels_index'],
+      ['channels', 'captain_agents_index'],
       [
         'captain_assistants_responses_index',
         'captain_assistants_responses_index',

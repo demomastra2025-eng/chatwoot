@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useMediaQuery } from '@vueuse/core';
 import Draggable from 'vuedraggable';
@@ -154,11 +154,127 @@ const formatDateLabel = task => {
 
 const activityTypeMeta = task =>
   (props.taskTypeResolver || fallbackTaskTypeResolver.value)(task);
+
+const boardScrollContainer = ref(null);
+const sentinelElements = new Map();
+const intersectingBuckets = new Set();
+const lastAutoLoadSignature = new Map();
+let sentinelObserver = null;
+
+const bucketLoadSignature = bucketKey => {
+  const meta = props.bucketMeta[bucketKey];
+  const bucketTasks = groupedTasks.value[bucketKey] || [];
+  const lastTaskId = bucketTasks[bucketTasks.length - 1]?.id ?? '';
+  return `${Number(meta?.page || 1)}:${Number(meta?.count || 0)}:${bucketTasks.length}:${lastTaskId}`;
+};
+
+const tryAutoLoadBucket = bucketKey => {
+  const meta = props.bucketMeta[bucketKey];
+  if (
+    !meta?.hasMore ||
+    props.bucketLoading[bucketKey] ||
+    props.bucketLoadFailed[bucketKey]
+  ) {
+    return;
+  }
+
+  const signature = bucketLoadSignature(bucketKey);
+  if (lastAutoLoadSignature.get(bucketKey) === signature) return;
+
+  lastAutoLoadSignature.set(bucketKey, signature);
+  emit('loadMore', bucketKey);
+};
+
+const handleRetryLoadMore = bucketKey => {
+  lastAutoLoadSignature.delete(bucketKey);
+  emit('loadMore', bucketKey);
+};
+
+const setSentinelRef = (bucketKey, el) => {
+  const prevEl = sentinelElements.get(bucketKey);
+  if (prevEl === el) return;
+
+  if (prevEl) {
+    sentinelObserver?.unobserve(prevEl);
+    sentinelElements.delete(bucketKey);
+  }
+
+  if (el) {
+    sentinelElements.set(bucketKey, el);
+    sentinelObserver?.observe(el);
+  } else {
+    intersectingBuckets.delete(bucketKey);
+  }
+};
+
+watch(
+  [
+    () => props.bucketLoading,
+    () => props.bucketLoadFailed,
+    () => props.bucketMeta,
+    () => props.tasks,
+  ],
+  () => {
+    Array.from(lastAutoLoadSignature.keys()).forEach(bucketKey => {
+      if (
+        !props.bucketMeta[bucketKey]?.hasMore ||
+        props.bucketLoadFailed[bucketKey]
+      ) {
+        lastAutoLoadSignature.delete(bucketKey);
+      }
+    });
+
+    intersectingBuckets.forEach(bucketKey => {
+      tryAutoLoadBucket(bucketKey);
+    });
+  },
+  { deep: true, flush: 'post' }
+);
+
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined') return;
+
+  sentinelObserver = new IntersectionObserver(
+    entries => {
+      entries.forEach(entry => {
+        const bucketKey = entry.target?.dataset?.bucketKey;
+        if (!bucketKey) return;
+
+        if (entry.isIntersecting) {
+          intersectingBuckets.add(bucketKey);
+          tryAutoLoadBucket(bucketKey);
+        } else {
+          intersectingBuckets.delete(bucketKey);
+        }
+      });
+    },
+    {
+      root: boardScrollContainer.value,
+      rootMargin: '0px 0px 240px 0px',
+      threshold: 0,
+    }
+  );
+
+  sentinelElements.forEach(el => sentinelObserver.observe(el));
+});
+
+onBeforeUnmount(() => {
+  sentinelObserver?.disconnect();
+  sentinelObserver = null;
+  sentinelElements.clear();
+  intersectingBuckets.clear();
+  lastAutoLoadSignature.clear();
+});
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col overflow-auto px-1 pb-2">
-    <div class="mx-auto flex w-max min-h-full items-stretch gap-3 py-1">
+  <div
+    ref="boardScrollContainer"
+    class="flex h-full min-h-0 flex-col overflow-auto px-1 pb-2"
+  >
+    <div
+      class="mx-auto flex w-max min-h-full shrink-0 items-stretch gap-3 py-1"
+    >
       <section
         v-for="column in boardColumns"
         :key="column.key"
@@ -166,7 +282,7 @@ const activityTypeMeta = task =>
         class="crm-task-board-column rounded-xl bg-n-slate-3/40 flex min-h-full w-[18rem] shrink-0 self-stretch flex-col overflow-visible"
       >
         <header
-          class="sticky top-0 z-10 bg-n-background/95 px-3 pt-3 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-background/80"
+          class="sticky top-0 z-10 shrink-0 bg-n-background/95 px-3 pt-3 pb-1.5 backdrop-blur supports-[backdrop-filter]:bg-n-background/80"
         >
           <div class="flex items-center justify-between gap-3">
             <h3 class="mb-0 truncate text-sm font-semibold text-n-slate-12">
@@ -188,7 +304,7 @@ const activityTypeMeta = task =>
           :list="groupedTasks[column.key]"
           :disabled="!canManage"
           :animation="prefersReducedMotion ? 0 : 180"
-          class="flex min-w-0 min-h-[5rem] flex-col gap-3 px-3 pb-3 pt-1.5"
+          class="flex min-w-0 min-h-[5rem] shrink-0 flex-col gap-3 px-3 pb-3 pt-1.5"
           ghost-class="crm-task-board-card-ghost"
           group="crm-task-time-buckets"
           item-key="id"
@@ -196,7 +312,7 @@ const activityTypeMeta = task =>
         >
           <template #item="{ element: task }">
             <article
-              class="min-w-0 max-w-full overflow-hidden cursor-grab rounded-xl bg-n-solid-2 px-2.5 py-2 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-strong active:cursor-grabbing motion-reduce:transition-none"
+              class="min-w-0 max-w-full shrink-0 overflow-hidden cursor-grab rounded-xl bg-n-solid-2 px-2.5 py-2 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-strong active:cursor-grabbing motion-reduce:transition-none"
               @click="emit('selectTask', task)"
             >
               <div class="flex min-w-0 overflow-hidden items-start gap-2">
@@ -272,7 +388,7 @@ const activityTypeMeta = task =>
         </Draggable>
         <p
           v-if="column.totalCount === 0"
-          class="mx-3 mb-3 rounded-md border border-dashed border-n-weak px-3 py-4 text-center text-xs text-n-slate-10"
+          class="mx-3 mb-3 shrink-0 rounded-md border border-dashed border-n-weak px-3 py-4 text-center text-xs text-n-slate-10"
           data-test="empty-task-bucket"
         >
           {{
@@ -283,23 +399,37 @@ const activityTypeMeta = task =>
             )
           }}
         </p>
-        <button
-          v-if="column.hasMore"
-          type="button"
-          class="mx-3 mb-3 rounded-md border border-n-weak bg-n-surface-1 px-3 py-2 text-xs font-medium text-n-slate-11 hover:bg-n-alpha-black2 disabled:cursor-wait disabled:opacity-60"
+        <div
+          v-if="column.hasMore && column.loading"
+          class="mx-3 mb-3 flex shrink-0 items-center justify-center gap-1.5 py-2 text-xs text-n-slate-10"
+          role="status"
           aria-live="polite"
-          :aria-busy="column.loading"
-          :disabled="column.loading"
-          @click="emit('loadMore', column.key)"
+          aria-busy="true"
+          data-test="task-bucket-loading"
         >
-          {{
-            column.loading
-              ? $t('CRM.TASKS.LOADING_MORE')
-              : column.loadFailed
-                ? $t('CRM.TASKS.RETRY_LOAD')
-                : $t('CRM.TASKS.LOAD_MORE')
-          }}
+          <span
+            class="i-lucide-loader-circle size-3.5 animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+          <span>{{ $t('CRM.TASKS.LOADING_MORE') }}</span>
+        </div>
+        <button
+          v-else-if="column.hasMore && column.loadFailed"
+          type="button"
+          class="mx-3 mb-3 shrink-0 rounded-md border border-n-weak bg-n-surface-1 px-3 py-2 text-xs font-medium text-n-slate-11 hover:bg-n-alpha-black2"
+          data-test="task-bucket-retry"
+          @click="handleRetryLoadMore(column.key)"
+        >
+          {{ $t('CRM.TASKS.RETRY_LOAD') }}
         </button>
+        <div
+          v-if="column.hasMore && !column.loadFailed"
+          :ref="el => setSentinelRef(column.key, el)"
+          :data-bucket-key="column.key"
+          data-test="task-bucket-sentinel"
+          class="h-px w-full shrink-0"
+          aria-hidden="true"
+        />
       </section>
     </div>
   </div>

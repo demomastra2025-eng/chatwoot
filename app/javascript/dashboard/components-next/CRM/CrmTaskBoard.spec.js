@@ -75,23 +75,107 @@ describe('CrmTaskBoard', () => {
     expect(colorBars[1].classes()).toContain('bg-n-slate-5');
   });
 
-  it('shows authoritative bucket totals and requests the next bucket page', async () => {
+  it('shows authoritative bucket totals and auto-loads the next bucket page via IntersectionObserver without a manual load-more button', async () => {
+    const observers = [];
+    const OriginalIntersectionObserver = global.IntersectionObserver;
+    global.IntersectionObserver = class {
+      constructor(callback, options) {
+        this.callback = callback;
+        this.options = options;
+        this.observed = [];
+        observers.push(this);
+      }
+
+      observe(target) {
+        this.observed.push(target);
+      }
+
+      unobserve(target) {
+        this.observed = this.observed.filter(el => el !== target);
+      }
+
+      disconnect() {
+        this.observed = [];
+      }
+    };
+
+    try {
+      const now = new Date();
+      now.setHours(12, 0, 0, 0);
+      const wrapper = mountBoard({
+        bucketMeta: {
+          today: { count: 31, hasMore: true, page: 1, perPage: 25 },
+        },
+        tasks: [{ dueAt: now.toISOString(), id: 1, title: 'Today' }],
+      });
+
+      expect(wrapper.text()).toContain('31');
+      expect(
+        wrapper
+          .findAll('button')
+          .some(button => button.text() === 'CRM.TASKS.LOAD_MORE')
+      ).toBe(false);
+
+      const sentinel = wrapper.find('[data-test="task-bucket-sentinel"]');
+      expect(sentinel.exists()).toBe(true);
+      expect(sentinel.attributes('data-bucket-key')).toBe('today');
+      expect(observers).toHaveLength(1);
+      expect(observers[0].observed).toContain(sentinel.element);
+
+      // First intersection emits loadMore once
+      observers[0].callback([
+        { isIntersecting: true, target: sentinel.element },
+      ]);
+      // Duplicate intersection for the same page/signature does not double-emit
+      observers[0].callback([
+        { isIntersecting: true, target: sentinel.element },
+      ]);
+      await wrapper.vm.$nextTick();
+
+      expect(wrapper.emitted('loadMore')).toEqual([['today']]);
+
+      // Advancing to page 2 while still intersecting triggers the next page automatically
+      await wrapper.setProps({
+        bucketLoading: { today: false },
+        bucketMeta: {
+          today: { count: 60, hasMore: true, page: 2, perPage: 25 },
+        },
+        tasks: [
+          { dueAt: now.toISOString(), id: 1, title: 'Today' },
+          { dueAt: now.toISOString(), id: 2, title: 'Today 2' },
+        ],
+      });
+      await wrapper.vm.$nextTick();
+
+      expect(wrapper.emitted('loadMore')).toEqual([['today'], ['today']]);
+      wrapper.unmount();
+    } finally {
+      global.IntersectionObserver = OriginalIntersectionObserver;
+    }
+  });
+
+  it('prevents flexbox compression on cards, draggable lists, and board row for long columns', () => {
     const now = new Date();
     now.setHours(12, 0, 0, 0);
-    const wrapper = mountBoard({
-      bucketMeta: {
-        today: { count: 26, hasMore: true, page: 1, perPage: 25 },
-      },
-      tasks: [{ dueAt: now.toISOString(), id: 1, title: 'Today' }],
-    });
+    const tasks = Array.from({ length: 31 }, (_, index) => ({
+      dueAt: now.toISOString(),
+      id: index + 1,
+      title: `Task ${index + 1}`,
+    }));
+    const wrapper = mountBoard({ tasks });
 
-    expect(wrapper.text()).toContain('26');
-    const loadMore = wrapper
-      .findAll('button')
-      .find(button => button.text() === 'CRM.TASKS.LOAD_MORE');
-    await loadMore.trigger('click');
-
-    expect(wrapper.emitted('loadMore')).toEqual([['today']]);
+    const articles = wrapper.findAll('article');
+    expect(articles).toHaveLength(31);
+    expect(
+      articles.every(article => article.classes().includes('shrink-0'))
+    ).toBe(true);
+    expect(
+      wrapper.find('.crm-task-board-column').element.parentElement.className
+    ).toContain('shrink-0');
+    expect(wrapper.findComponent({ name: 'Draggable' }).classes()).toContain(
+      'shrink-0'
+    );
+    wrapper.unmount();
   });
 
   it('keeps empty drop targets available without displaying an empty-state sentence', () => {
@@ -140,7 +224,7 @@ describe('CrmTaskBoard', () => {
     expect(wrapper.emitted('loadMore')).toEqual([['today']]);
   });
 
-  it('announces an incremental bucket load as busy', () => {
+  it('announces an incremental bucket load as busy with a compact indicator', () => {
     const wrapper = mountBoard({
       bucketLoading: { today: true },
       bucketMeta: {
@@ -148,13 +232,18 @@ describe('CrmTaskBoard', () => {
       },
     });
 
-    const loadMore = wrapper
-      .findAll('button')
-      .find(button => button.text() === 'CRM.TASKS.LOADING_MORE');
+    const loader = wrapper.find('[data-test="task-bucket-loading"]');
 
-    expect(loadMore.attributes('aria-live')).toBe('polite');
-    expect(loadMore.attributes('aria-busy')).toBe('true');
-    expect(loadMore.attributes('disabled')).toBeDefined();
+    expect(loader.exists()).toBe(true);
+    expect(loader.text()).toContain('CRM.TASKS.LOADING_MORE');
+    expect(loader.attributes('role')).toBe('status');
+    expect(loader.attributes('aria-live')).toBe('polite');
+    expect(loader.attributes('aria-busy')).toBe('true');
+    expect(
+      wrapper
+        .findAll('button')
+        .some(button => button.text() === 'CRM.TASKS.LOAD_MORE')
+    ).toBe(false);
   });
 
   it('shows week, month, and future columns only when they have tasks', () => {

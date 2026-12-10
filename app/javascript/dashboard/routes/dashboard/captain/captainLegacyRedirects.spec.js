@@ -132,22 +132,24 @@ describe('captainLegacyRedirects', () => {
   });
 
   it.each([
-    [AI_SETTINGS_SECTION_HASHES.SAFETY, '#safety'],
-    [AI_SETTINGS_SECTION_HASHES.HANDOFF, '#handoff'],
-  ])('redirects to the AI settings section %s', (hash, expectedHash) => {
-    expect(
-      redirectToAiSettings(hash)(legacyRoute({ assistantId: '2' }))
-    ).toEqual({
-      name: 'captain_ai_settings_index',
-      params: { accountId: '1' },
-      query: { source: 'legacy' },
-      hash: expectedHash,
-    });
-  });
+    AI_SETTINGS_SECTION_HASHES.SAFETY,
+    AI_SETTINGS_SECTION_HASHES.HANDOFF,
+  ])(
+    'redirects retired AI settings section %s to the unified AI overview',
+    hash => {
+      expect(
+        redirectToAiSettings(hash)(legacyRoute({ assistantId: '2' }))
+      ).toEqual({
+        name: 'captain_agents_index',
+        params: { accountId: '1' },
+        query: { source: 'legacy' },
+      });
+    }
+  );
 
-  it('redirects to the AI settings page without a section', () => {
+  it('redirects the retired AI settings route to the unified AI overview', () => {
     expect(redirectToAiSettings()(legacyRoute())).toEqual({
-      name: 'captain_ai_settings_index',
+      name: 'captain_agents_index',
       params: { accountId: '1' },
       query: { source: 'legacy' },
     });

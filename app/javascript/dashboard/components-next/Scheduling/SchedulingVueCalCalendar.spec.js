@@ -1568,4 +1568,40 @@ describe('SchedulingVueCalCalendar', () => {
       });
     });
   });
+
+  it('makes month-view appointment pills clickable without triggering createAppointment', async () => {
+    const appointment = {
+      id: 977,
+      clientName: 'Иван Петров',
+      status: 'confirmed',
+      startsAt: '2026-03-09T10:00:00Z',
+      endsAt: '2026-03-09T10:30:00Z',
+      resourceId: 11,
+      serviceNameSnapshot: 'Консультация',
+    };
+    const wrapper = mountCalendar({
+      view: 'month',
+      appointments: [appointment],
+    });
+    await nextTick();
+
+    const monthPill = wrapper.find('.scheduling-vue-cal__month-event');
+    expect(monthPill.exists()).toBe(true);
+    expect(monthPill.attributes('role')).toBe('button');
+
+    // Clicking on the month pill must NOT trigger createAppointment via cell-click
+    const vueCal = wrapper.findComponent(VueCal);
+    vueCal.vm.$emit('cellClick', {
+      cell: { start: new Date(2026, 2, 9, 0, 0) },
+      e: { target: monthPill.element },
+    });
+    expect(wrapper.emitted('createAppointment')).toBeUndefined();
+
+    // Selecting the appointment emits selectAppointment
+    vueCal.vm.$emit('eventDelayedClick', {
+      event: { background: false, appointment },
+      e: { target: monthPill.element },
+    });
+    expect(wrapper.emitted('selectAppointment')).toEqual([[appointment]]);
+  });
 });

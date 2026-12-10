@@ -23,6 +23,7 @@ const schedulingAdminMeta = {
 };
 
 const catalogAdminMeta = {
+  featureFlag: FEATURE_FLAGS.CATALOG,
   permissions: ['administrator', 'agent', 'custom_role'],
 };
 

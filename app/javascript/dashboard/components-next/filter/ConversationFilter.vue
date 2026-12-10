@@ -129,21 +129,38 @@ const outsideClickHandler = [
 <template>
   <div
     v-on-click-outside="outsideClickHandler"
-    class="z-40 max-w-3xl lg:w-[750px] overflow-visible w-full border border-n-weak bg-n-alpha-3 backdrop-blur-[100px] shadow-lg rounded-xl p-6 grid gap-6"
+    data-testid="conversation-filter-popover"
+    role="dialog"
+    :aria-label="filterModalHeaderTitle"
+    class="z-40 w-[min(600px,calc(100vw-2rem))] overflow-visible border border-n-weak bg-n-solid-2/95 backdrop-blur-xl shadow-lg rounded-xl p-3.5 grid gap-3"
+    @keydown.escape.stop.prevent="emit('close')"
   >
-    <h3 class="text-base font-medium leading-6 text-n-slate-12">
-      {{ filterModalHeaderTitle }}
-    </h3>
+    <div class="flex items-center justify-between gap-2">
+      <h3 class="text-sm font-medium leading-5 text-n-slate-12">
+        {{ filterModalHeaderTitle }}
+      </h3>
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        color="slate"
+        icon="i-lucide-x"
+        data-testid="conversation-filter-close"
+        :aria-label="t('FILTER.CANCEL_BUTTON_LABEL')"
+        @click="emit('close')"
+      />
+    </div>
     <div v-if="props.isFolderView">
-      <div class="border-b border-n-weak pb-6">
+      <div class="border-b border-n-weak pb-3">
         <Input
           v-model="folderNameLocal"
+          size="sm"
           :label="t('FILTER.FOLDER_LABEL')"
           :placeholder="t('FILTER.INPUT_PLACEHOLDER')"
         />
       </div>
     </div>
-    <ul class="grid gap-4 list-none">
+    <ul class="grid gap-2 list-none">
       <template v-for="(filter, index) in filters" :key="filter.id">
         <ConditionRow
           v-if="index === 0"
@@ -170,25 +187,39 @@ const outsideClickHandler = [
         />
       </template>
     </ul>
-    <div class="flex gap-2 justify-between">
-      <Button sm ghost blue @click="addFilter">
+    <div
+      class="flex items-center justify-between gap-2 border-t border-n-weak pt-2.5"
+    >
+      <Button
+        size="xs"
+        variant="ghost"
+        color="blue"
+        icon="i-lucide-plus"
+        @click="addFilter"
+      >
         {{ $t('FILTER.ADD_NEW_FILTER') }}
       </Button>
-      <div class="flex gap-2">
-        <Button sm faded slate @click="resetFilter">
+      <div class="flex items-center gap-1.5">
+        <Button size="xs" variant="faded" color="slate" @click="resetFilter">
           {{ t('FILTER.CLEAR_BUTTON_LABEL') }}
         </Button>
         <Button
           v-if="isFolderView"
-          sm
-          solid
-          blue
+          size="xs"
+          variant="solid"
+          color="blue"
           :disabled="!folderNameLocal"
           @click="updateSavedCustomViews"
         >
           {{ t('FILTER.UPDATE_BUTTON_LABEL') }}
         </Button>
-        <Button v-else sm solid blue @click="validateAndSubmit">
+        <Button
+          v-else
+          size="xs"
+          variant="solid"
+          color="blue"
+          @click="validateAndSubmit"
+        >
           {{ t('FILTER.SUBMIT_BUTTON_LABEL') }}
         </Button>
       </div>

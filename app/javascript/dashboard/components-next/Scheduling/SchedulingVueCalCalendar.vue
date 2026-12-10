@@ -1518,6 +1518,14 @@ const handleCellClick = payload => {
     return;
   }
 
+  if (
+    payload?.e?.target?.closest?.(
+      '.scheduling-vue-cal__month-event, .scheduling-vue-cal__event-card'
+    )
+  ) {
+    return;
+  }
+
   if (props.view === 'month') {
     const monthPayload = defaultCreatePayload(payload.cell.start);
     if (!monthPayload) {
@@ -2994,6 +3002,11 @@ const handleCalendarReady = async () => {
   .scheduling-vue-cal__event-header {
     justify-content: center;
   }
+}
+
+.scheduling-vue-cal__month-event {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 .scheduling-vue-cal__month-event--muted {

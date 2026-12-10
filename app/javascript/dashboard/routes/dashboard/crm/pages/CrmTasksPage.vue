@@ -156,6 +156,10 @@ const boardBucketLoadFailed = ref({});
 const boardAsOf = ref(null);
 const isLoadingMoreTasks = ref(false);
 const calendarLoadMoreFailed = ref(false);
+const calendarLoadMoreSentinelRef = ref(null);
+let calendarLoadMoreObserver = null;
+let calendarSentinelIntersecting = false;
+let lastCalendarAutoLoadSignature = '';
 const dealOptions = ref([]);
 const contactOptions = ref([]);
 const appointmentOptions = ref([]);
@@ -2286,6 +2290,33 @@ const loadMoreCalendarTasks = async () => {
   }
 };
 
+const calendarLoadSignature = () => {
+  const lastTaskId = tasks.value[tasks.value.length - 1]?.id ?? '';
+  return `${Number(tasksMeta.value.page || 1)}:${Number(tasksMeta.value.count || 0)}:${tasks.value.length}:${lastTaskId}`;
+};
+
+const tryAutoLoadCalendarTasks = () => {
+  if (
+    currentPresentation.value !== 'calendar' ||
+    !tasksMeta.value.hasMore ||
+    isLoadingMoreTasks.value ||
+    calendarLoadMoreFailed.value
+  ) {
+    return;
+  }
+
+  const signature = calendarLoadSignature();
+  if (lastCalendarAutoLoadSignature === signature) return;
+
+  lastCalendarAutoLoadSignature = signature;
+  loadMoreCalendarTasks();
+};
+
+const retryLoadMoreCalendarTasks = () => {
+  lastCalendarAutoLoadSignature = '';
+  loadMoreCalendarTasks();
+};
+
 const loadMoreBoardBucket = async timeBucket => {
   const currentMeta = boardBucketMeta.value[timeBucket];
   if (
@@ -3043,7 +3074,61 @@ onMounted(async () => {
   await initializeTasksPage();
 });
 
+watch(
+  calendarLoadMoreSentinelRef,
+  (el, prevEl) => {
+    if (prevEl) {
+      calendarLoadMoreObserver?.unobserve(prevEl);
+      calendarSentinelIntersecting = false;
+    }
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+
+    if (!calendarLoadMoreObserver) {
+      calendarLoadMoreObserver = new IntersectionObserver(
+        entries => {
+          const isIntersecting = entries.some(entry => entry.isIntersecting);
+          calendarSentinelIntersecting = isIntersecting;
+          if (isIntersecting) {
+            tryAutoLoadCalendarTasks();
+          }
+        },
+        { rootMargin: '0px 0px 240px 0px', threshold: 0 }
+      );
+    }
+
+    calendarLoadMoreObserver.observe(el);
+  },
+  { flush: 'post' }
+);
+
+watch(
+  [
+    () => currentPresentation.value,
+    () => isLoadingMoreTasks.value,
+    () => calendarLoadMoreFailed.value,
+    () => tasksMeta.value,
+    () => tasks.value.length,
+  ],
+  () => {
+    if (
+      currentPresentation.value !== 'calendar' ||
+      !tasksMeta.value.hasMore ||
+      calendarLoadMoreFailed.value
+    ) {
+      lastCalendarAutoLoadSignature = '';
+    }
+    if (calendarSentinelIntersecting) {
+      tryAutoLoadCalendarTasks();
+    }
+  },
+  { deep: true, flush: 'post' }
+);
+
 onBeforeUnmount(() => {
+  calendarLoadMoreObserver?.disconnect();
+  calendarLoadMoreObserver = null;
+  calendarSentinelIntersecting = false;
+  lastCalendarAutoLoadSignature = '';
   taskUiActionGeneration += 1;
   taskPageInitializationGeneration += 1;
   taskEditorGeneration += 1;
@@ -3464,22 +3549,37 @@ watch(
             @complete-task="completeBoardTask"
           />
           <div
-            v-if="tasksMeta.hasMore"
-            class="flex justify-center pt-3"
+            v-if="tasksMeta.hasMore && isLoadingMoreTasks"
+            class="flex shrink-0 items-center justify-center gap-1.5 pt-3 text-xs text-n-slate-10"
+            role="status"
             aria-live="polite"
+            aria-busy="true"
+            data-test="calendar-tasks-loading"
+          >
+            <span
+              class="i-lucide-loader-circle size-3.5 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <span>{{ $t('CRM.TASKS.LOADING_MORE') }}</span>
+          </div>
+          <div
+            v-else-if="tasksMeta.hasMore && calendarLoadMoreFailed"
+            class="flex shrink-0 justify-center pt-3"
           >
             <Button
               ghost
               sm
-              :is-loading="isLoadingMoreTasks"
-              :label="
-                calendarLoadMoreFailed
-                  ? $t('CRM.TASKS.RETRY_LOAD')
-                  : $t('CRM.TASKS.LOAD_MORE')
-              "
-              @click="loadMoreCalendarTasks"
+              :label="$t('CRM.TASKS.RETRY_LOAD')"
+              @click="retryLoadMoreCalendarTasks"
             />
           </div>
+          <div
+            v-if="tasksMeta.hasMore && !calendarLoadMoreFailed"
+            ref="calendarLoadMoreSentinelRef"
+            data-test="calendar-tasks-sentinel"
+            class="h-px w-full shrink-0"
+            aria-hidden="true"
+          />
         </div>
 
         <CrmTaskBoard

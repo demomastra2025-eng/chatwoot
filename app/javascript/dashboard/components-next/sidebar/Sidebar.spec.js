@@ -162,15 +162,17 @@ const mountSidebar = async ({
   routePath = null,
   platform = false,
   enabledFeatures = [],
+  disabledFeatures = [],
   companies = true,
   isMobileSidebarOpen = false,
   navigationRouter = null,
 }) => {
-  mocks.disabledFeatures = new Set(
-    ['captain_custom_tools', 'captain_mcp_servers'].filter(
+  mocks.disabledFeatures = new Set([
+    ...['captain_custom_tools', 'captain_mcp_servers'].filter(
       flag => !enabledFeatures.includes(flag)
-    )
-  );
+    ),
+    ...disabledFeatures,
+  ]);
   if (!companies) mocks.disabledFeatures.add('companies');
   mocks.user = {
     id: 7,
@@ -429,22 +431,66 @@ describe('Sidebar', () => {
       ]);
     });
 
-    it('hides flat Products and Services when Catalog is hidden in account visibility settings', async () => {
+    it('ignores Catalog in dashboard_sidebar_hidden_items and gates Products and Services strictly via the catalog feature flag', async () => {
       mocks.accountSettings = {
-        dashboard_sidebar_hidden_items: ['Catalog'],
+        dashboard_sidebar_hidden_items: ['Catalog', 'Reports', 'Captain'],
         dashboard_sidebar_hidden_items_version: 21,
       };
-      const wrapper = await mountSidebar({
+      const enabledWrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
         routeName: 'contacts_dashboard_index',
       });
-      const lists = sidebarGroup(wrapper, 'Contacts');
+      const enabledLists = sidebarGroup(enabledWrapper, 'Contacts');
+      expect(navigationChildNames(enabledLists)).toContain('Catalog Products');
+      expect(navigationChildNames(enabledLists)).toContain('Catalog Services');
+      expect(sidebarGroup(enabledWrapper, 'Reports')).toBeDefined();
+      expect(sidebarGroup(enabledWrapper, 'Captain')).toBeDefined();
 
-      expect(navigationChildNames(lists)).toContain('Companies');
-      expect(navigationChildNames(lists)).toContain('All Contacts');
-      expect(navigationChildNames(lists)).toContain('Duplicates');
-      expect(navigationChildNames(lists)).not.toContain('Catalog Products');
-      expect(navigationChildNames(lists)).not.toContain('Catalog Services');
+      const disabledWrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'contacts_dashboard_index',
+        disabledFeatures: ['catalog'],
+      });
+      const disabledLists = sidebarGroup(disabledWrapper, 'Contacts');
+      expect(navigationChildNames(disabledLists)).toContain('Companies');
+      expect(navigationChildNames(disabledLists)).toContain('All Contacts');
+      expect(navigationChildNames(disabledLists)).toContain('Duplicates');
+      expect(navigationChildNames(disabledLists)).not.toContain(
+        'Catalog Products'
+      );
+      expect(navigationChildNames(disabledLists)).not.toContain(
+        'Catalog Services'
+      );
+    });
+
+    it('gates primary sidebar sections strictly via SuperAdmin account feature flags', async () => {
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'contacts_dashboard_index',
+        companies: false,
+        disabledFeatures: [
+          'captain_integration',
+          'campaigns',
+          'reports',
+          'crm_deals',
+          'crm_tasks',
+          'scheduling',
+          'companies',
+          'catalog',
+        ],
+      });
+
+      expect(sidebarGroup(wrapper, 'Captain')).toBeUndefined();
+      expect(sidebarGroup(wrapper, 'Mass broadcasts')).toBeUndefined();
+      expect(sidebarGroup(wrapper, 'Reports')).toBeUndefined();
+      expect(sidebarGroup(wrapper, 'CRM')).toBeUndefined();
+      expect(sidebarGroup(wrapper, 'CRM Tasks')).toBeUndefined();
+      expect(sidebarGroup(wrapper, 'Scheduling')).toBeUndefined();
+      const contacts = sidebarGroup(wrapper, 'Contacts');
+      expect(navigationChildNames(contacts)).not.toContain('Companies');
+      expect(navigationChildNames(contacts)).not.toContain('Catalog Products');
+      expect(navigationChildNames(contacts)).not.toContain('Catalog Services');
+      expect(wrapper.find('.i-lucide-search').exists()).toBe(false);
     });
 
     it('highlights Services inside Lists on both catalog_services and legacy scheduling_services routes', async () => {
@@ -545,12 +591,7 @@ describe('Sidebar', () => {
   });
 
   describe('AI group', () => {
-    const ADMIN_AI_ITEMS = [
-      'Agents',
-      'Knowledge Base',
-      'Documents',
-      'AI Settings',
-    ];
+    const ADMIN_AI_ITEMS = ['Agents', 'Knowledge Base', 'Documents'];
 
     const captainChild = (wrapper, name) =>
       sidebarGroup(wrapper, 'Captain')
@@ -605,8 +646,8 @@ describe('Sidebar', () => {
         'captain_agents_index',
         'captain_assistants_responses_index',
         'captain_assistants_documents_index',
-        'captain_ai_settings_index',
       ]);
+      expect(captainChild(wrapper, 'AI Settings')).toBeUndefined();
       ADMIN_AI_ITEMS.forEach(name =>
         expect(captainChild(wrapper, name).to.params).not.toHaveProperty(
           'navigationPath'

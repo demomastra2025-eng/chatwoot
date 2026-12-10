@@ -1,32 +1,9 @@
 import { mount } from '@vue/test-utils';
-import { reactive, ref } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ChatListHeader from './ChatListHeader.vue';
-
-const mocks = vi.hoisted(() => ({
-  uiSettings: null,
-  updateUISettings: null,
-  store: null,
-}));
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: key => key }),
-}));
-
-vi.mock('dashboard/composables/useUISettings', () => ({
-  useUISettings: () => ({
-    uiSettings: mocks.uiSettings,
-    updateUISettings: mocks.updateUISettings,
-  }),
-}));
-
-vi.mock('dashboard/composables/store', () => ({
-  useStore: () => mocks.store,
-  useMapGetter: getter => ({
-    get value() {
-      return mocks.store.getters[getter];
-    },
-  }),
 }));
 
 vi.mock('dashboard/components/EmailSyncButton.vue', () => ({
@@ -58,11 +35,9 @@ const mountComponent = (props = {}, slots = {}) =>
       hasAppliedFilters: false,
       hasActiveFolders: false,
       isOnExpandedLayout: false,
+      isFilterOpen: false,
       activeStatus: 'open',
-      activeAssigneeTab: 'all',
-      activeSortBy: 'last_activity_at_desc',
       showStatusFilter: true,
-      showAssigneeFilter: true,
       ...props,
     },
     slots,
@@ -70,47 +45,15 @@ const mountComponent = (props = {}, slots = {}) =>
       mocks: { $t: key => key },
       directives: {
         tooltip: () => {},
-        'on-clickaway': () => {},
-      },
-      stubs: {
-        SelectMenu: {
-          name: 'SelectMenu',
-          props: ['modelValue', 'options', 'label'],
-          emits: ['update:modelValue'],
-          template: `
-            <select
-              :data-label="label"
-              :value="modelValue"
-              @change="$emit('update:modelValue', $event.target.value)"
-            >
-              <option v-for="opt in options" :key="opt.value" :value="opt.value">
-                {{ opt.label }}
-              </option>
-            </select>
-          `,
-        },
       },
     },
   });
 
-describe('ChatListHeader (Compact Top Row + Inline Search Counter)', () => {
-  beforeEach(() => {
-    mocks.uiSettings = ref({ conversations_filter_by: { status: 'open' } });
-    mocks.updateUISettings = vi.fn();
-    mocks.store = {
-      state: {},
-      getters: reactive({
-        getChatSortFilter: 'last_activity_at_desc',
-      }),
-      dispatch: vi.fn(),
-    };
-  });
-
+describe('ChatListHeader (Compact Top Row + Direct Filter Trigger)', () => {
   it('keeps three consistent actions, calm badges and compact flat search', () => {
     const wrapper = mountComponent({
       showAwaitingReplyAction: true,
       showCallsAction: true,
-
       awaitingReplyCount: 8,
       missedCallsCount: 1,
     });
@@ -205,59 +148,30 @@ describe('ChatListHeader (Compact Top Row + Inline Search Counter)', () => {
     expect(wrapper.emitted('update:localSearchQuery')).toEqual([['']]);
   });
 
-  it('opens the Filter popover with Assignee (including Unassigned), Sort, and Advanced filters without duplicating Status', async () => {
-    const wrapper = mountComponent({
-      showAiStatus: true,
-    });
+  it('emits filtersModal directly on filter button click with no intermediate popover', async () => {
+    const wrapper = mountComponent({ isFilterOpen: false });
 
-    await wrapper
-      .get('[data-testid="chatlist-filter-button"]')
-      .trigger('click');
-    expect(
-      wrapper.find('[data-testid="chatlist-filter-popover"]').exists()
-    ).toBe(true);
-    expect(
-      wrapper.find('[data-testid="filter-menu-status-row"]').exists()
-    ).toBe(false);
+    const filterBtn = wrapper.get('[data-testid="chatlist-filter-button"]');
+    expect(filterBtn.attributes('id')).toBe('toggleConversationFilterButton');
+    expect(filterBtn.attributes('aria-expanded')).toBe('false');
 
-    // Assignee row (includes Unassigned as 1-click radio option)
-    expect(
-      wrapper.find('[data-testid="filter-menu-assignee-all"]').exists()
-    ).toBe(true);
-    expect(
-      wrapper.find('[data-testid="filter-menu-assignee-me"]').exists()
-    ).toBe(true);
-    await wrapper
-      .get('[data-testid="filter-menu-assignee-unassigned"]')
-      .trigger('click');
-    expect(wrapper.emitted('assigneeFilterChange')).toEqual([['unassigned']]);
-
-    // Sort row inside Filter popover
-    const sortSelect = wrapper.get(
-      '[data-testid="filter-menu-sort-row"] select'
-    );
-    await sortSelect.setValue('created_at_asc');
-    expect(wrapper.emitted('basicFilterChange')).toEqual([
-      ['created_at_asc', 'sort'],
-    ]);
-    expect(mocks.store.dispatch).toHaveBeenCalledWith(
-      'setChatSortFilter',
-      'created_at_asc'
-    );
-
-    // Advanced filters button
-    await wrapper
-      .get('[data-testid="filter-menu-advanced-filters"]')
-      .trigger('click');
+    await filterBtn.trigger('click');
     expect(wrapper.emitted('filtersModal')).toHaveLength(1);
     expect(
-      wrapper
-        .get('[data-testid="chatlist-filter-button"]')
-        .attributes('aria-expanded')
-    ).toBe('false');
+      wrapper.find('[data-testid="chatlist-filter-popover"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="filter-menu-assignee-row"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="filter-menu-sort-row"]').exists()).toBe(
+      false
+    );
+
+    await wrapper.setProps({ isFilterOpen: true });
+    expect(filterBtn.attributes('aria-expanded')).toBe('true');
   });
 
-  it('counts popover-level active filters (assignee/sort/unread/advanced) without double-counting top-row status', () => {
+  it('counts only active applied filters and unread filter on the filter indicator badge', () => {
     const cleanWrapper = mountComponent();
     expect(
       cleanWrapper
@@ -267,9 +181,8 @@ describe('ChatListHeader (Compact Top Row + Inline Search Counter)', () => {
 
     const activeWrapper = mountComponent({
       activeStatus: 'resolved',
-      activeAssigneeTab: 'unassigned',
-      activeSortBy: 'created_at_asc',
-      hasAppliedFilters: false,
+      activeUnreadOnly: true,
+      hasAppliedFilters: true,
     });
     expect(
       activeWrapper
@@ -278,52 +191,46 @@ describe('ChatListHeader (Compact Top Row + Inline Search Counter)', () => {
     ).toBe('2');
   });
 
-  it('shows saved folder title and Edit/Delete actions when hasActiveFolders is true', async () => {
+  it('shows quick Save and Reset icon buttons when advanced filters are applied', async () => {
     const wrapper = mountComponent({
-      pageTitle: 'Мои VIP',
-      hasActiveFolders: true,
-      showStatusFilter: false,
-      showAssigneeFilter: false,
-    });
-
-    expect(wrapper.get('h1').text()).toBe('Мои VIP');
-
-    await wrapper
-      .get('[data-testid="chatlist-filter-button"]')
-      .trigger('click');
-    expect(
-      wrapper.find('[data-testid="filter-menu-assignee-row"]').exists()
-    ).toBe(false);
-    expect(
-      wrapper.find('[data-testid="filter-menu-delete-folder"]').exists()
-    ).toBe(true);
-    expect(
-      wrapper.find('[data-testid="filter-menu-edit-folder"]').exists()
-    ).toBe(true);
-    expect(wrapper.find('[data-testid="filter-menu-divider"]').exists()).toBe(
-      false
-    );
-  });
-
-  it('emits a single atomic resetFilters event when Clear all filters is clicked', async () => {
-    const wrapper = mountComponent({
-      activeStatus: 'resolved',
-      activeAssigneeTab: 'unassigned',
-      activeSortBy: 'created_at_asc',
-      activeUnreadOnly: true,
       hasAppliedFilters: true,
     });
 
     await wrapper
+      .get('[data-testid="chatlist-save-folder-button"]')
+      .trigger('click');
+    expect(wrapper.emitted('addFolders')).toHaveLength(1);
+
+    await wrapper
+      .get('[data-testid="chatlist-reset-filters-button"]')
+      .trigger('click');
+    expect(wrapper.emitted('resetFilters')).toHaveLength(1);
+  });
+
+  it('shows saved folder title and quick Delete icon when hasActiveFolders is true', async () => {
+    const wrapper = mountComponent({
+      pageTitle: 'Мои VIP',
+      hasActiveFolders: true,
+      showStatusFilter: false,
+    });
+
+    expect(wrapper.get('h1').text()).toBe('Мои VIP');
+    expect(
+      wrapper.find('[data-testid="chatlist-save-folder-button"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="chatlist-reset-filters-button"]').exists()
+    ).toBe(false);
+
+    await wrapper
+      .get('[data-testid="chatlist-delete-folder-button"]')
+      .trigger('click');
+    expect(wrapper.emitted('deleteFolders')).toHaveLength(1);
+
+    await wrapper
       .get('[data-testid="chatlist-filter-button"]')
       .trigger('click');
-    await wrapper
-      .get('[data-testid="filter-menu-reset-filters"]')
-      .trigger('click');
-
-    expect(wrapper.emitted('resetFilters')).toHaveLength(1);
-    expect(wrapper.emitted('statusFilterChange')).toBeUndefined();
-    expect(wrapper.emitted('assigneeFilterChange')).toBeUndefined();
+    expect(wrapper.emitted('filtersModal')).toHaveLength(1);
   });
 
   it('renders a zero-padded visible clear button on typed search and clears via v-model', async () => {

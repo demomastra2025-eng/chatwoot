@@ -171,20 +171,16 @@ describe('BotReports (Screen 5 — Польза ИИ 2.0)', () => {
       'Итого'
     );
 
-    expect(wrapper.text()).toContain('Consultant');
+    // Defaults to the general summary (reasons) even for superadmin; agents breakdown is optional
+    expect(wrapper.text()).toContain('Нет ответа в FAQ');
     expect(wrapper.findAll('[role="meter"]').length).toBeGreaterThan(0);
 
     const seg = wrapper.find('[data-test-id="ai-table-mode-segmented"]');
-    const reasonsBtn = seg
-      .findAll('button')
-      .find(b => b.text().includes('Причины передач'));
-    await reasonsBtn.trigger('click');
-    await flushPromises();
-    expect(wrapper.text()).toContain('Нет ответа в FAQ');
+    const segButtons = seg.findAll('button');
+    expect(segButtons[0].text()).toContain('Причины передач');
+    expect(segButtons[segButtons.length - 1].text()).toContain('Ассистенты');
 
-    const qualityBtn = seg
-      .findAll('button')
-      .find(b => b.text().includes('Классификация'));
+    const qualityBtn = segButtons.find(b => b.text().includes('Классификация'));
     await qualityBtn.trigger('click');
     await flushPromises();
     expect(
@@ -193,6 +189,12 @@ describe('BotReports (Screen 5 — Польза ИИ 2.0)', () => {
     expect(
       wrapper.get('[data-testid="classification-unclassified"]').text()
     ).toContain('2');
+
+    const agentsBtn = segButtons.find(b => b.text().includes('Ассистенты'));
+    await agentsBtn.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Consultant');
+    expect(wrapper.findAll('[role="meter"]').length).toBeGreaterThan(0);
 
     const kkWrapper = mountReport('kk');
     await flushPromises();
@@ -413,6 +415,13 @@ describe('BotReports (Screen 5 — Польза ИИ 2.0)', () => {
     });
 
     const wrapper = mountReport('ru');
+    await flushPromises();
+
+    const agentsBtn = wrapper
+      .find('[data-test-id="ai-table-mode-segmented"]')
+      .findAll('button')
+      .find(b => b.text().includes('Ассистенты'));
+    await agentsBtn.trigger('click');
     await flushPromises();
 
     const footerCells = wrapper

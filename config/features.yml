@@ -279,3 +279,6 @@
   display_name: Calls via Telegram Bot
   enabled: false
   chatwoot_internal: true
+- name: catalog
+  display_name: Catalog
+  enabled: true

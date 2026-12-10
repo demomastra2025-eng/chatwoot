@@ -114,7 +114,6 @@ export default {
           redirect: to => ({
             name: 'workspace_additional_fields_settings_index',
             params: to.params,
-            query: { tab: 'task' },
           }),
         },
       ],
