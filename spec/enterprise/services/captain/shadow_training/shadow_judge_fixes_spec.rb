@@ -54,6 +54,25 @@ RSpec.describe Captain::ShadowTraining do # rubocop:disable RSpec/SpecFilePathFo
       end
     end
 
+    it 'never swallows comma/dash clauses or follow-up factual sentences after welcome/boilerplate clauses' do
+      prefilter = Captain::ShadowTraining::Prefilter
+
+      [
+        'Благодарим за обращение в клинику Sezim, сегодня педиатр не ведёт приём! Подскажите, чем я могу вам помочь?',
+        'Спасибо за обращение в клинику Sezim, анализы готовятся 3 дня. Подскажите, чем я могу вам помочь?',
+        'Благодарим за обращение в клинику Sezim, филиал на Достык закрыт. Чем могу помочь?',
+        'Добро пожаловать в клинику Sezim, врач будет только завтра. Напишите ваш вопрос.',
+        'Благодарим за обращение в клинику Sezim! Адрес: ул. Абая 10. Приём только по предварительной записи в регистратуре.',
+        'Спасибо, что обратились в клинику Sezim! График работы: Пн-Пт 09:00-18:00. По выходным детский врач не работает.',
+        'Здравствуйте! Добро пожаловать в клинику Sezim! Наш сайт: sezim.kz. Педиатр принимает только по средам.',
+        "Благодарим за обращение в клинику Sezim!\n📍 Адрес: ул. Абая 10. Приём только по предварительной записи в регистратуре.",
+        "Спасибо, что обратились в клинику Sezim!\n🕒 График работы: Пн-Пт 09:00-18:00. По выходным детский врач не работает.",
+        "Здравствуйте! Добро пожаловать в клинику Sezim!\n🌐 Наш сайт: sezim.kz. Педиатр принимает только по средам."
+      ].each do |factual|
+        expect(prefilter.auto_greeting_reply?(factual)).to be(false), "Expected NOT auto_greeting_reply? for: #{factual.inspect}"
+      end
+    end
+
     it 'classifies bare greetings and short acks while preserving factual short replies' do
       prefilter = Captain::ShadowTraining::Prefilter
 

@@ -202,7 +202,7 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     (?:қандай|кандай)\s+(?:сұрағыңыз|сурагыныз)\s+бар|
     (?:please\s+)?(?:let\s+us\s+know\s+)?how\s+(?:(?:we|i)\s+can|(?:can|may)\s+(?:we|i))\s+help(?:\s+you)?
   )(?![[:alpha:]])/ix
-  WELCOME_SEGMENT_STOP = '[^\n.!?\u{1F4CD}\u{1F552}\u{23F0}\u{1F4DE}\u{260E}\u{1F310}\u{1F3E5}\u{1FA7A}]'
+  WELCOME_SEGMENT_STOP = '[^\n.!?,;:—–\u{1F4CD}\u{1F552}\u{23F0}\u{1F4DE}\u{260E}\u{1F310}\u{1F3E5}\u{1FA7A}]'
   CLINIC_WELCOME_OPENER = /(?<![[:alpha:]])(?:
     (?:спасибо|благодарим)[,\s]+(?:что\s+обратились|за\s+обращение)\s+(?:в|к)\s+#{WELCOME_SEGMENT_STOP}{1,100}|
     (?:вы\s+обратились|добро\s+пожаловать)\s+в\s+#{WELCOME_SEGMENT_STOP}{1,100}|
@@ -212,10 +212,14 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     thank(?:s|\s+you)\s+for\s+contacting\s+#{WELCOME_SEGMENT_STOP}{1,100}|
     welcome\s+to\s+#{WELCOME_SEGMENT_STOP}{1,100}
   )/ix
-  WELCOME_BOILERPLATE_CLAUSE = /(?<![[:alpha:]])(?:
+  WELCOME_BOILERPLATE_CLAUSE = /(?:\A|\n|[📍🕒⏰📞☎️🌐🏥🩺])\s*(?:
     адрес|мекен-?жай(?:ы)?|график\s+работы|режим\s+работы|жұмыс\s+уақыты|
     тел(?:\.|ефон)?|instagram|инстаграм|2гис|2gis|сайт|наш\s+сайт
-  )\s*[:\-–]?\s*[^\n📍🕒⏰📞☎️🌐🏥🩺]{0,160}/ix
+  )\s*[:\-–]?\s*(?:
+    (?<![[:alpha:]])(?:ул|пр|г|д|кв|мкр|тел|көш|үй)\.|
+    [^\n!?.📍🕒⏰📞☎️🌐🏥🩺]|
+    \.(?![^\S\n]+(?-i:\p{Lu}))
+  ){0,160}/ix
   WELCOME_TEMPLATE_BOILERPLATE = /(?<![[:alpha:]])(?:
     адрес\s*:|мекен-?жай(?:ы)?\s*:|график\s+работы\s*:|режим\s+работы\s*:|жұмыс\s+уақыты\s*:|
     тел(?:\.|ефон)?\s*:|instagram\s*:|2гис|2gis|сайт\s*:|наш\s+сайт
