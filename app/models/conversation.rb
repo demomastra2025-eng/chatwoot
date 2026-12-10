@@ -447,6 +447,8 @@ class Conversation < ApplicationRecord
 
   def sync_contact_owner_from_assignee
     return unless saved_change_to_assignee_id?
+
+    reload_contact if Current.bulk_action_batch
     return if contact_owner_synced?
     return unless contact_owner_sync_allowed?
 

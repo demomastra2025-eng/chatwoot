@@ -11,6 +11,7 @@ module Current
   thread_mattr_accessor :api_access_token_authenticated
   thread_mattr_accessor :interactive_ui_request
   thread_mattr_accessor :macro_execution
+  thread_mattr_accessor :bulk_action_batch
 
   def self.with_runtime_events_suppressed
     previous_value = Current.suppress_runtime_events
@@ -69,6 +70,7 @@ module Current
     Current.api_access_token_authenticated = nil
     Current.interactive_ui_request = nil
     Current.macro_execution = nil
+    Current.bulk_action_batch = nil
   end
 
   # A rule can finish while the same event is still executing other rules and listeners.

@@ -96,7 +96,7 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
     conversation, account = extract_conversation_and_account(event)
     tokens = conversation_read_tokens(account, conversation)
 
-    broadcast(account, tokens, CONVERSATION_READ, conversation.push_event_data)
+    broadcast_dashboard_conversation(account, tokens, CONVERSATION_READ, conversation)
     broadcast_communication_thread_update(conversation, CONVERSATION_READ)
   end
 
@@ -142,7 +142,7 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
     conversation, account = extract_conversation_and_account(event)
     tokens = user_tokens(account, conversation.inbox.members)
 
-    broadcast(account, tokens, ASSIGNEE_CHANGED, conversation.push_event_data)
+    broadcast_dashboard_conversation(account, tokens, ASSIGNEE_CHANGED, conversation)
     broadcast_communication_thread_update(conversation, ASSIGNEE_CHANGED)
   end
 
@@ -150,7 +150,7 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
     conversation, account = extract_conversation_and_account(event)
     tokens = user_tokens(account, conversation.inbox.members)
 
-    broadcast(account, tokens, TEAM_CHANGED, conversation.push_event_data)
+    broadcast_dashboard_conversation(account, tokens, TEAM_CHANGED, conversation)
     broadcast_communication_thread_update(conversation, TEAM_CHANGED)
   end
 
@@ -231,14 +231,28 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
   private
 
   def broadcast_conversation_to_dashboard_and_contact(account, conversation, event_name)
-    broadcast(account, user_tokens(account, conversation.inbox.members), event_name, conversation.push_event_data)
+    broadcast_dashboard_conversation(account, user_tokens(account, conversation.inbox.members), event_name, conversation)
     broadcast(
       account,
       contact_inbox_tokens(conversation.contact_inbox),
       event_name,
-      conversation.external_push_event_data,
+      conversation_broadcast_snapshot(conversation, event_name, external: true),
       external_payload: true
     )
+  end
+
+  def broadcast_dashboard_conversation(account, tokens, event_name, conversation)
+    return if tokens.blank?
+
+    broadcast(account, tokens, event_name, conversation_broadcast_snapshot(conversation, event_name))
+  end
+
+  def conversation_broadcast_snapshot(conversation, event_name, external: false)
+    # The broadcast job rebuilds these updates from the latest conversation.
+    compact_update = Current.bulk_action_batch && ActionCableBroadcastJob::CONVERSATION_UPDATE_EVENTS.include?(event_name)
+    return { id: conversation.display_id, bulk_action_compact: true } if compact_update
+
+    external ? conversation.external_push_event_data : conversation.push_event_data
   end
 
   def broadcast_typing_event(event, event_name)
@@ -427,9 +441,9 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
   end
 
   def contact_inbox_tokens(contact_inbox)
-    contact = contact_inbox.contact
+    return [contact_inbox.pubsub_token] unless contact_inbox.hmac_verified?
 
-    contact_inbox.hmac_verified? ? contact.contact_inboxes.where(hmac_verified: true).filter_map(&:pubsub_token) : [contact_inbox.pubsub_token]
+    contact_inbox.contact.contact_inboxes.where(hmac_verified: true).filter_map(&:pubsub_token)
   end
 
   def broadcast_crm_deal_event(event, event_name)

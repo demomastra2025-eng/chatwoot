@@ -34,8 +34,7 @@ class ActionCableBroadcastJob < ApplicationJob
     external_payload = data[:external_payload]
     return data.except(:external_payload) unless CONVERSATION_UPDATE_EVENTS.include?(event_name)
 
-    account = Account.find(data[:account_id])
-    conversation = account.conversations.find_by!(display_id: data[:id])
+    account, conversation = find_conversation_for_update_event(data)
     event_data = external_payload ? conversation.external_push_event_data : conversation.push_event_data
     if !external_payload && data.key?(:scheduling_appointment_statuses)
       # Preserve the requested status refresh through canonical rehydration, but
@@ -44,6 +43,15 @@ class ActionCableBroadcastJob < ApplicationJob
       event_data[:scheduling_appointment_statuses] = contexts.fetch(conversation.id, [])
     end
     event_data.merge(account_id: data[:account_id])
+  end
+
+  def find_conversation_for_update_event(data)
+    account = Account.find(data[:account_id])
+    [account, account.conversations.find_by!(display_id: data[:id])]
+  rescue ActiveRecord::RecordNotFound
+    raise unless data[:bulk_action_compact]
+
+    raise ActiveJob::DeserializationError
   end
 
   def broadcast_to_members(members, event_name, broadcast_data)
