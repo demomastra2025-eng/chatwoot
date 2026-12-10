@@ -72,6 +72,7 @@ const computedVariant = computed(() => {
 const computedColor = computed(() => {
   if (props.color) return props.color;
   if (attrs.blue || attrs.blue === '') return 'blue';
+  if (attrs.brand || attrs.brand === '') return 'brand';
   if (attrs.ruby || attrs.ruby === '') return 'ruby';
   if (attrs.amber || attrs.amber === '') return 'amber';
   if (attrs.slate || attrs.slate === '') return 'slate';
@@ -102,6 +103,16 @@ const STYLE_CONFIG = {
     blue: {
       solid:
         'bg-n-brand-solid text-n-brand-contrast hover:enabled:brightness-110 focus-visible:brightness-110 outline-transparent',
+      faded:
+        'bg-n-brand/10 text-n-brand hover:enabled:bg-n-brand/20 focus-visible:bg-n-brand/20 outline-transparent',
+      outline: 'text-n-brand outline-n-brand',
+      ghost:
+        'text-n-brand hover:enabled:bg-n-alpha-2 focus-visible:bg-n-alpha-2 outline-transparent',
+      link: 'text-n-brand hover:enabled:underline focus-visible:underline outline-transparent',
+    },
+    brand: {
+      solid:
+        'bg-n-brand text-n-brand-contrast hover:enabled:brightness-110 focus-visible:brightness-110 outline-transparent',
       faded:
         'bg-n-brand/10 text-n-brand hover:enabled:bg-n-brand/20 focus-visible:bg-n-brand/20 outline-transparent',
       outline: 'text-n-brand outline-n-brand',

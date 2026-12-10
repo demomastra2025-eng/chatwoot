@@ -12,6 +12,10 @@ defineProps({
     type: String,
     default: '',
   },
+  flush: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const emit = defineEmits(['click', 'close']);
@@ -35,6 +39,7 @@ const handleButtonClick = () => {
         >
           <Button
             :label="buttonLabel"
+            color="brand"
             icon="i-lucide-plus"
             size="sm"
             class="group-hover/campaign-button:brightness-110"
@@ -44,7 +49,10 @@ const handleButtonClick = () => {
         </div>
       </template>
     </DsPageHeader>
-    <main class="flex-1 overflow-y-auto px-6">
+    <main v-if="flush" class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+      <slot name="default" />
+    </main>
+    <main v-else class="flex-1 overflow-y-auto px-6">
       <div class="w-full py-4">
         <slot name="default" />
       </div>

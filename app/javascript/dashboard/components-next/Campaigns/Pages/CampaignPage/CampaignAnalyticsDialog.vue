@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import CampaignsAPI from 'dashboard/api/campaigns';
+import { getProcessedTemplateParamEntries } from 'dashboard/helper/whatsappTemplateLibrary';
 import { useStore } from 'dashboard/composables/store';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
@@ -69,6 +70,25 @@ const stats = computed(() => {
   ];
 });
 
+const templateName = computed(() =>
+  String(props.selectedCampaign?.template_params?.name || '').trim()
+);
+const templateParamLabels = computed(() => ({
+  header: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.HEADER'),
+  mediaName: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.MEDIA_NAME'),
+  mediaUrl: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.MEDIA_URL'),
+  mediaId: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.MEDIA_ID'),
+  button: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.BUTTON'),
+  card: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.CARD'),
+  catalog: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.CATALOG'),
+  catalogThumbnail: t('CAMPAIGN.ANALYTICS.TEMPLATE.LABELS.CATALOG_THUMBNAIL'),
+}));
+const templateParamEntries = computed(() =>
+  getProcessedTemplateParamEntries(
+    props.selectedCampaign?.template_params,
+    templateParamLabels.value
+  )
+);
 const latestRun = computed(() => analytics.value?.latest_run || null);
 const recentRuns = computed(() => analytics.value?.recent_runs || []);
 const historicalRuns = computed(() =>
@@ -295,6 +315,37 @@ defineExpose({ open, close });
           </p>
         </article>
       </div>
+
+      <section
+        v-if="templateName || templateParamEntries.length"
+        data-test-id="campaign-analytics-template-details"
+        class="rounded-xl border border-n-weak bg-n-solid-2/50 px-4 py-3"
+      >
+        <p
+          class="mb-2 text-xs font-medium uppercase tracking-wide text-n-slate-11"
+        >
+          {{ t('CAMPAIGN.ANALYTICS.TEMPLATE.TITLE') }}
+        </p>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            v-if="templateName"
+            class="inline-flex items-center gap-1.5 rounded-md bg-n-surface-1 px-2 py-1 font-mono text-n-slate-12 ring-1 ring-inset ring-n-weak"
+          >
+            <span class="font-sans text-n-slate-11">
+              {{ `${t('CAMPAIGN.ANALYTICS.TEMPLATE.NAME')}:` }}
+            </span>
+            <span>{{ templateName }}</span>
+          </span>
+          <span
+            v-for="entry in templateParamEntries"
+            :key="entry.key"
+            class="inline-flex max-w-[18rem] items-center gap-1 rounded-md bg-n-alpha-2 px-2 py-1 text-n-slate-11"
+          >
+            <span class="font-medium text-n-slate-12">{{ entry.label }}</span>
+            <span class="truncate">{{ entry.value }}</span>
+          </span>
+        </div>
+      </section>
 
       <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <section class="min-w-0">

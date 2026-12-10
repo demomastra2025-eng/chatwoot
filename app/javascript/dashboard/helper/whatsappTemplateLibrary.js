@@ -625,41 +625,151 @@ export const getTemplateParameterDefinitions = template => {
   return definitions;
 };
 
-export const getProcessedTemplateParamEntries = templateParams => {
+const isPlainObject = value =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+const DEFAULT_TEMPLATE_PARAM_LABELS = {
+  header: 'Header',
+  mediaName: 'File',
+  mediaUrl: 'URL',
+  mediaId: 'Media ID',
+  button: 'Button',
+  card: 'Card',
+  catalog: 'Catalog',
+  catalogThumbnail: 'Thumbnail product',
+};
+
+const formatHeaderFieldLabel = (field, labels) => {
+  if (field === 'media_name') return `${labels.header} · ${labels.mediaName}`;
+  if (field === 'media_url') return `${labels.header} · ${labels.mediaUrl}`;
+  if (field === 'media_id') return `${labels.header} · ${labels.mediaId}`;
+  return `${labels.header} {{${field}}}`;
+};
+
+export const getProcessedTemplateParamEntries = (
+  templateParams,
+  customLabels = {}
+) => {
   const processedParams =
-    templateParams?.processed_params || templateParams?.processedParams || {};
+    templateParams?.processed_params || templateParams?.processedParams;
+  if (!processedParams) return [];
+
+  const labels = {
+    ...DEFAULT_TEMPLATE_PARAM_LABELS,
+    ...customLabels,
+  };
   const entries = [];
 
-  Object.entries(processedParams.header || {}).forEach(([key, value]) => {
-    if (!value) return;
-
-    entries.push({
-      key: `header.${key}`,
-      label:
-        key === 'media_url' || key === 'media_name'
-          ? `header.${key}`
-          : `header {{${key}}}`,
-      value: String(value),
+  if (Array.isArray(processedParams)) {
+    processedParams.forEach((value, index) => {
+      if (value === null || value === undefined || value === '') return;
+      if (typeof value === 'object') return;
+      entries.push({
+        key: `legacy.${index}`,
+        label: `{{${index + 1}}}`,
+        value: String(value),
+      });
     });
-  });
+    return entries;
+  }
 
-  Object.entries(processedParams.body || {}).forEach(([key, value]) => {
-    if (!value) return;
+  if (!isPlainObject(processedParams)) return entries;
+
+  if (isPlainObject(processedParams.header)) {
+    Object.entries(processedParams.header).forEach(([key, value]) => {
+      if (!value) return;
+
+      entries.push({
+        key: `header.${key}`,
+        label: formatHeaderFieldLabel(key, labels),
+        value: String(value),
+      });
+    });
+  }
+
+  if (isPlainObject(processedParams.body)) {
+    Object.entries(processedParams.body).forEach(([key, value]) => {
+      if (!value) return;
+
+      entries.push({
+        key: `body.${key}`,
+        label: `{{${key}}}`,
+        value: String(value),
+      });
+    });
+  }
+
+  if (Array.isArray(processedParams.buttons)) {
+    processedParams.buttons.forEach((button, index) => {
+      if (!button?.parameter) return;
+
+      entries.push({
+        key: `buttons.${index}`,
+        label: `${labels.button} ${index + 1}`,
+        value: String(button.parameter),
+      });
+    });
+  }
+
+  if (Array.isArray(processedParams.carousel?.cards)) {
+    processedParams.carousel.cards.forEach((card, cardIndex) => {
+      const prefix = `${labels.card} ${cardIndex + 1}`;
+      const cardHeader = isPlainObject(card?.header) ? card.header : {};
+
+      ['media_name', 'media_url', 'media_id'].forEach(field => {
+        if (!cardHeader[field]) return;
+        entries.push({
+          key: `carousel.${cardIndex}.header.${field}`,
+          label: `${prefix} · ${formatHeaderFieldLabel(field, labels)}`,
+          value: String(cardHeader[field]),
+        });
+      });
+
+      if (isPlainObject(card?.body)) {
+        Object.entries(card.body).forEach(([key, value]) => {
+          if (!value) return;
+          entries.push({
+            key: `carousel.${cardIndex}.body.${key}`,
+            label: `${prefix} · {{${key}}}`,
+            value: String(value),
+          });
+        });
+      }
+
+      if (Array.isArray(card?.buttons)) {
+        card.buttons.forEach((button, buttonIndex) => {
+          if (!button?.parameter) return;
+          entries.push({
+            key: `carousel.${cardIndex}.buttons.${buttonIndex}`,
+            label: `${prefix} · ${labels.button} ${buttonIndex + 1}`,
+            value: String(button.parameter),
+          });
+        });
+      }
+    });
+  }
+
+  if (isPlainObject(processedParams.catalog)) {
+    Object.entries(processedParams.catalog).forEach(([key, value]) => {
+      if (!value || typeof value === 'object') return;
+      const fieldLabel =
+        key === 'thumbnail_product_retailer_id' ? labels.catalogThumbnail : key;
+      entries.push({
+        key: `catalog.${key}`,
+        label: `${labels.catalog} · ${fieldLabel}`,
+        value: String(value),
+      });
+    });
+  }
+
+  Object.entries(processedParams).forEach(([key, value]) => {
+    if (value === null || value === undefined || value === '') return;
+    if (typeof value === 'object') return;
 
     entries.push({
-      key: `body.${key}`,
+      key: `legacy.${key}`,
       label: `{{${key}}}`,
       value: String(value),
-    });
-  });
-
-  (processedParams.buttons || []).forEach((button, index) => {
-    if (!button?.parameter) return;
-
-    entries.push({
-      key: `buttons.${index}`,
-      label: `button_${index + 1}`,
-      value: String(button.parameter),
     });
   });
 

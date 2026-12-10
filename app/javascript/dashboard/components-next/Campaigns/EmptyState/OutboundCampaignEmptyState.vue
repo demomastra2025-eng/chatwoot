@@ -29,6 +29,7 @@ const emit = defineEmits(['click']);
           :label="buttonLabel"
           icon="i-lucide-plus"
           size="sm"
+          color="brand"
           @click="emit('click')"
         />
       </slot>

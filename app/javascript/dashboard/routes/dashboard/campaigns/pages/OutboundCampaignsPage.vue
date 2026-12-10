@@ -388,6 +388,7 @@ watch(
   <OutboundWorkspaceLayout
     :title="pageTitle"
     :description="isTouchesMode ? pageDescription : ''"
+    :flush="!isTouchesMode && !isBusy && allCampaigns.length > 0"
   >
     <template v-if="isTouchesMode" #meta>
       <span class="text-sm text-n-slate-11">
@@ -398,12 +399,14 @@ watch(
     <template #actions>
       <Button
         v-if="!isTouchesMode"
+        color="brand"
         size="sm"
         :label="t('CAMPAIGN.OUTBOUND.ACTIONS.MASS_CAMPAIGN')"
         @click="toggleOutboundCampaignDialog(true)"
       />
       <Button
         v-else
+        color="brand"
         size="sm"
         :label="t('OUTBOUND_WORKSPACE.TOUCHES.ACTIONS.CREATE')"
         @click="openCreateTouch"

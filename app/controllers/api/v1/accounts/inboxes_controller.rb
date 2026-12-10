@@ -46,7 +46,8 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController
   end
 
   def campaigns
-    @campaigns = @inbox.campaigns
+    @campaigns = @inbox.campaigns.includes(:sender, :captain_assistant, :inbox, :campaign_runs)
+    @retryable_counts_by_run_id = Campaigns::RetryFailedDeliveriesService.retryable_counts_by_run_id(@campaigns)
   end
 
   def avatar

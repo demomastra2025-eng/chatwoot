@@ -4,6 +4,7 @@ class Api::V1::Accounts::CampaignsController < Api::V1::Accounts::BaseController
 
   def index
     @campaigns = Current.account.campaigns.includes(:sender, :captain_assistant, :inbox, :campaign_runs)
+    @retryable_counts_by_run_id = Campaigns::RetryFailedDeliveriesService.retryable_counts_by_run_id(@campaigns)
   end
 
   def show; end

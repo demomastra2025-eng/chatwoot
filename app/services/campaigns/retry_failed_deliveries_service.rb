@@ -4,6 +4,21 @@ class Campaigns::RetryFailedDeliveriesService
 
   pattr_initialize [:campaign!]
 
+  def self.retryable_counts_by_run_id(campaigns)
+    run_ids = Array(campaigns).filter_map do |item|
+      next unless item.campaign_type == 'one_off' && !item.running? && !item.cancelled?
+
+      latest_run = item.latest_campaign_run
+      latest_run && latest_run.status != 'running' ? latest_run.id : nil
+    end
+    return {} if run_ids.empty?
+
+    base = CampaignDelivery.where(campaign_run_id: run_ids)
+    retryable = base.where(status: RETRYABLE_DELIVERY_STATUSES)
+    stale = base.where(status: STALE_RETRYABLE_DELIVERY_STATUSES, provider_message_id: [nil, ''])
+    retryable.or(stale).group(:campaign_run_id).distinct.count(:contact_id)
+  end
+
   def perform
     validate_campaign!
 

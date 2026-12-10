@@ -47,6 +47,7 @@ const handleAnalytics = campaign => {
   <CampaignLayout
     :header-title="t('CAMPAIGN.WHATSAPP.HEADER_TITLE')"
     :button-label="t('CAMPAIGN.WHATSAPP.NEW_CAMPAIGN')"
+    :flush="!isFetchingCampaigns && !hasNoWhatsAppCampaigns"
     @click="toggleWhatsAppCampaignDialog()"
     @close="toggleWhatsAppCampaignDialog(false)"
   >

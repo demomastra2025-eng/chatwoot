@@ -10,6 +10,10 @@ defineProps({
     type: String,
     default: '',
   },
+  flush: {
+    type: Boolean,
+    default: false,
+  },
 });
 </script>
 
@@ -43,7 +47,10 @@ defineProps({
       <slot name="tabs" />
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+    <div v-if="flush" class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+      <slot />
+    </div>
+    <div v-else class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
       <div class="flex w-full flex-col gap-4">
         <slot />
       </div>

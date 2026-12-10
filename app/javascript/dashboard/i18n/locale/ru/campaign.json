@@ -467,7 +467,39 @@
         "DURATION_SECONDS": "{count}с",
         "DURATION_MINUTES": "{count}м",
         "DURATION_MINUTES_SECONDS": "{minutes}м {seconds}с"
+      },
+      "TEMPLATE": {
+        "TITLE": "Шаблон и параметры",
+        "NAME": "Шаблон",
+        "PARAMETERS": "Параметры",
+        "LABELS": {
+          "HEADER": "Заголовок",
+          "MEDIA_NAME": "Файл",
+          "MEDIA_URL": "Ссылка",
+          "MEDIA_ID": "Медиа ID",
+          "BUTTON": "Кнопка",
+          "CARD": "Карточка",
+          "CATALOG": "Каталог",
+          "CATALOG_THUMBNAIL": "Товар на обложке"
+        }
       }
+    },
+    "LIST": {
+      "CAPTION": "Список рассылок",
+      "COLUMNS": {
+        "CAMPAIGN": "Рассылка",
+        "CHANNEL": "Канал",
+        "SCHEDULED_AT": "Запуск",
+        "STATUS": "Статус",
+        "DELIVERY": "Результат"
+      },
+      "ERRORS_SHORT": "{count} ош.",
+      "ACTIONS": {
+        "ANALYTICS": "Статистика",
+        "EDIT": "Редактировать",
+        "DELETE": "Удалить"
+      },
+      "SKIPPED_SHORT": "{count} проп."
     }
   },
   "OUTBOUND_WORKSPACE": {
@@ -846,8 +878,8 @@
         },
         "AUTO_CANCEL": "Отменять при входящем ответе",
         "BATCH_SAME_DAY": "Умная отправка на один день",
-          "BATCH_SAME_DAY_DESCRIPTION": "Объединять несколько записей пациента на один и тот же день в одно сообщение вместо отдельных напоминаний",
-          "AUTO_CANCEL_DESCRIPTION": "Если клиент ответит входящим сообщением в том же диалоге до исполнения, напоминание будет отменено автоматически.",
+        "BATCH_SAME_DAY_DESCRIPTION": "Объединять несколько записей пациента на один и тот же день в одно сообщение вместо отдельных напоминаний",
+        "AUTO_CANCEL_DESCRIPTION": "Если клиент ответит входящим сообщением в том же диалоге до исполнения, напоминание будет отменено автоматически.",
         "TEXT_MODE": "Режим текста",
         "FREE_TEXT_TEMPLATE": "Свободный шаблон",
         "FREE_TEXT_TEMPLATE_PLACEHOLDER": "Выберите сохранённый свободный шаблон"

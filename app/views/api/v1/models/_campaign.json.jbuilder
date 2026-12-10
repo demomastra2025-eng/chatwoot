@@ -50,6 +50,15 @@ if resource.campaign_type == 'one_off'
           0
         end
       )
+      json.retryable_contacts_count(
+        if latest_run.status == 'running' || resource.running? || resource.cancelled?
+          0
+        elsif defined?(retryable_counts_by_run_id) && retryable_counts_by_run_id.is_a?(Hash)
+          retryable_counts_by_run_id[latest_run.id].to_i
+        else
+          Campaigns::RetryFailedDeliveriesService.retryable_counts_by_run_id([resource])[latest_run.id].to_i
+        end
+      )
       json.started_at latest_run.started_at&.to_i
       json.completed_at latest_run.completed_at&.to_i
       json.created_at latest_run.created_at.to_i

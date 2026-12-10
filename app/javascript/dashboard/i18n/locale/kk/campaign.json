@@ -5,8 +5,8 @@
       "NEW_CAMPAIGN": "Create campaign",
       "CARD": {
         "STATUS": {
-          "ENABLED": "Enabled",
-          "DISABLED": "Disabled"
+          "ENABLED": "Белсенді",
+          "DISABLED": "Өшірулі"
         },
         "CAMPAIGN_DETAILS": {
           "SENT_BY": "Sent by",
@@ -92,11 +92,11 @@
       },
       "CARD": {
         "STATUS": {
-          "COMPLETED": "Completed",
-          "SCHEDULED": "Scheduled",
-          "RUNNING": "Running",
-          "FAILED": "Failed",
-          "CANCELLED": "Cancelled"
+          "COMPLETED": "Аяқталды",
+          "SCHEDULED": "Жоспарланған",
+          "RUNNING": "Орындалуда",
+          "FAILED": "Қате",
+          "CANCELLED": "Тоқтатылды"
         },
         "CAMPAIGN_DETAILS": {
           "SENT_FROM": "Sent from",
@@ -155,10 +155,11 @@
       },
       "CARD": {
         "STATUS": {
-          "COMPLETED": "Completed",
-          "SCHEDULED": "Scheduled",
-          "RUNNING": "Running",
-          "FAILED": "Failed"
+          "COMPLETED": "Аяқталды",
+          "SCHEDULED": "Жоспарланған",
+          "RUNNING": "Орындалуда",
+          "FAILED": "Қате",
+          "CANCELLED": "Тоқтатылды"
         },
         "CAMPAIGN_DETAILS": {
           "SENT_FROM": "Sent from",
@@ -243,12 +244,12 @@
         "SUBTITLE": "Запустите кампанию из inbox'ов SMS, WhatsApp, Email, Telegram Personal, VK, LINE, Facebook, Instagram или WhatsApp Web. Нажмите 'Создать кампанию', чтобы начать."
       },
       "CARD": {
-        "RESUME_CAMPAIGN": "Продолжить кампанию",
-        "RESTART_CAMPAIGN": "Перезапустить кампанию",
-        "CANCEL_CAMPAIGN": "Отменить кампанию",
+        "RESUME_CAMPAIGN": "Жіберілімді жалғастыру",
+        "RESTART_CAMPAIGN": "Жіберілімді қайта іске қосу",
+        "CANCEL_CAMPAIGN": "Жіберілімді тоқтату",
         "LATEST_RUN": {
           "TITLE": "Последний запуск",
-          "RETRY": "Повторить неуспешные доставки",
+          "RETRY": "Қателерді қайта жіберу",
           "SUMMARY": "{processed}/{total} обработано",
           "BADGES": {
             "RESUME": "Продолжение",
@@ -467,7 +468,39 @@
         "DURATION_SECONDS": "{count}s",
         "DURATION_MINUTES": "{count}m",
         "DURATION_MINUTES_SECONDS": "{minutes}m {seconds}s"
+      },
+      "TEMPLATE": {
+        "TITLE": "Үлгі және параметрлер",
+        "NAME": "Үлгі",
+        "PARAMETERS": "Параметрлер",
+        "LABELS": {
+          "HEADER": "Тақырып",
+          "MEDIA_NAME": "Файл",
+          "MEDIA_URL": "Сілтеме",
+          "MEDIA_ID": "Медиа ID",
+          "BUTTON": "Батырма",
+          "CARD": "Карточка",
+          "CATALOG": "Каталог",
+          "CATALOG_THUMBNAIL": "Мұқабадағы тауар"
+        }
       }
+    },
+    "LIST": {
+      "CAPTION": "Жіберілімдер тізімі",
+      "COLUMNS": {
+        "CAMPAIGN": "Жіберілім",
+        "CHANNEL": "Арна",
+        "SCHEDULED_AT": "Іске қосу",
+        "STATUS": "Күйі",
+        "DELIVERY": "Нәтиже"
+      },
+      "ERRORS_SHORT": "{count} қат.",
+      "ACTIONS": {
+        "ANALYTICS": "Статистика",
+        "EDIT": "Өңдеу",
+        "DELETE": "Жою"
+      },
+      "SKIPPED_SHORT": "{count} өтк."
     }
   },
   "OUTBOUND_WORKSPACE": {

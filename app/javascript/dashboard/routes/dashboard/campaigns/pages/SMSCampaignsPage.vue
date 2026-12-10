@@ -45,6 +45,7 @@ const handleAnalytics = campaign => {
   <CampaignLayout
     :header-title="t('CAMPAIGN.SMS.HEADER_TITLE')"
     :button-label="t('CAMPAIGN.SMS.NEW_CAMPAIGN')"
+    :flush="!isFetchingCampaigns && !hasNoSMSCampaigns"
     @click="toggleSMSCampaignDialog()"
     @close="toggleSMSCampaignDialog(false)"
   >

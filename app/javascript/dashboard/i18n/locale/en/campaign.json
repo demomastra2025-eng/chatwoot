@@ -467,7 +467,39 @@
         "DURATION_SECONDS": "{count}s",
         "DURATION_MINUTES": "{count}m",
         "DURATION_MINUTES_SECONDS": "{minutes}m {seconds}s"
+      },
+      "TEMPLATE": {
+        "TITLE": "Template & parameters",
+        "NAME": "Template",
+        "PARAMETERS": "Parameters",
+        "LABELS": {
+          "HEADER": "Header",
+          "MEDIA_NAME": "File",
+          "MEDIA_URL": "URL",
+          "MEDIA_ID": "Media ID",
+          "BUTTON": "Button",
+          "CARD": "Card",
+          "CATALOG": "Catalog",
+          "CATALOG_THUMBNAIL": "Thumbnail product"
+        }
       }
+    },
+    "LIST": {
+      "CAPTION": "Campaigns list",
+      "COLUMNS": {
+        "CAMPAIGN": "Campaign",
+        "CHANNEL": "Channel",
+        "SCHEDULED_AT": "Scheduled",
+        "STATUS": "Status",
+        "DELIVERY": "Result"
+      },
+      "ERRORS_SHORT": "{count} err.",
+      "ACTIONS": {
+        "ANALYTICS": "Analytics",
+        "EDIT": "Edit",
+        "DELETE": "Delete"
+      },
+      "SKIPPED_SHORT": "{count} skip."
     }
   },
   "OUTBOUND_WORKSPACE": {
@@ -954,8 +986,8 @@
         },
         "AUTO_CANCEL": "Cancel on incoming reply",
         "BATCH_SAME_DAY": "Smart same-day sending",
-          "BATCH_SAME_DAY_DESCRIPTION": "Combine multiple appointments on the same day into a single reminder message",
-          "AUTO_CANCEL_DESCRIPTION": "If the contact replies in the same channel before execution, the reminder will be cancelled automatically.",
+        "BATCH_SAME_DAY_DESCRIPTION": "Combine multiple appointments on the same day into a single reminder message",
+        "AUTO_CANCEL_DESCRIPTION": "If the contact replies in the same channel before execution, the reminder will be cancelled automatically.",
         "TEXT_MODE": "Text mode",
         "FREE_TEXT_TEMPLATE": "Free text template",
         "FREE_TEXT_TEMPLATE_PLACEHOLDER": "Select a saved free text template"
