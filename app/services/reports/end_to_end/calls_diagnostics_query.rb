@@ -45,16 +45,20 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
     outbound_scope = scope.where(direction: 'outbound')
     return fetch_outbound_window(outbound_scope, @range.from_at) if truncated
 
-    fetched = fetch_outbound_window(outbound_scope, @range.until_at)
-    in_period = period_groups.select { |grp| grp[:representative].direction == 'outbound' }
-    combined = (fetched + in_period).uniq { |grp| grp[:representative].id }
-    combined.size <= MAX_LOGICAL_CALLS ? combined : fetch_outbound_window(outbound_scope, @range.from_at)
+    raw_tail = fetch_outbound_raw(outbound_scope, @range.until_at)
+    in_period = period_groups.select { |g| g[:representative].direction == 'outbound' }
+    return fetch_outbound_window(outbound_scope, @range.from_at) if (raw_tail.size + in_period.size) >= MAX_LOGICAL_CALLS
+
+    (filter_outbound(raw_tail, @range.until_at) + in_period).uniq { |g| g[:representative].id }
   end
 
-  def fetch_outbound_window(outbound_scope, start_at)
-    win = [start_at - BOUNDARY_PADDING, @range.until_at + CALLBACK_WINDOW + BOUNDARY_PADDING]
-    fetch_logical_groups(outbound_scope, *win, limit: MAX_LOGICAL_CALLS).select { |grp| outbound_in_window?(grp, start_at) }
+  def fetch_outbound_raw(outbound_scope, start_at)
+    fetch_logical_groups(outbound_scope, start_at - BOUNDARY_PADDING, @range.until_at + CALLBACK_WINDOW + BOUNDARY_PADDING, limit: MAX_LOGICAL_CALLS)
   end
+
+  def fetch_outbound_window(outbound_scope, start_at) = filter_outbound(fetch_outbound_raw(outbound_scope, start_at), start_at)
+
+  def filter_outbound(groups, start_at) = groups.select { |g| outbound_in_window?(g, start_at) }
 
   def fetch_logical_groups(scope, win_from, win_until, limit:)
     cands = Reports::CallsQuery.in_start_window(scope, win_from, win_until)
