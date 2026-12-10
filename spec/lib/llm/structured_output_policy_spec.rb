@@ -3,17 +3,25 @@
 require 'rails_helper'
 
 class StructuredOutputPolicySpecChat
-  attr_reader :messages, :instructions, :model, :params
+  attr_reader :messages, :instructions, :model, :params, :tools, :bound_schema
 
-  def initialize(responses, model: 'gpt-4.1-mini')
+  def initialize(responses, model: 'gpt-4.1-mini', tools: {})
     @responses = responses
     @messages = []
     @instructions = []
     @model = model
     @params = {}
+    @tools = tools.dup
+    @bound_schema = nil
   end
 
-  def with_schema(_schema)
+  def with_tool(tool)
+    @tools[tool.name.to_sym] = tool
+    self
+  end
+
+  def with_schema(schema)
+    @bound_schema = schema
     self
   end
 
@@ -351,6 +359,146 @@ RSpec.describe Llm::StructuredOutputPolicy do
     end
   end
 
+  describe '.bind! with DeepSeek V4.1 Flash tool-transport structured output' do
+    let(:lookup_tool) { instance_double(RubyLLM::Tool, name: 'search_doctors') }
+    let(:deepseek_model) do
+      instance_double(RubyLLM::Model::Info, id: 'deepseek/deepseek-v4.1-flash-1017', provider: 'openrouter')
+    end
+
+    it 'binds submit_final_response with tool_choice=required instead of response_format when tools are present' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.bound_schema).to be_nil
+      expect(ds_chat.tools.keys).to include(:search_doctors, :submit_final_response)
+      expect(ds_chat.tools[:submit_final_response]).to be_a(Llm::StructuredOutputTool)
+      expect(ds_chat.params[:tool_choice]).to eq('required')
+      expect(described_class.schema_for(ds_chat)).to eq(Captain::ResponseSchema)
+    end
+
+    it 'compiles curated OpenRouter routing and drops response-healing for DeepSeek tool transport' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.params[:provider]).to include(
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
+        allow_fallbacks: true,
+        require_parameters: true
+      )
+      expect(ds_chat.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+      expect(ds_chat.params[:parallel_tool_calls]).to be_nil
+      expect(ds_chat.params[:plugins]).to be_nil
+      expect(ds_chat.instructions.last[:value]).to include('submit_final_response')
+    end
+
+    it 'preserves operator provider_only, provider_order, and allow_fallbacks: false across tool-transport recompilation' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+      Llm::OpenRouterRequestPolicy.tag!(
+        ds_chat,
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        routing_metadata: {
+          requested_model: 'deepseek/deepseek-v4.1-flash-1017',
+          openrouter_provider_only: %w[cohere/fp8],
+          openrouter_provider_order: %w[cohere/fp8 openai],
+          openrouter_allow_fallbacks: false
+        }
+      )
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.params[:provider][:only]).to eq(%w[cohere/fp8])
+      expect(ds_chat.params[:provider][:order]).to eq(%w[cohere/fp8])
+      expect(ds_chat.params[:provider][:allow_fallbacks]).to be(false)
+    end
+
+    it 'scopes tool-transport strictly to deepseek/deepseek-v4.1-flash-1017 and leaves legacy deepseek/deepseek-v4.1-flash untouched' do
+      expect(described_class.tool_transport_model?('deepseek/deepseek-v4.1-flash-1017')).to be(true)
+      expect(described_class.tool_transport_model?('deepseek/deepseek-v4.1-flash-1017:nitro')).to be(true)
+      expect(described_class.tool_transport_model?('deepseek/deepseek-v4.1-flash')).to be(false)
+
+      legacy_model = instance_double(RubyLLM::Model::Info, id: 'deepseek/deepseek-v4.1-flash', provider: 'openrouter')
+      legacy_chat = StructuredOutputPolicySpecChat.new([], model: legacy_model, tools: { search_doctors: lookup_tool })
+      described_class.bind!(chat: legacy_chat, schema: Captain::ResponseSchema)
+
+      expect(legacy_chat.bound_schema).to eq(Captain::ResponseSchema)
+      expect(legacy_chat.tools.keys).not_to include(:submit_final_response)
+    end
+
+    it 'rescues JSON::ParserError (truncated tool arguments), appends tool repair prompt, and respects max_attempts' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      calls = 0
+      valid_halt = Llm::StructuredOutputHalt.new(
+        {
+          patient_language: 'ru',
+          response: 'Записал вас на 15:00.',
+          response_mode: 'reply',
+          reasoning: 'Confirmed slot.',
+          artifact_ids: []
+        }.with_indifferent_access
+      )
+
+      result = described_class.execute(chat: ds_chat, max_attempts: 3) do
+        calls += 1
+        raise JSON::ParserError, 'unexpected end of input' if calls == 1
+
+        valid_halt
+      end
+
+      expect(calls).to eq(2)
+      expect(result).to eq(valid_halt)
+      expect(ds_chat.instructions.last[:value]).to include('submit_final_response')
+      expect(ds_chat.instructions.last[:value]).to include('malformed/truncated JSON')
+    end
+
+    it 'raises ProviderRefusalError on Halt when latest assistant message had content_filter or refusal' do
+      raw_filtered = Struct.new(:body).new(
+        { 'choices' => [{ 'finish_reason' => 'content_filter', 'message' => { 'refusal' => 'blocked' } }] }
+      )
+      assistant_msg = instance_double(
+        RubyLLM::Message,
+        role: :assistant,
+        content: nil,
+        raw: raw_filtered
+      )
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+      ds_chat.messages << assistant_msg
+
+      halt = Llm::StructuredOutputHalt.new({ response: 'ok' }.with_indifferent_access, message: assistant_msg)
+
+      expect do
+        described_class.normalize_response!(chat: ds_chat, response: halt)
+      end.to raise_error(described_class::ProviderRefusalError, /content_filter/)
+    end
+
+    it 'keeps native response_format for DeepSeek when no tools are bound (e.g. finalization_only)' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: {})
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.bound_schema).to eq(Captain::ResponseSchema)
+      expect(ds_chat.tools).to be_empty
+      expect(ds_chat.params[:tool_choice]).to be_nil
+    end
+
+    it 'keeps native response_format for GPT-6 Luna even when tools are bound' do
+      luna_model = instance_double(RubyLLM::Model::Info, id: 'openai/gpt-6-luna', provider: 'openrouter')
+      luna_chat = StructuredOutputPolicySpecChat.new([], model: luna_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: luna_chat, schema: Captain::ResponseSchema)
+
+      expect(luna_chat.bound_schema).to eq(Captain::ResponseSchema)
+      expect(luna_chat.tools.keys).to eq([:search_doctors])
+      expect(luna_chat.params[:tool_choice]).to be_nil
+    end
+  end
+
   describe '.execute' do
     %w[openai/gpt-6-luna anthropic/claude-haiku-5.5].each do |model_id|
       it "accepts a complete five-field Captain response once without repair for #{model_id}" do
@@ -625,6 +773,70 @@ RSpec.describe Llm::StructuredOutputPolicy do
       expect do
         described_class.execute(chat: council_chat) { council_chat.ask('Собрать ответ консилиума') }
       end.to raise_error(described_class::ProviderRefusalError, /structured safety refusal/)
+    end
+
+    it 'raises instead of returning an earlier plain-text response after tool-transport exhaustion (H4)' do
+      tool_chat_class = Class.new(StructuredOutputPolicySpecChat) do
+        attr_reader :tools
+
+        def initialize(responses)
+          super(responses)
+          @tools = { search_slots: Object.new }
+          @model = Struct.new(:id).new('deepseek/deepseek-v4.1-flash-1017')
+        end
+
+        def with_tool(tool)
+          @tools[tool.name.to_sym] = tool
+          self
+        end
+
+        def with_params(**_params)
+          self
+        end
+      end
+
+      plain_text = StructuredOutputPolicySpecResponse.new('Неструктурированный текст первой попытки')
+      chat = tool_chat_class.new([plain_text])
+      described_class.bind!(chat: chat, schema: Captain::ResponseSchema)
+
+      attempts = 0
+      expect do
+        described_class.execute(chat: chat) do
+          attempts += 1
+          next plain_text if attempts == 1
+
+          raise described_class::InvalidStructuredOutputError, 'Invalid tool payload'
+        end
+      end.to raise_error(described_class::InvalidStructuredOutputError)
+      expect(attempts).to eq(3)
+    end
+
+    it 'uses a fixed PII-free error message for JSON::ParserError in exceptions, repair prompts, and events (H6)' do
+      events = []
+      sub = ActiveSupport::Notifications.subscribe(/^llm\.schema\./) do |*args|
+        events << ActiveSupport::Notifications::Event.new(*args)
+      end
+
+      chat = StructuredOutputPolicySpecChat.new([])
+      described_class.bind!(chat: chat, schema: Captain::ResponseSchema)
+      secret_fragment = 'SECRET_PATIENT_NOTE_9988'
+      valid_json = {
+        patient_language: 'ru', response: 'Готово.', response_mode: 'reply', reasoning: 'Ок.', artifact_ids: []
+      }.to_json
+      calls = 0
+
+      result = described_class.execute(chat: chat) do
+        calls += 1
+        raise JSON::ParserError, %(unexpected token at '{"response":"#{secret_fragment}') if calls == 1
+
+        StructuredOutputPolicySpecResponse.new(valid_json)
+      end
+
+      expect(result.content['response']).to eq('Готово.')
+      expect(chat.instructions.join(' ')).not_to include(secret_fragment)
+      expect(events.map(&:payload).to_json).not_to include(secret_fragment)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(sub) if sub
     end
   end
 end

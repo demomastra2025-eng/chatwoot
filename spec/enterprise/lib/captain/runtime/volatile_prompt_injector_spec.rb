@@ -270,4 +270,23 @@ RSpec.describe Captain::Runtime::VolatilePromptInjector do
 
     expect(observed_inside_tool).to be(false)
   end
+
+  it 'restores the exact asked user message even after repair appends a system instruction and shifts indices (H7)' do
+    chat = Struct.new(:messages).new([RubyLLM::Message.new(role: :system, content: 'Static system')])
+    volatile = "# Now\n2026-12-04T12:00:00+05:00\n# Patient\nSecretPatientMarker"
+
+    allow(Llm::Runtime).to receive(:ask) do |target_chat, ask_input, **|
+      target_chat.messages << RubyLLM::Message.new(role: :user, content: ask_input)
+      # Simulate StructuredOutputPolicy calling with_instructions(..., append: true), shifting indices by +1
+      target_chat.messages.unshift(RubyLLM::Message.new(role: :system, content: 'Repair instruction'))
+      RubyLLM::Message.new(role: :assistant, content: 'ok')
+    end
+
+    described_class.ask(chat, 'Сколько стоит приём?', volatile: volatile)
+
+    user_messages = chat.messages.select { |msg| msg.role == :user }
+    expect(user_messages.size).to eq(1)
+    expect(user_messages.first.content).to eq('Сколько стоит приём?')
+    expect(user_messages.first.content).not_to include('SecretPatientMarker')
+  end
 end

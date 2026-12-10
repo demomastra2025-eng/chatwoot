@@ -64,6 +64,12 @@ class Llm::OpenRouterRoutingProfile
   }.freeze
   LUNA_PRIMARY_MODEL = 'openai/gpt-6-luna'
   LUNA_FALLBACK_MODEL = 'openai/gpt-5.6-luna'
+  DEEPSEEK_V41_FLASH_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
+  DEEPSEEK_V41_FLASH_FALLBACK_MODEL = LUNA_PRIMARY_MODEL
+  DEEPSEEK_V41_FLASH_PROVIDERS = %w[pearl-research/fp4 cohere/fp8 sail-research/fp4].freeze
+  PRIMARY_FALLBACK_MODELS = {
+    LUNA_PRIMARY_MODEL => LUNA_FALLBACK_MODEL
+  }.freeze
   LUNA_CHAT_FEATURES = %w[copilot editor label_suggestion customer_notice].freeze
   # A customer's image goes only to providers the platform trusts with it, and a feature of the images (the two readers and the
   # router) has no fallback model. `data_collection: deny` alone does not keep an image from a provider that is not listed: a
@@ -74,6 +80,11 @@ class Llm::OpenRouterRoutingProfile
     'google' => %w[google-vertex google-ai-studio].freeze,
     'openai' => %w[openai azure].freeze,
     'perplexity' => %w[perplexity].freeze
+  }.freeze
+  VENDOR_COMPATIBLE_PROVIDERS = {
+    'google' => %w[google google-vertex google-ai-studio].freeze,
+    'anthropic' => %w[anthropic amazon-bedrock google-vertex].freeze,
+    'openai' => %w[openai azure].freeze
   }.freeze
   # OpenRouter rejects a request whose `models` array has more than three items ("'models' array must have 3 items or fewer").
   MAX_MODELS = 3
@@ -90,9 +101,66 @@ class Llm::OpenRouterRoutingProfile
 
   # An image model that has no trusted provider (a vendor that is not in TRUSTED_IMAGE_PROVIDERS, or a model id without a vendor).
   class UntrustedImageModelError < ArgumentError; end
+  class IncompatibleProviderConstraintError < ArgumentError; end
 
   class << self
     # The OpenRouter provider slugs that may serve an image model, nil for a vendor the platform does not trust with images.
+    def deepseek_v41_flash_model?(model_name)
+      raw = model_name.to_s.strip
+      return false if raw.blank?
+
+      canonical = Llm::Models.respond_to?(:canonical_model_name) ? Llm::Models.canonical_model_name(raw) : raw
+      normalized = canonical.to_s.strip.downcase
+      normalized == DEEPSEEK_V41_FLASH_MODEL || normalized.start_with?("#{DEEPSEEK_V41_FLASH_MODEL}:")
+    end
+
+    def model_fallbacks_allowed?(account: nil, runtime_preferences: {})
+      prefs = runtime_preferences.respond_to?(:to_h) ? runtime_preferences.to_h.deep_stringify_keys : {}
+      value = if prefs.key?(MODEL_FALLBACK_RUNTIME_KEY)
+                prefs[MODEL_FALLBACK_RUNTIME_KEY]
+              else
+                account_runtime_preferences_for(account)[MODEL_FALLBACK_RUNTIME_KEY]
+              end
+      return true if value.nil?
+
+      ActiveModel::Type::Boolean.new.cast(value)
+    rescue StandardError
+      true
+    end
+
+    def explicit_provider_only(account: nil, runtime_preferences: {})
+      prefs = runtime_preferences.respond_to?(:to_h) ? runtime_preferences.to_h.deep_stringify_keys : {}
+      account_prefs = account_runtime_preferences_for(account)
+      raw = first_present_provider_only(prefs) || first_present_provider_only(account_prefs)
+      Array(raw).filter_map { |slug| slug.to_s.strip.presence }.uniq
+    rescue StandardError
+      []
+    end
+
+    def provider_only_compatible_with_model?(model, only_providers)
+      normalized_only = Array(only_providers).filter_map { |slug| standardize_captain_provider(slug).to_s.strip.downcase.presence }.uniq
+      return true if normalized_only.blank?
+
+      canonical = canonical_route_model(model)
+      return normalized_only.intersect?(DEEPSEEK_V41_FLASH_PROVIDERS) if deepseek_v41_flash_model?(canonical)
+      return false if canonical == LUNA_PRIMARY_MODEL
+
+      endpoints = Llm::OpenRouterEndpointCatalog.endpoints_for(canonical)
+      return endpoint_matches_only_providers?(endpoints, normalized_only) if endpoints.present?
+
+      vendor_matches_only_providers?(canonical, normalized_only)
+    end
+
+    def account_runtime_preferences_for(account)
+      if account.respond_to?(:captain_runtime_preferences)
+        account.captain_runtime_preferences.to_h.deep_stringify_keys
+      elsif account.respond_to?(:captain_preferences)
+        account.captain_preferences[:runtime].to_h.deep_stringify_keys
+      else
+        {}
+      end
+    end
+
     def trusted_image_providers(model)
       vendor, name = model.to_s.split('/', 2)
       return if name.blank?
@@ -118,6 +186,58 @@ class Llm::OpenRouterRoutingProfile
     def normalize_feature(feature)
       key = feature.to_s.presence || 'captain_agent'
       FEATURE_ALIASES.fetch(key, key)
+    end
+
+    private
+
+    def first_present_provider_only(prefs)
+      %w[openrouter_provider_only provider_only].each do |key|
+        next unless prefs.key?(key)
+
+        values = Array(prefs[key]).filter_map { |entry| entry.to_s.strip.presence }
+        return values if values.any?
+      end
+      nil
+    end
+
+    def canonical_route_model(model)
+      raw = model.to_s.strip
+      Llm::Models.respond_to?(:canonical_model_name) ? Llm::Models.canonical_model_name(raw).to_s.strip : raw
+    end
+
+    def endpoint_matches_only_providers?(endpoints, normalized_only)
+      Array(endpoints).any? do |endpoint|
+        candidates = endpoint_provider_slugs(endpoint)
+        normalized_only.any? { |slug| candidates.include?(slug) || (slug.exclude?('/') && candidates.include?(slug.split('/', 2).first)) }
+      end
+    end
+
+    def endpoint_provider_slugs(endpoint)
+      hash = endpoint.respond_to?(:to_h) ? endpoint.to_h.deep_stringify_keys : {}
+      [
+        hash['tag'],
+        hash['provider_key'],
+        hash['provider_name'].to_s.parameterize,
+        hash['tag'].to_s.split('/', 2).first
+      ].filter_map { |value| value.to_s.strip.downcase.presence }.uniq
+    end
+
+    def vendor_matches_only_providers?(canonical, normalized_only)
+      vendor = model_vendor_for(canonical)
+      allowed = VENDOR_COMPATIBLE_PROVIDERS[vendor]
+      return false if allowed.blank?
+
+      normalized_only.any? { |slug| allowed.include?(slug) || allowed.include?(slug.split('/', 2).first) }
+    end
+
+    def model_vendor_for(model)
+      text = model.to_s.strip.downcase
+      return text.split('/', 2).first.presence if text.include?('/')
+      return 'google' if text.start_with?('gemini-')
+      return 'anthropic' if text.start_with?('claude-')
+      return 'openai' if text.match?(/\A(?:gpt-|o[134]-)/)
+
+      nil
     end
   end
 
@@ -208,10 +328,13 @@ class Llm::OpenRouterRoutingProfile
   # models OpenRouter accepts (MAX_MODELS): the last cheaper fallback of editor, label suggestion and image recognition is the one
   # that goes.
   def fallback_models_for_feature
-    return [LUNA_FALLBACK_MODEL] if feature_key == 'captain_agent' && model == LUNA_PRIMARY_MODEL
-    return FALLBACK_MODELS.fetch(feature_key, []) unless model == LUNA_PRIMARY_MODEL && LUNA_CHAT_FEATURES.include?(feature_key)
+    return [] if self.class.deepseek_v41_flash_model?(model)
 
-    [LUNA_FALLBACK_MODEL] + FALLBACK_MODELS.fetch(feature_key, [])
+    primary_fallback = PRIMARY_FALLBACK_MODELS[model]
+    return [primary_fallback] if feature_key == 'captain_agent' && primary_fallback
+    return [primary_fallback] + FALLBACK_MODELS.fetch(feature_key, []) if primary_fallback && LUNA_CHAT_FEATURES.include?(feature_key)
+
+    FALLBACK_MODELS.fetch(feature_key, [])
   end
 
   def build_provider_preferences
@@ -241,6 +364,7 @@ class Llm::OpenRouterRoutingProfile
     apply_routing_strategy(base.merge(feature_preferences).merge(runtime_provider_preferences)).tap do |provider_preferences|
       preserve_model_priority!(provider_preferences)
       enforce_luna_provider_selection!(provider_preferences)
+      enforce_deepseek_v41_flash_provider_selection!(provider_preferences)
       exclude_captain_fast_endpoints!(provider_preferences)
       enforce_trusted_image_providers!(provider_preferences)
       enforce_workspace_privacy!(provider_preferences)
@@ -264,8 +388,43 @@ class Llm::OpenRouterRoutingProfile
     return unless feature_key == 'captain_agent' && models.first == LUNA_PRIMARY_MODEL
 
     provider_preferences[:sort] = { by: 'latency', partition: 'model' }
-    provider_preferences[:allow_fallbacks] = true
+    provider_preferences[:allow_fallbacks] = true if provider_preferences[:allow_fallbacks].nil?
     provider_preferences.except!(:preferred_max_latency, :preferred_min_throughput, :order, :only)
+  end
+
+  def enforce_deepseek_v41_flash_provider_selection!(provider_preferences)
+    return unless self.class.deepseek_v41_flash_model?(models.first)
+
+    allowed_only = constrained_deepseek_only_providers(provider_preferences[:only], DEEPSEEK_V41_FLASH_PROVIDERS)
+    allowed_order = constrained_deepseek_order_providers(provider_preferences[:order], allowed_only)
+
+    provider_preferences[:only] = allowed_only
+    provider_preferences[:order] = allowed_order
+    provider_preferences[:allow_fallbacks] = true if provider_preferences[:allow_fallbacks].nil?
+    provider_preferences[:require_parameters] = true
+    provider_preferences.except!(:sort, :preferred_max_latency, :preferred_min_throughput)
+  end
+
+  def constrained_deepseek_only_providers(requested, allowed)
+    requested_list = standardized_deepseek_providers(requested)
+    return allowed.dup if requested_list.blank?
+
+    intersection = requested_list & allowed
+    return intersection if intersection.present?
+
+    raise IncompatibleProviderConstraintError,
+          "Requested OpenRouter provider constraint has no compatible endpoints for #{DEEPSEEK_V41_FLASH_MODEL}"
+  end
+
+  def constrained_deepseek_order_providers(requested, allowed)
+    requested_list = standardized_deepseek_providers(requested)
+    return allowed.dup if requested_list.blank?
+
+    (requested_list & allowed).presence || allowed.dup
+  end
+
+  def standardized_deepseek_providers(requested)
+    Array(requested).filter_map { |slug| self.class.standardize_captain_provider(slug).to_s.strip.presence }.uniq
   end
 
   def exclude_captain_fast_endpoints!(provider_preferences)
@@ -283,7 +442,8 @@ class Llm::OpenRouterRoutingProfile
   # price or latency sort of the editor, hints and copilot would rank all the listed models together and could
   # send every request to a cheaper fallback instead of the chosen model.
   def preserve_model_priority!(provider_preferences)
-    return unless feature_key == 'captain_agent' || (model == LUNA_PRIMARY_MODEL && LUNA_CHAT_FEATURES.include?(feature_key))
+    prioritized_chat = (model == LUNA_PRIMARY_MODEL || self.class.deepseek_v41_flash_model?(model)) && LUNA_CHAT_FEATURES.include?(feature_key)
+    return unless feature_key == 'captain_agent' || prioritized_chat
     return unless models.length > 1
     return unless provider_preferences[:sort].is_a?(Hash)
 
@@ -300,6 +460,7 @@ class Llm::OpenRouterRoutingProfile
 
   def runtime_provider_preferences
     PROVIDER_RUNTIME_PREFERENCE_KEYS.each_with_object({}) do |(preference_key, provider_key), result|
+      next if result.key?(provider_key)
       next unless runtime_preferences.key?(preference_key)
 
       value = normalize_provider_preference_value(provider_key, runtime_preferences[preference_key])
@@ -365,7 +526,8 @@ class Llm::OpenRouterRoutingProfile
     when AUTO_EXACTO_STRATEGY
       return provider_preferences if order.blank?
 
-      provider_preferences.except(:sort).merge(order: order, allow_fallbacks: true)
+      allow_fallbacks = provider_preferences[:allow_fallbacks] != false
+      provider_preferences.except(:sort).merge(order: order, allow_fallbacks: allow_fallbacks)
     when LOW_LATENCY_STRATEGY
       provider_preferences.merge(sort: { by: 'latency', partition: feature_key == 'captain_agent' ? 'model' : 'none' })
     when LOW_COST_STRATEGY

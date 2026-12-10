@@ -10,11 +10,11 @@ module Captain::Runtime::VolatilePromptInjector
   def ask(chat, input, volatile:, **, &)
     return Llm::Runtime.ask(chat, input, **, &) if volatile.blank?
 
-    messages_before = chat_message_count(chat)
+    existing_message_ids = snapshot_message_ids(chat)
     ask_input = prepend_to_content(volatile, input)
     Llm::Runtime.ask(chat, ask_input, **, &)
   ensure
-    restore_asked_message!(chat, messages_before, input, volatile) if volatile.present?
+    restore_asked_message!(chat, existing_message_ids, input, volatile) if volatile.present?
   end
 
   def complete(chat, volatile:, **, &)
@@ -43,10 +43,12 @@ module Captain::Runtime::VolatilePromptInjector
     end
   end
 
-  def chat_message_count(chat)
-    chat.respond_to?(:messages) && chat.messages.is_a?(Array) ? chat.messages.length : 0
+  def snapshot_message_ids(chat)
+    return Set.new unless chat.respond_to?(:messages) && chat.messages.is_a?(Array)
+
+    chat.messages.each_with_object(Set.new) { |message, ids| ids << message.object_id }
   end
-  private_class_method :chat_message_count
+  private_class_method :snapshot_message_ids
 
   def last_user_message(chat)
     return unless chat.respond_to?(:messages) && chat.messages.is_a?(Array)
@@ -55,15 +57,25 @@ module Captain::Runtime::VolatilePromptInjector
   end
   private_class_method :last_user_message
 
-  def restore_asked_message!(chat, messages_before, original_input, volatile)
+  def restore_asked_message!(chat, existing_message_ids, original_input, volatile)
     return unless chat.respond_to?(:messages) && chat.messages.is_a?(Array)
 
-    message = chat.messages[messages_before]
-    return unless message.respond_to?(:role) && message.role == :user && message.respond_to?(:content=)
+    message = find_asked_user_message(chat.messages, existing_message_ids, volatile)
+    return unless message
 
     message.content = restored_content(original_input, message.content, volatile)
   end
   private_class_method :restore_asked_message!
+
+  def find_asked_user_message(messages, existing_message_ids, volatile)
+    added_user_messages = messages.select do |message|
+      existing_message_ids.exclude?(message.object_id) &&
+        message.respond_to?(:role) && message.role == :user &&
+        message.respond_to?(:content=)
+    end
+    added_user_messages.find { |message| current_text(message.content).start_with?(volatile) } || added_user_messages.first
+  end
+  private_class_method :find_asked_user_message
 
   def restored_content(original_input, current_content, volatile)
     return original_input unless attachments_stripped?(original_input, current_content)

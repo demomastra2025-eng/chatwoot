@@ -49,7 +49,8 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
       model: model,
       base_params: base_params,
       stream: stream,
-      account: options[:account]
+      account: options[:account],
+      trusted_provider_params: options.fetch(:trusted_provider_params, false)
     )
   end
 
@@ -930,5 +931,63 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
     expect(option_disabled.params).not_to have_key(:prompt_cache_key)
     expect(option_disabled.params).not_to have_key('prompt_cache_key')
     expect(option_disabled.metadata[:openrouter_prompt_cache_key_enabled]).to be_nil
+  end
+
+  it 'keeps single-model DeepSeek routing across copilot and :nitro and rejects incompatible caller provider_only (H1, H5)' do
+    copilot = compile(feature: :copilot, model: 'deepseek/deepseek-v4.1-flash-1017', has_tools: true)
+    nitro = compile(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017:nitro', has_tools: true)
+
+    expect(copilot.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+    expect(copilot.params.dig(:provider, :only)).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+    expect(nitro.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017:nitro])
+    expect(nitro.params.dig(:provider, :only)).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+
+    expect do
+      compile(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        base_params: { provider: { only: %w[openai] } },
+        trusted_provider_params: true
+      )
+    end.to raise_error(Llm::OpenRouterRoutingProfile::IncompatibleProviderConstraintError)
+
+    expect do
+      compile(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: { openrouter_provider_only: %w[openai] }
+      )
+    end.to raise_error(Llm::OpenRouterRoutingProfile::IncompatibleProviderConstraintError)
+  end
+
+  it 'strips caller model overrides on pinned DeepSeek and Luna routes while rejecting retired base models (H1, H5)' do
+    ds = compile(
+      feature: :captain_agent,
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+      base_params: { 'model' => 'openai/gpt-5.4-mini', 'models' => %w[openai/gpt-5.4-mini] }
+    )
+    luna = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      runtime_preferences: { openrouter_allow_fallbacks: false },
+      base_params: { model: 'openai/gpt-5.4-mini' }
+    )
+
+    expect(ds.params).not_to include(:model, 'model', 'models')
+    expect(ds.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+    expect(luna.params).not_to include(:model, 'model')
+    expect(luna.params.dig(:provider, :allow_fallbacks)).to be(false)
+    expect do
+      compile(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017', base_params: { 'model' => 'openai/gpt-oss-20b' })
+    end.to raise_error(RubyLLM::ConfigurationError, /retired/)
+
+    retired_variants = [{ model: ['gpt-oss-20b'] }, { 'model' => ['gpt-oss-20b'] }]
+    %w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna].each do |route_model|
+      retired_variants.each do |retired_params|
+        expect do
+          compile(feature: :captain_agent, model: route_model, base_params: retired_params)
+        end.to raise_error(RubyLLM::ConfigurationError, /retired/)
+      end
+    end
   end
 end

@@ -200,6 +200,11 @@ class Llm::OpenRouterRequestPolicy
         preferences[:privacy_profile] = privacy_profile if privacy_profile.present?
         cache_policy = metadata[:openrouter_cache_policy].to_s.presence
         preferences[:openrouter_cache_policy] = cache_policy if cache_policy.present?
+        provider_order = Array(metadata[:openrouter_provider_order]).presence
+        preferences[:openrouter_provider_order] = provider_order if provider_order.present?
+        provider_only = Array(metadata[:openrouter_provider_only]).presence
+        preferences[:openrouter_provider_only] = provider_only if provider_only.present?
+        preferences[:openrouter_allow_fallbacks] = metadata[:openrouter_allow_fallbacks] unless metadata[:openrouter_allow_fallbacks].nil?
       end
     end
 

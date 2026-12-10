@@ -3,7 +3,7 @@
 class Llm::ObservabilityPayload
   OPENROUTER_METADATA_KEYS = %i[
     requested_model actual_model endpoint_provider routing_profile runtime_profile
-    models fallback_models openrouter_provider_order openrouter_provider_sort
+    models fallback_models openrouter_provider_order openrouter_provider_only openrouter_provider_sort
     openrouter_allow_model_fallbacks openrouter_allow_fallbacks openrouter_require_parameters openrouter_data_collection
     openrouter_zdr openrouter_plugins openrouter_server_tools openrouter_service_tier
     openrouter_native_endpoint openrouter_privacy_profile openrouter_guardrail_profile
@@ -265,8 +265,24 @@ class Llm::ObservabilityPayload
         'output_type' => response_output_type(response),
         'output_size' => response_output_size(response),
         'actual_model' => response_model(response),
+        'finish_reason' => response_finish_reason(response),
         'openrouter_generation_id' => openrouter_generation_id(response, provider: provider)
       }
+    end
+
+    def response_finish_reason(response)
+      return unless response
+
+      direct = response.finish_reason.to_s.strip.presence if response.respond_to?(:finish_reason)
+      return direct if direct.present?
+
+      from_patch = Array(Llm::OpenRouterServerToolsPatch.provider_stop_info(response)[:finish_reasons]).first.to_s.strip.presence
+      return from_patch if from_patch.present?
+
+      choice = Array(provider_response_body(response)['choices']).first
+      choice['finish_reason'].to_s.strip.presence if choice.is_a?(Hash)
+    rescue StandardError
+      nil
     end
 
     def response_model(response)

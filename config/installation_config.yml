@@ -427,7 +427,7 @@
 - name: CAPTAIN_ASSISTANT_MODEL_ALLOWLIST
   display_title: 'Короткий список моделей для основного агента'
   description: 'JSON-список идентификаторов моделей OpenRouter, из которых клиент выбирает модель основного агента (не больше 12, каждая должна быть в каталоге). В списке должна быть модель агента по умолчанию. Пусто — клиент видит встроенный короткий список, ограничений при сохранении нет.'
-  value: '["openai/gpt-6-luna", "openai/gpt-5.6-luna", "openai/gpt-5.4", "openai/gpt-5.4-mini", "anthropic/claude-haiku-5.5"]'
+  value: '["openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash-1017", "openai/gpt-5.6-luna", "openai/gpt-5.4", "openai/gpt-5.4-mini", "anthropic/claude-haiku-5.5"]'
   locked: false
   type: code
 - name: CAPTAIN_FIRECRAWL_API_KEY

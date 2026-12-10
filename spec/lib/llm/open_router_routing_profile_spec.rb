@@ -400,4 +400,95 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
       expect(auto_exacto_profile.provider_preferences).to include(sort: { by: 'latency', partition: 'none' })
     end
   end
+
+  describe 'DeepSeek V4.1 Flash 1017 curated routing' do
+    it 'routes captain_agent through pearl-research/fp4, cohere/fp8, sail-research/fp4 without mixing Luna into the same HTTP request' do
+      profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017')
+
+      expect(profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+      expect(profile.provider_preferences).to include(
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
+        allow_fallbacks: true,
+        require_parameters: true
+      )
+      expect(profile.provider_preferences).not_to have_key(:sort)
+      expect(profile.provider_preferences).not_to have_key(:preferred_max_latency)
+    end
+
+    it 'intersects operator provider_only, provider_order, and preserves allow_fallbacks: false' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: {
+          'openrouter_provider_only' => %w[cohere/fp8],
+          'openrouter_provider_order' => %w[cohere/fp8 openai],
+          'openrouter_allow_fallbacks' => false
+        }
+      )
+
+      expect(profile.provider_preferences[:only]).to eq(%w[cohere/fp8])
+      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8])
+      expect(profile.provider_preferences[:allow_fallbacks]).to be(false)
+    end
+
+    it 'allows overriding DeepSeek provider order within canonical endpoints via runtime preferences' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: { 'openrouter_provider_order' => %w[cohere/fp8 pearl-research/fp4] }
+      )
+
+      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8 pearl-research/fp4])
+      expect(profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+    end
+
+    it 'applies single-model curated routing across copilot and :nitro variants (H1)' do
+      copilot_profile = described_class.for(feature: :copilot, model: 'deepseek/deepseek-v4.1-flash-1017')
+      nitro_profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017:nitro')
+
+      expect(copilot_profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+      expect(copilot_profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+      expect(nitro_profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017:nitro])
+      expect(nitro_profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+    end
+
+    it 'raises IncompatibleProviderConstraintError when operator provider_only has empty intersection with DeepSeek endpoints (H5)' do
+      expect do
+        described_class.for(
+          feature: :captain_agent,
+          model: 'deepseek/deepseek-v4.1-flash-1017',
+          runtime_preferences: { 'openrouter_provider_only' => %w[openai] }
+        )
+      end.to raise_error(described_class::IncompatibleProviderConstraintError)
+    end
+
+    it 'preserves explicit allow_fallbacks: false under auto_exacto strategy (H5)' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: {
+          'openrouter_routing_strategy' => 'auto_exacto',
+          'openrouter_provider_order' => %w[cohere/fp8],
+          'openrouter_allow_fallbacks' => false
+        }
+      )
+
+      expect(profile.provider_preferences[:allow_fallbacks]).to be(false)
+    end
+
+    it 'uses consistent openrouter_provider_only precedence over provider_only and checks model compatibility (H5)' do
+      prefs = { 'openrouter_provider_only' => %w[openai], 'provider_only' => %w[cohere/fp8] }
+
+      expect(described_class.explicit_provider_only(runtime_preferences: prefs)).to eq(%w[openai])
+      expect do
+        described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017', runtime_preferences: prefs)
+      end.to raise_error(described_class::IncompatibleProviderConstraintError)
+
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[cohere/fp8])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[openai])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('openai/gpt-6-luna', %w[openai])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[google-vertex])).to be(true)
+    end
+  end
 end

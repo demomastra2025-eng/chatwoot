@@ -10,6 +10,7 @@ RSpec.describe Llm::RuntimePolicy do
       allow(Llm::Models).to receive(:reasoning_efforts_for).with('gpt-5.1', account: account).and_return(%w[none low medium high])
       allow(Llm::Models).to receive(:reasoning_efforts_for).with('claude-sonnet-4.5', account: account).and_return(%w[low medium high])
     end
+
     it 'uses the platform conversation default' do
       expect(
         described_class.thinking_options(feature: :assistant, account: account, model: 'gpt-5.1')
@@ -41,8 +42,8 @@ RSpec.describe Llm::RuntimePolicy do
       preferences = { 'assistant_thinking_effort' => 'high' }
 
       expect(described_class.thinking_options(
-        feature: :assistant, account: account, model: 'vendor/model', preferences: preferences, effort_override: 'none'
-      )).to eq(effort: 'none')
+               feature: :assistant, account: account, model: 'vendor/model', preferences: preferences, effort_override: 'none'
+             )).to eq(effort: 'none')
       expect(preferences).to eq('assistant_thinking_effort' => 'high')
     end
 
@@ -61,8 +62,8 @@ RSpec.describe Llm::RuntimePolicy do
       allow(Llm::Models).to receive(:reasoning_efforts_for).with('vendor/optional', account: account).and_return(%w[none low medium high])
 
       expect(described_class.thinking_options(
-        feature: :assistant, account: account, model: 'vendor/optional', preferences: { 'assistant_thinking_effort' => 'none' }
-      )).to eq(effort: 'low')
+               feature: :assistant, account: account, model: 'vendor/optional', preferences: { 'assistant_thinking_effort' => 'none' }
+             )).to eq(effort: 'low')
     end
   end
 
@@ -153,6 +154,25 @@ RSpec.describe Llm::RuntimePolicy do
         use_model_config('vendor/plain', 'provider' => 'openrouter', 'supported_parameters' => ['temperature'])
 
         expect(described_class.conversation_thinking_options(model: 'vendor/plain', account: account)).to be_nil
+      end
+
+      it 'defaults to none for DeepSeek V4.1 Flash 1017, honors ENV/InstallationConfig, and falls back to none on unsupported medium' do
+        ds_model = 'deepseek/deepseek-v4.1-flash-1017'
+        use_model_config(ds_model, optional_reasoning.merge('reasoning' => { 'mandatory' => false, 'supported_efforts' => %w[max high low none] }))
+
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'none')
+
+        previous_env = ENV.fetch('CAPTAIN_AI_AGENT_THINKING_EFFORT', nil)
+        ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = 'high'
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'high')
+
+        ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = 'medium'
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'none')
+
+        InstallationConfig.create!(name: 'CAPTAIN_AI_AGENT_THINKING_EFFORT', value: 'low')
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'low')
+      ensure
+        previous_env.nil? ? ENV.delete('CAPTAIN_AI_AGENT_THINKING_EFFORT') : ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = previous_env
       end
     end
   end
