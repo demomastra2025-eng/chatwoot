@@ -62,11 +62,14 @@ class BulkActionsJob < ApplicationJob
   end
 
   def process_batch(record_ids)
+    previous_bulk_action_batch = Current.bulk_action_batch
+    Current.bulk_action_batch = true
     records_by_id = records.where(id: record_ids).index_by(&:id)
     prepare_batch_context(record_ids)
     outcomes = record_ids.map { |id| process_selected_record(records_by_id[id], id) }
     [outcomes.count(:failed), outcomes.count(:skipped)]
   ensure
+    Current.bulk_action_batch = previous_bulk_action_batch
     clear_batch_context
   end
 

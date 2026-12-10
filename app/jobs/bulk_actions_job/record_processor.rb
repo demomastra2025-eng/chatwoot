@@ -10,7 +10,7 @@ module BulkActionsJob::RecordProcessor
   end
 
   def process_conversation(conversation)
-    change_person_labels(conversation.contact, conversation)
+    change_person_labels(conversation)
 
     params = available_params(@params)
     if status_update_params?(params)
@@ -37,7 +37,7 @@ module BulkActionsJob::RecordProcessor
     params = communication_thread_update_params
     validate_thread_update!(communication_thread, accessible_links, params) if params.present?
 
-    change_person_labels(communication_thread.contact)
+    change_person_labels(communication_thread)
 
     update_thread(communication_thread, accessible_links, params) if params.present?
 
