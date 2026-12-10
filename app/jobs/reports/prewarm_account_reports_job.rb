@@ -4,10 +4,11 @@ class Reports::PrewarmAccountReportsJob < ApplicationJob
   queue_as :scheduled_jobs
 
   LOCK_KEY = 'reports_cache:prewarm_account_reports:lock'
-  LOCK_TTL = 4.minutes.to_i
+  LOCK_TTL = 10.minutes.to_i
   MIN_RECENT_CALLS = 100
   MIN_RECENT_DEALS = 50
   DEFAULT_WINDOW_DAYS = 30
+  DEFAULT_CRM_GROUP_BY = 'day'
 
   def perform(account_ids: nil)
     return unless acquire_lock
@@ -49,29 +50,44 @@ class Reports::PrewarmAccountReportsJob < ApplicationJob
   end
 
   def prewarm_account(account)
-    prewarm_end_to_end(account)
-    prewarm_crm_deals(account)
+    tz = account_timezone(account)
+    today = Time.current.in_time_zone(tz).to_date
+    prewarm_end_to_end(account, today)
+    prewarm_crm_deals(account, tz, today)
   end
 
-  def prewarm_end_to_end(account)
-    tz = ActiveSupport::TimeZone[account.try(:reporting_timezone).presence || 'UTC'] || ActiveSupport::TimeZone['UTC']
-    today = Time.current.in_time_zone(tz).to_date
-    from_date = (today - (DEFAULT_WINDOW_DAYS - 1)).iso8601
-    to_date = today.iso8601
-    query = Reports::EndToEndQuery.new(account: account, params: { from_date: from_date, to_date: to_date })
-    cache_params = Reports::Cache.end_to_end_params(query: query)
+  def account_timezone(account)
+    ActiveSupport::TimeZone[account.try(:reporting_timezone).presence || 'UTC'] || ActiveSupport::TimeZone['UTC']
+  end
+
+  def prewarm_end_to_end(account, today)
+    from_date = today - (DEFAULT_WINDOW_DAYS - 1)
+    query = Reports::EndToEndQuery.new(account: account, params: { from_date: from_date.iso8601, to_date: today.iso8601 })
+    base_payload = query.perform
+    write_end_to_end_cache(account, query, base_payload)
+
+    prev_from = (from_date - DEFAULT_WINDOW_DAYS).iso8601
+    prev_to = (from_date - 1).iso8601
+    previous = Reports::EndToEndQuery.new(account: account, params: { from_date: prev_from, to_date: prev_to })
+    write_end_to_end_cache(account, query, base_payload.merge(comparison: previous.sales_comparison),
+                           previous_from_date: prev_from, previous_to_date: prev_to)
+  end
+
+  def write_end_to_end_cache(account, query, payload, previous_from_date: nil, previous_to_date: nil)
+    cache_params = Reports::Cache.end_to_end_params(
+      query: query, previous_from_date: previous_from_date, previous_to_date: previous_to_date
+    )
     Reports::Cache.fetch(
       account: account, report_type: 'end_to_end', params: cache_params,
       historical: false, options: { force_refresh: true, enabled: true }
-    ) { query.perform }
+    ) { payload }
   end
 
-  def prewarm_crm_deals(account)
-    tz = ActiveSupport::TimeZone[account.try(:reporting_timezone).presence || 'UTC'] || ActiveSupport::TimeZone['UTC']
-    today = Time.current.in_time_zone(tz).to_date
-    since_ts = (today - DEFAULT_WINDOW_DAYS).in_time_zone(tz).beginning_of_day.to_i
-    until_ts = today.in_time_zone(tz).end_of_day.to_i
-    raw_params = { since: since_ts, until: until_ts, group_by: Crm::Reports::FunnelsService::DEFAULT_GROUP_BY }
+  def prewarm_crm_deals(account, timezone, today)
+    from_date = today - (DEFAULT_WINDOW_DAYS - 1)
+    since_ts = from_date.in_time_zone(timezone).beginning_of_day.to_i
+    until_exclusive_ts = (today + 1.day).in_time_zone(timezone).beginning_of_day.to_i
+    raw_params = { since: since_ts, until: until_exclusive_ts, group_by: DEFAULT_CRM_GROUP_BY, timezone: timezone.tzinfo.name }
     report = Crm::Reports::FunnelsService.new(account: account, params: raw_params)
     cache_params = Reports::Cache.crm_deals_params(report: report, raw_params: raw_params)
     Reports::Cache.fetch(

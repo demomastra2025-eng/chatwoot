@@ -98,13 +98,33 @@ class Telephony::LogicalCallHistoryQuery
   end
 
   def scan_window_groups
-    sessions_by_id = load_all_window_candidates
+    sessions_by_id, cursor = load_all_window_candidates
     return [] if sessions_by_id.empty?
 
     candidates = sessions_by_id.values
     load_missing_group_parents(sessions_by_id, candidates)
     load_group_siblings(sessions_by_id, candidates)
-    build_groups(sessions_by_id.values)
+    groups = build_groups(sessions_by_id.values)
+    return groups if @window_completely_loaded || groups.size >= limit
+
+    continue_window_scan(sessions_by_id, cursor, groups)
+  end
+
+  def continue_window_scan(sessions_by_id, cursor, groups)
+    loop do
+      batch = load_batch(cursor)
+      break if batch.empty?
+
+      batch.each { |session| sessions_by_id[session.id] = session }
+      candidate_ids.merge(batch.map(&:id))
+      load_missing_group_parents(sessions_by_id, batch)
+      load_group_siblings(sessions_by_id, batch)
+      groups = build_groups(sessions_by_id.values)
+      break if groups.size >= limit || batch.size < batch_size
+
+      cursor = [batch.last.created_at, batch.last.id]
+    end
+    groups
   end
 
   def load_all_window_candidates
@@ -121,16 +141,15 @@ class Telephony::LogicalCallHistoryQuery
 
       batch.each { |session| sessions_by_id[session.id] = session }
       candidate_ids.merge(batch.map(&:id))
+      cursor = [batch.last.created_at, batch.last.id]
       if batch.size < batch_size
         @window_completely_loaded = true
         break
       end
       break if sessions_by_id.size >= max_rows
-
-      cursor = [batch.last.created_at, batch.last.id]
     end
 
-    sessions_by_id
+    [sessions_by_id, cursor]
   end
 
   def batch_size
@@ -191,9 +210,10 @@ class Telephony::LogicalCallHistoryQuery
     padding = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
     bands = [[win_from - WINDOW_SIBLING_LEFT_PADDING, win_from, :exclusive], [win_until, win_until + padding, :inclusive]]
     base_scope = relation.where(direction: 'inbound', provider: inbound.map(&:provider).uniq, inbox_id: inbound.map(&:inbox_id).uniq)
-    Telephony::LogicalCallHistoryProjection.apply_start_bands(base_scope, bands).to_a.select do |session|
-      !sessions_by_id.key?(session.id) && session_in_any_window?(session, windows)
-    end
+    scoped = Telephony::LogicalCallHistoryProjection.apply_window_sibling_bands(
+      base_scope, bands, answer_range: windows.first[0]..windows.last[1], window: candidate_window
+    )
+    scoped.to_a.select { |session| !sessions_by_id.key?(session.id) && session_in_any_window?(session, windows) }
   end
 
   def sibling_window_base_scope(inbound, sessions_by_id)

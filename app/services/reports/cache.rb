@@ -3,13 +3,13 @@
 require 'digest'
 
 module Reports::Cache
-  CACHE_VERSION = 'v1'
   LIVE_TTL = 5.minutes
   HISTORICAL_TTL = 30.minutes
+  CACHE_VERSION = 'v2'
 
   module_function
 
-  def fetch(account:, report_type:, params:, historical:, options: {})
+  def fetch(account:, report_type:, params: {}, historical: false, options: {})
     enabled = options.key?(:enabled) ? options[:enabled] : default_enabled?
     return yield unless enabled
 
@@ -49,7 +49,9 @@ module Reports::Cache
   def end_to_end_params(query:, previous_from_date: nil, previous_to_date: nil)
     pr = query.period_range
     {
-      from_date: pr.from_date.iso8601, to_date: pr.to_date.iso8601, timezone: pr.timezone.name,
+      from_date: pr.from_date.iso8601, to_date: pr.to_date.iso8601,
+      from_at: pr.from_at.iso8601(6), until_at: pr.until_at.iso8601(6),
+      timezone: pr.timezone.name,
       inbox_id: pr.inbox_id, inbox_unmatched: pr.inbox_filter_unmatched?,
       pipeline_id: pr.pipeline_id, pipeline_unmatched: pr.pipeline_filter_unmatched?,
       assistant_id: pr.assistant_id, call_duration_threshold_seconds: pr.call_duration_threshold_seconds,
@@ -63,11 +65,14 @@ module Reports::Cache
   end
 
   def crm_deals_params(report:, raw_params: {})
-    raw = raw_params.to_h.symbolize_keys
+    _unused = raw_params
     {
-      since: report.since_time.to_i, until: report.until_time_exclusive.to_i,
+      since: report.since_time.iso8601(6),
+      until: report.until_time.iso8601(6),
+      until_exclusive: report.until_time_exclusive.iso8601(6),
       group_by: report.group_by, currency: report.currency,
-      pipeline_id: raw[:pipeline_id].presence&.to_s, inbox_id: raw[:inbox_id].presence&.to_s,
+      pipeline_id: report.validated_pipeline_id, inbox_id: report.validated_inbox_id,
+      unmatched: report.unmatched_deals_filter?,
       timezone: report.reporting_timezone.tzinfo.name
     }
   end

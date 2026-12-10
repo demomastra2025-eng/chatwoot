@@ -46,8 +46,15 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
     fetched = fetch_outbound_window(scope.where(direction: 'outbound'), start_at)
     return fetched if truncated
 
-    in_period = period_groups.select { |grp| grp.fetch(:representative).direction == 'outbound' }
-    (in_period + fetched).uniq { |grp| grp.fetch(:representative).id }
+    merge_outbound_pools(fetched, period_groups)
+  end
+
+  def merge_outbound_pools(fetched, period_groups)
+    in_period = period_groups.select { |grp| grp[:representative].direction == 'outbound' }
+    combined = (fetched + in_period).uniq { |grp| grp[:representative].id }
+    return combined if combined.size <= MAX_LOGICAL_CALLS
+
+    combined.sort_by { |grp| [-(started_at_for(grp).to_f), -grp[:representative].id] }.first(MAX_LOGICAL_CALLS)
   end
 
   def fetch_outbound_window(outbound_scope, start_at)
@@ -67,8 +74,7 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
   def in_period?(grp) = (ts = started_at_for(grp)).present? && ts >= @range.from_at && ts < @range.until_at
 
   def outbound_in_window?(grp, from_at)
-    grp.fetch(:representative).direction == 'outbound' &&
-      (ts = started_at_for(grp)).present? && ts >= from_at && ts <= (@range.until_at + CALLBACK_WINDOW)
+    grp[:representative].direction == 'outbound' && (ts = started_at_for(grp)).present? && ts >= from_at && ts <= (@range.until_at + CALLBACK_WINDOW)
   end
 
   def match_callbacks(period_groups, outbound_pool)
@@ -202,16 +208,9 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
 
   def started_at_for(grp) = grp.fetch(:sessions).filter_map { |sess| sess.started_at || sess.created_at }.min
 
-  def duration_for(rep)
-    return rep.duration_seconds if rep.duration_seconds.present?
-    return unless rep.answered_at.present? && rep.ended_at.present?
+  def duration_for(rep) = rep.duration_seconds || (rep.answered_at && rep.ended_at ? [(rep.ended_at - rep.answered_at).round, 0].max : nil)
 
-    [(rep.ended_at - rep.answered_at).round, 0].max
-  end
-
-  def avg_duration(answered_groups)
-    (vals = answered_groups.filter_map { |grp| duration_for(grp.fetch(:representative)) }).empty? ? nil : (vals.sum.to_f / vals.size).round(1)
-  end
+  def avg_duration(groups) = ((vals = groups.filter_map { |g| duration_for(g[:representative]) }).empty? ? nil : (vals.sum.to_f / vals.size).round(1))
 
   def normalize_phone(raw) = ((digits = raw.to_s.gsub(/\D/, '')).length >= 7 ? digits.last(10) : digits.presence)
 

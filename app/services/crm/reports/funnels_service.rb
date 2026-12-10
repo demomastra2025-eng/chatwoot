@@ -55,6 +55,24 @@ class Crm::Reports::FunnelsService
       timezone: reporting_timezone.tzinfo.name, currency: currency, pipelines_count: account.crm_pipelines.active.count }
   end
 
+  def unmatched_deals_filter?
+    (params[:pipeline_id].present? && validated_pipeline_id.nil?) || (params[:inbox_id].present? && validated_inbox_id.nil?)
+  end
+
+  def validated_pipeline_id
+    return @validated_pipeline_id if defined?(@validated_pipeline_id)
+
+    raw = params[:pipeline_id].to_s
+    @validated_pipeline_id = raw.match?(/\A[1-9]\d*\z/) ? account.crm_pipelines.where(account_id: account.id, id: raw.to_i).pick(:id) : nil
+  end
+
+  def validated_inbox_id
+    return @validated_inbox_id if defined?(@validated_inbox_id)
+
+    raw = params[:inbox_id].to_s
+    @validated_inbox_id = raw.match?(/\A[1-9]\d*\z/) ? account.inboxes.where(account_id: account.id, id: raw.to_i).pick(:id) : nil
+  end
+
   private
 
   def resolve_reporting_timezone
@@ -104,24 +122,6 @@ class Crm::Reports::FunnelsService
 
     scope = scope.where(pipeline_id: validated_pipeline_id) if validated_pipeline_id
     validated_inbox_id ? apply_inbox_scope(scope) : scope
-  end
-
-  def unmatched_deals_filter?
-    (params[:pipeline_id].present? && validated_pipeline_id.nil?) || (params[:inbox_id].present? && validated_inbox_id.nil?)
-  end
-
-  def validated_pipeline_id
-    return @validated_pipeline_id if defined?(@validated_pipeline_id)
-
-    raw = params[:pipeline_id].to_s
-    @validated_pipeline_id = raw.match?(/\A[1-9]\d*\z/) ? account.crm_pipelines.where(account_id: account.id, id: raw.to_i).pick(:id) : nil
-  end
-
-  def validated_inbox_id
-    return @validated_inbox_id if defined?(@validated_inbox_id)
-
-    raw = params[:inbox_id].to_s
-    @validated_inbox_id = raw.match?(/\A[1-9]\d*\z/) ? account.inboxes.where(account_id: account.id, id: raw.to_i).pick(:id) : nil
   end
 
   def apply_inbox_scope(scope)
