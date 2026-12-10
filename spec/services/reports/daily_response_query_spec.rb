@@ -135,4 +135,68 @@ RSpec.describe Reports::DailyResponseQuery do
     day_one_row = result[:rows].find { |r| r[:date] == '2026-03-29' }
     expect(day_one_row).to include(total: 1, answered: 1, unanswered: 0, avg_first_response_seconds: 120)
   end
+
+  describe 'business_hours support' do
+    let(:zone) { Time.find_zone('Asia/Almaty') }
+    let(:day_one) { zone.local(2026, 4, 13, 11, 0, 0) }
+
+    it 'uses value_in_business_hours when configured and falls back safely to value for legacy nil rows' do
+      account.update!(
+        workspace_timezone: 'Asia/Almaty',
+        workspace_working_hours: AccountWorkspaceWorkingHours::DEFAULT_SCHEDULE
+      )
+
+      conv_one = travel_to(day_one) { create(:conversation, account: account, inbox: inbox, contact: contact) }
+      conv_two = travel_to(day_one + 1.minute) { create(:conversation, account: account, inbox: inbox, contact: contact) }
+
+      ReportingEvent.create!(
+        account: account, inbox: inbox, conversation: conv_one, name: 'first_response',
+        value: 3600, value_in_business_hours: 0.0,
+        event_start_time: day_one, event_end_time: day_one + 1.hour,
+        created_at: day_one + 1.hour, updated_at: day_one + 1.hour
+      )
+      ReportingEvent.create!(
+        account: account, inbox: inbox, conversation: conv_two, name: 'first_response',
+        value: 600, value_in_business_hours: nil,
+        event_start_time: day_one + 1.minute, event_end_time: day_one + 11.minutes,
+        created_at: day_one + 11.minutes, updated_at: day_one + 11.minutes
+      )
+      ReportingEvent.create!(
+        account: account, inbox: inbox, conversation: conv_one, name: 'reply_time',
+        value: 7200, value_in_business_hours: 120,
+        event_start_time: day_one + 2.hours, event_end_time: day_one + 4.hours,
+        created_at: day_one + 4.hours, updated_at: day_one + 4.hours
+      )
+
+      raw_result = described_class.new(
+        account: account,
+        params: { from_date: '2026-04-13', to_date: '2026-04-13', business_hours: false }
+      ).perform
+      expect(raw_result[:summary]).to include(avg_first_response_seconds: 2100, avg_reply_wait_seconds: 7200)
+
+      bh_result = described_class.new(
+        account: account,
+        params: { from_date: '2026-04-13', to_date: '2026-04-13', business_hours: 'true' }
+      ).perform
+      # (0.0 + 600 fallback) / 2 = 300; reply_time = 120
+      expect(bh_result[:summary]).to include(avg_first_response_seconds: 300, avg_reply_wait_seconds: 120)
+      expect(bh_result[:rows].first).to include(avg_first_response_seconds: 300, avg_reply_wait_seconds: 120)
+    end
+
+    it 'falls back to raw value when workspace working hours are not configured' do
+      conv = travel_to(day_one) { create(:conversation, account: account, inbox: inbox, contact: contact) }
+      ReportingEvent.create!(
+        account: account, inbox: inbox, conversation: conv, name: 'first_response',
+        value: 3600, value_in_business_hours: 60,
+        event_start_time: day_one, event_end_time: day_one + 1.hour,
+        created_at: day_one + 1.hour, updated_at: day_one + 1.hour
+      )
+
+      result = described_class.new(
+        account: account,
+        params: { from_date: '2026-04-13', to_date: '2026-04-13', business_hours: true }
+      ).perform
+      expect(result[:summary]).to include(avg_first_response_seconds: 3600)
+    end
+  end
 end

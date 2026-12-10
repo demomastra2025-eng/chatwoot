@@ -278,7 +278,7 @@
     },
     "OUT_OF_OFFICE": {
       "TITLE": "Out-of-office auto-reply",
-      "DESCRIPTION": "Sent according to the company schedule, including breaks and days off. Skipped when AI replies automatically.",
+      "DESCRIPTION": "Sent outside company working hours and on days off. Optionally configure a separate reply for breaks. Skipped when AI replies automatically.",
       "ENABLED_LABEL": "Send a reply outside working hours",
       "MESSAGE_LABEL": "Reply message",
       "PLACEHOLDER": "We are closed now. We will reply during working hours.",
@@ -286,7 +286,12 @@
       "SUCCESS": "Reply saved.",
       "ERROR": "Could not save the reply. Try again.",
       "REQUIRED": "Add a reply message.",
-      "SCHEDULE_HINT": "Save the company working hours first."
+      "SCHEDULE_HINT": "Save the company working hours first.",
+      "BREAK_ENABLED_LABEL": "Send a separate reply during breaks",
+      "BREAK_MESSAGE_LABEL": "Break reply message",
+      "BREAK_PLACEHOLDER": "We are currently on a break. We will reply as soon as we are back.",
+      "BREAK_REQUIRED": "Add a break reply message.",
+      "BREAK_SCHEDULE_HINT": "Add breaks in the company schedule for this reply to trigger."
     }
   },
   "FORMS": {

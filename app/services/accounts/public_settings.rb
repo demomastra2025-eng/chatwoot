@@ -32,7 +32,7 @@ class Accounts::PublicSettings
   EXTRA_BUSINESS = {
     'reporting_timezone' => :string, 'dashboard_sidebar_hidden_items_version' => :scalar, 'dashboard_sidebar_hidden_items' => [:string],
     'workspace_greeting' => { 'enabled' => :boolean, 'message' => :string, 'excluded_inbox_ids' => [:scalar] },
-    'workspace_out_of_office' => { 'enabled' => :boolean, 'message' => :string }
+    'workspace_out_of_office' => { 'enabled' => :boolean, 'message' => :string, 'break_enabled' => :boolean, 'break_message' => :string }
   }.freeze
 
   def self.for(account, user:, impersonation: nil)

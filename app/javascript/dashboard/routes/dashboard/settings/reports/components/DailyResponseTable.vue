@@ -23,6 +23,10 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  businessHours: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const { t, locale } = useI18n();
@@ -135,7 +139,9 @@ const loadDailyResponse = async () => {
   hasError.value = false;
 
   try {
-    const response = await ReportsAPI.getDailyResponse(range);
+    const response = await ReportsAPI.getDailyResponse(
+      props.businessHours ? { ...range, businessHours: true } : range
+    );
     if (request !== generation || account !== accountId.value) return;
     report.value = response.data?.payload || {};
   } catch {
@@ -214,7 +220,7 @@ const downloadExcel = () => {
 };
 
 watch(
-  [accountId, () => props.from, () => props.to],
+  [accountId, () => props.from, () => props.to, () => props.businessHours],
   () => {
     loadDailyResponse();
   },

@@ -126,4 +126,30 @@ RSpec.describe 'Account Calls and Leads Reports API', type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body['code']).to eq('INVALID_REPORT_RANGE')
   end
+
+  it 'applies business_hours on V1 daily_response when workspace working hours are configured' do
+    account.update!(
+      workspace_timezone: 'UTC',
+      workspace_working_hours: AccountWorkspaceWorkingHours::DEFAULT_SCHEDULE
+    )
+    inbox = create(:inbox, account: account)
+    contact = create(:contact, account: account)
+    started_at = Time.iso8601('2026-03-29T10:00:00Z')
+    conv = travel_to(started_at) { create(:conversation, account: account, inbox: inbox, contact: contact) }
+    ReportingEvent.create!(
+      account: account, inbox: inbox, conversation: conv, name: 'first_response',
+      value: 3600, value_in_business_hours: 120,
+      event_start_time: started_at, event_end_time: started_at + 1.hour,
+      created_at: started_at + 1.hour, updated_at: started_at + 1.hour
+    )
+
+    daily_path = "/api/v1/accounts/#{account.id}/reports/daily_response"
+    get daily_path, params: date_params.merge(business_hours: true), headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'summary', 'avg_first_response_seconds')).to eq(120)
+
+    get daily_path, params: date_params.merge(business_hours: false), headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'summary', 'avg_first_response_seconds')).to eq(3600)
+  end
 end

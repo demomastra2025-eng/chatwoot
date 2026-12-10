@@ -383,15 +383,30 @@ class Inbox < ApplicationRecord
     account.conversation_auto_assignment_enabled?
   end
 
-  def out_of_office?
-    !account.workspace_open_at?
+  def out_of_office?(time = Time.current)
+    !account.workspace_open_at?(time)
+  end
+
+  def on_workspace_break?(time = Time.current)
+    account.workspace_on_break_at?(time)
+  end
+
+  def active_out_of_office_template(time = Time.current)
+    if on_workspace_break?(time)
+      message = workspace_break_message
+      return message.present? ? { kind: 'break', message: message } : nil
+    end
+    return nil unless out_of_office?(time)
+
+    message = workspace_out_of_office_message
+    message.present? ? { kind: 'out_of_office', message: message } : nil
   end
 
   def workspace_greeting_enabled?
     account.workspace_greeting_enabled_for?(self)
   end
 
-  delegate :workspace_greeting_message, :workspace_out_of_office_message, to: :account
+  delegate :workspace_greeting_message, :workspace_out_of_office_message, :workspace_break_message, to: :account
 
   # The retired timezone column is retained for rollback; company policy owns the clock.
   def timezone

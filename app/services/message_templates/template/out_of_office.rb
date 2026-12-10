@@ -2,18 +2,18 @@ class MessageTemplates::Template::OutOfOffice
   pattr_initialize [:conversation!]
 
   def self.perform_if_applicable(conversation)
-    inbox = conversation.inbox
-    return unless inbox.out_of_office?
-    return if inbox.workspace_out_of_office_message.blank?
+    template = conversation.inbox&.active_out_of_office_template
+    return if template.blank?
 
-    new(conversation: conversation).perform
+    new(conversation: conversation).perform(template: template)
   end
 
-  def perform
-    return unless conversation.inbox.out_of_office? && conversation.inbox.workspace_out_of_office_message.present?
+  def perform(template: nil)
+    resolved_template = template || conversation.inbox&.active_out_of_office_template
+    return if resolved_template.blank?
 
     ActiveRecord::Base.transaction do
-      conversation.messages.create!(out_of_office_message_params)
+      conversation.messages.create!(out_of_office_message_params(resolved_template))
     end
   rescue StandardError => e
     ChatwootExceptionTracker.new(e, account: conversation.account).capture_exception
@@ -25,14 +25,13 @@ class MessageTemplates::Template::OutOfOffice
   delegate :contact, :account, to: :conversation
   delegate :inbox, to: :message
 
-  def out_of_office_message_params
-    content = @conversation.inbox&.workspace_out_of_office_message
-
+  def out_of_office_message_params(template)
     {
       account_id: @conversation.account_id,
       inbox_id: @conversation.inbox_id,
       message_type: :template,
-      content: content
+      content: template[:message],
+      additional_attributes: { 'template_kind' => template[:kind] }
     }
   end
 end

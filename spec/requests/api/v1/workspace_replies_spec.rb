@@ -37,4 +37,22 @@ RSpec.describe 'Company replies API', type: :request do
     expect(response).to have_http_status(:unauthorized)
     expect(account.reload.workspace_out_of_office_config['enabled']).to be(false)
   end
+
+  it 'persists and returns separate break auto-reply fields in account settings' do
+    payload = {
+      enabled: true,
+      message: 'Common offline',
+      break_enabled: true,
+      break_message: 'On lunch break'
+    }
+    patch "/api/v1/accounts/#{account.id}", headers: headers, params: { workspace_out_of_office: payload }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('settings', 'workspace_out_of_office')).to eq(
+      'enabled' => true,
+      'message' => 'Common offline',
+      'break_enabled' => true,
+      'break_message' => 'On lunch break'
+    )
+    expect(account.reload.workspace_break_message).to eq('On lunch break')
+  end
 end

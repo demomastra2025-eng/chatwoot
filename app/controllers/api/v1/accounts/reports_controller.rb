@@ -22,7 +22,7 @@ class Api::V1::Accounts::ReportsController < Api::V1::Accounts::BaseController
   end
 
   def daily_response
-    report = ::Reports::DailyResponseQuery.new(account: Current.account, params: inbox_scoped_report_params)
+    report = ::Reports::DailyResponseQuery.new(account: Current.account, params: daily_response_report_params)
     render_payload(report.perform, meta: report.meta)
   end
 
@@ -48,6 +48,10 @@ class Api::V1::Accounts::ReportsController < Api::V1::Accounts::BaseController
     end
 
     params.permit(:from_date, :to_date, :inbox_id)
+  end
+
+  def daily_response_report_params
+    inbox_scoped_report_params.merge(params.permit(:business_hours))
   end
 
   def render_payload(payload, status: :ok, meta: nil)

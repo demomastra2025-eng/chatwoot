@@ -16,9 +16,17 @@ class MessageTemplates::HookExecutionService
   delegate :contact, to: :conversation
 
   def trigger_templates
-    ::MessageTemplates::Template::OutOfOffice.new(conversation: conversation).perform if should_send_out_of_office_message?
+    if should_send_out_of_office_message?
+      ::MessageTemplates::Template::OutOfOffice.new(conversation: conversation).perform(template: selected_out_of_office_template)
+    end
     ::MessageTemplates::Template::Greeting.new(conversation: conversation).perform if should_send_greeting?
     ::MessageTemplates::Template::EmailCollect.new(conversation: conversation).perform if inbox.enable_email_collect && should_send_email_collect?
+  end
+
+  def selected_out_of_office_template
+    return @selected_out_of_office_template if defined?(@selected_out_of_office_template)
+
+    @selected_out_of_office_template = inbox.active_out_of_office_template
   end
 
   def should_send_out_of_office_message?
@@ -31,7 +39,17 @@ class MessageTemplates::HookExecutionService
     # ensures better UX by not interrupting active conversations at the end of business hours
     return false if conversation.messages.outgoing.where(private: false).exists?(['created_at > ?', 5.minutes.ago])
 
-    inbox.out_of_office? && conversation.messages.today.template.empty? && inbox.workspace_out_of_office_message.present?
+    template = selected_out_of_office_template
+    template.present? && !out_of_office_template_sent_today?(template[:kind])
+  end
+
+  def out_of_office_template_sent_today?(kind)
+    scope = conversation.messages.today.template
+    if kind == 'break'
+      scope.exists?(["additional_attributes ->> 'template_kind' = ?", 'break'])
+    else
+      scope.exists?(["additional_attributes ->> 'template_kind' IS NULL OR additional_attributes ->> 'template_kind' = ?", 'out_of_office'])
+    end
   end
 
   def first_message_from_contact?

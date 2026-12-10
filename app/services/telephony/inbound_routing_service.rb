@@ -176,8 +176,9 @@ class Telephony::InboundRoutingService
   def inbound_out_of_office?
     return false if external_pbx_routing_authority?
     return false if call_routing_inbound_config['schedule_mode'].to_s == 'always'
+    return false if inbox_on_workspace_break?
 
-    ActiveModel::Type::Boolean.new.cast(inbox&.out_of_office?)
+    inbox_out_of_office?
   end
 
   def out_of_office_decision
@@ -1304,7 +1305,21 @@ class Telephony::InboundRoutingService
   end
 
   def applicable_workspace_offline_message
-    inbox.workspace_out_of_office_message if inbox&.out_of_office?
+    return inbox&.workspace_break_message if inbox_on_workspace_break?
+
+    inbox.workspace_out_of_office_message if inbox_out_of_office?
+  end
+
+  def routing_evaluated_at
+    @routing_evaluated_at ||= Time.current
+  end
+
+  def inbox_out_of_office?
+    ActiveModel::Type::Boolean.new.cast(inbox&.out_of_office?(routing_evaluated_at))
+  end
+
+  def inbox_on_workspace_break?
+    ActiveModel::Type::Boolean.new.cast(inbox&.on_workspace_break?(routing_evaluated_at))
   end
 
   def recursive_runtime_call_active_decision

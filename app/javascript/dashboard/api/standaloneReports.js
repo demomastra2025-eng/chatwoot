@@ -32,10 +32,13 @@ class StandaloneReportsAPI extends ApiClient {
     return axios.get(`${this.url}/ai_agents`, { params });
   }
 
-  getDailyResponse({ fromDate, toDate, inboxId } = {}) {
+  getDailyResponse({ fromDate, toDate, inboxId, businessHours } = {}) {
     const params = { from_date: fromDate, to_date: toDate };
     if (inboxId !== undefined && inboxId !== null && inboxId !== '') {
       params.inbox_id = inboxId;
+    }
+    if (businessHours === true || businessHours === 'true') {
+      params.business_hours = true;
     }
     return axios.get(`${this.url}/daily_response`, { params });
   }

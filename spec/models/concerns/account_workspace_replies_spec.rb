@@ -60,6 +60,32 @@ RSpec.describe AccountWorkspaceReplies do
     expect(account.update(workspace_timezone: 'UTC')).to be(true)
   end
 
+  it 'validates and resolves separate workspace break auto-reply settings' do
+    expect(account.update(workspace_out_of_office: { enabled: false, message: '', break_enabled: true, break_message: '' })).to be(false)
+    expect(
+      account.update(
+        workspace_out_of_office: {
+          enabled: false,
+          message: '',
+          break_enabled: true,
+          break_message: 'x' * (Limits::OUT_OF_OFFICE_MESSAGE_MAX_LENGTH + 1)
+        }
+      )
+    ).to be(false)
+
+    account.update!(
+      workspace_out_of_office: { enabled: true, message: 'Closed until tomorrow', break_enabled: true, break_message: 'Lunch break' }
+    )
+    expect(inbox.reload.workspace_break_message).to eq('Lunch break')
+    expect(inbox.workspace_out_of_office_message).to eq('Closed until tomorrow')
+
+    account.update!(
+      workspace_out_of_office: { enabled: true, message: 'Closed until tomorrow', break_enabled: false, break_message: 'Lunch break' }
+    )
+    expect(inbox.reload.workspace_break_message).to be_nil
+    expect(account.workspace_out_of_office_config['break_message']).to eq('Lunch break')
+  end
+
   it 'uses the company timezone while preserving the retired raw column for rollback' do
     inbox.update!(timezone: 'America/New_York')
     expect(inbox.reload.timezone).to eq('Asia/Almaty')

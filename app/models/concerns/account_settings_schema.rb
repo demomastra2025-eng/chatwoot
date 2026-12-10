@@ -55,7 +55,9 @@ module AccountSettingsSchema
           'type': 'object',
           'properties': {
             'enabled': { 'type': 'boolean' },
-            'message': { 'type': 'string', 'maxLength': Limits::OUT_OF_OFFICE_MESSAGE_MAX_LENGTH }
+            'message': { 'type': 'string', 'maxLength': Limits::OUT_OF_OFFICE_MESSAGE_MAX_LENGTH },
+            'break_enabled': { 'type': 'boolean' },
+            'break_message': { 'type': 'string', 'maxLength': Limits::OUT_OF_OFFICE_MESSAGE_MAX_LENGTH }
           },
           'required': %w[enabled message],
           'additionalProperties': false

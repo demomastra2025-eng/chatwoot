@@ -24,7 +24,8 @@ class MessageTemplates::Template::Greeting
       account_id: @conversation.account_id,
       inbox_id: @conversation.inbox_id,
       message_type: :template,
-      content: content
+      content: content,
+      additional_attributes: { 'template_kind' => 'greeting' }
     }
   end
 end

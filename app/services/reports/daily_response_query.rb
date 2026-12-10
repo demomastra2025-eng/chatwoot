@@ -88,15 +88,25 @@ class Reports::DailyResponseQuery
     inbox_id ? scope.where(INBOX_EVENT_FILTER_SQL, inbox_id: inbox_id) : scope
   end
 
+  def business_hours?
+    @business_hours ||= ActiveModel::Type::Boolean.new.cast(@params[:business_hours]) == true &&
+                        account.workspace_working_hours_configured?
+  end
+
+  def resolved_metric_value(raw_value, business_hours_value)
+    selected = business_hours? && !business_hours_value.nil? ? business_hours_value : raw_value
+    selected&.to_f
+  end
+
   def load_earliest_first_responses
     events = scoped_reporting_events('first_response')
              .where.not(conversation_id: nil)
              .order(:conversation_id, :event_end_time, :id)
-             .pluck(:conversation_id, :event_end_time, :value)
-    events.each_with_object({}) do |(conv_id, event_end_time, value), earliest|
+             .pluck(:conversation_id, :event_end_time, :value, :value_in_business_hours)
+    events.each_with_object({}) do |(conv_id, event_end_time, value, bh_value), earliest|
       earliest[conv_id] ||= {
         event_end_time: event_end_time,
-        value: value.to_f
+        value: resolved_metric_value(value, bh_value)
       }
     end
   end
@@ -120,10 +130,11 @@ class Reports::DailyResponseQuery
 
   def group_reply_times_by_day
     grouped = Hash.new { |h, k| h[k] = [] }
-    scoped_reporting_events('reply_time').pluck(:event_end_time, :value).each do |event_end_time, value|
-      next if event_end_time.nil? || value.nil?
+    scoped_reporting_events('reply_time').pluck(:event_end_time, :value, :value_in_business_hours).each do |event_end_time, value, bh_value|
+      metric_value = resolved_metric_value(value, bh_value)
+      next if event_end_time.nil? || metric_value.nil?
 
-      grouped[event_end_time.in_time_zone(timezone).to_date] << value.to_f
+      grouped[event_end_time.in_time_zone(timezone).to_date] << metric_value
     end
     grouped
   end

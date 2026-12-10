@@ -214,6 +214,22 @@ describe('#Reports API', () => {
           },
         }
       );
+
+      standaloneReportsAPI.getDailyResponse({
+        fromDate: '2026-10-01',
+        toDate: '2026-10-10',
+        businessHours: true,
+      });
+      expect(axiosMock.get).toHaveBeenLastCalledWith(
+        '/api/v1/accounts/7/reports/daily_response',
+        {
+          params: {
+            from_date: '2026-10-01',
+            to_date: '2026-10-10',
+            business_hours: true,
+          },
+        }
+      );
     });
   });
 });

@@ -36,6 +36,11 @@ module AccountWorkspaceReplies
     config['message'].to_s if config['enabled'] == true
   end
 
+  def workspace_break_message
+    config = workspace_out_of_office_config
+    config['break_message'].to_s if config['break_enabled'] == true
+  end
+
   private
 
   def initialize_workspace_replies
@@ -49,6 +54,14 @@ module AccountWorkspaceReplies
 
       errors.add(key, 'requires a message when enabled')
     end
+    validate_workspace_break_reply_message
+  end
+
+  def validate_workspace_break_reply_message
+    value = workspace_out_of_office
+    return unless value.is_a?(Hash) && value['break_enabled'] == true && value['break_message'].blank?
+
+    errors.add(:workspace_out_of_office, 'requires a break message when enabled')
   end
 
   def validate_workspace_reply_channels

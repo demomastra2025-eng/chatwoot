@@ -6,10 +6,16 @@ class Account::WorkspaceAvailabilityPolicy
 
   def open?
     return false if account.workspace_day_off?(local_time.to_date)
-    return false unless working_day?
-    return false unless within_working_hours?
+    return false unless working_day? && within_working_hours?
 
-    account.workspace_break_schedule.none? { |entry| break_covers_local_time?(entry) }
+    active_break.nil?
+  end
+
+  def active_break
+    return nil if account.workspace_day_off?(local_time.to_date)
+    return nil unless working_day? && within_working_hours?
+
+    account.workspace_break_schedule.find { |entry| break_covers_local_time?(entry) }
   end
 
   private

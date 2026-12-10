@@ -13,7 +13,9 @@ vi.mock('dashboard/api/standaloneReports', () => ({
 vi.mock('dashboard/helper/downloadHelper', () => ({
   downloadCsvFile: vi.fn(),
   downloadExcelFile: vi.fn(),
-  generateFileName: vi.fn(({ type, extension = 'csv' }) => `${type}.${extension}`),
+  generateFileName: vi.fn(
+    ({ type, extension = 'csv' }) => `${type}.${extension}`
+  ),
 }));
 
 vi.mock('vue-router', () => ({
@@ -133,5 +135,35 @@ describe('DailyResponseTable', () => {
 
     expect(downloadHelper.downloadExcelFile).toHaveBeenCalledTimes(1);
     expect(downloadHelper.downloadCsvFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards businessHours when enabled and reloads when toggled', async () => {
+    const wrapper = mount(DailyResponseTable, {
+      props: {
+        from: 1775001600,
+        to: 1775088000,
+        businessHours: true,
+      },
+      global: {
+        stubs: {
+          ReportMetricCard: true,
+          Spinner: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    expect(standaloneReportsAPI.getDailyResponse).toHaveBeenCalledWith({
+      fromDate: '2026-04-01',
+      toDate: '2026-04-02',
+      businessHours: true,
+    });
+
+    await wrapper.setProps({ businessHours: false });
+    await flushPromises();
+    expect(standaloneReportsAPI.getDailyResponse).toHaveBeenLastCalledWith({
+      fromDate: '2026-04-01',
+      toDate: '2026-04-02',
+    });
   });
 });

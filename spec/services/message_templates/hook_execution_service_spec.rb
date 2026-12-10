@@ -294,4 +294,154 @@ describe MessageTemplates::HookExecutionService do
       expect(out_of_office_service).not_to receive(:perform)
     end
   end
+
+  context 'when company workspace breaks are configured' do
+    let(:zone) { Time.find_zone('Asia/Almaty') }
+
+    def configure_schedule(account, out_of_office:, days_off: [])
+      account.update!(
+        workspace_timezone: 'Asia/Almaty',
+        workspace_working_hours: AccountWorkspaceWorkingHours::DEFAULT_SCHEDULE,
+        workspace_breaks: [{ 'title' => 'Lunch', 'start_time' => '13:00', 'end_time' => '14:00', 'days' => [1, 2, 3, 4, 5] }],
+        workspace_days_off: days_off,
+        workspace_out_of_office: out_of_office
+      )
+    end
+
+    it 'sends break reply once during break and still sends evening reply after hours on the same day' do
+      contact = create(:contact, email: 'patient@example.com')
+      conversation = create(:conversation, contact: contact)
+      configure_schedule(
+        conversation.account,
+        out_of_office: {
+          enabled: true,
+          message: 'Closed until tomorrow',
+          break_enabled: true,
+          break_message: 'We are on lunch break'
+        }
+      )
+
+      travel_to(zone.local(2026, 4, 13, 13, 15, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Hi at lunch')
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Still here?')
+      end
+
+      break_templates = conversation.messages.template.order(:id)
+      expect(break_templates.map(&:content)).to eq(['We are on lunch break'])
+      expect(break_templates.first.additional_attributes['template_kind']).to eq('break')
+
+      travel_to(zone.local(2026, 4, 13, 21, 0, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Hi at night')
+      end
+
+      all_templates = conversation.messages.template.order(:id)
+      expect(all_templates.map(&:content)).to eq(['We are on lunch break', 'Closed until tomorrow'])
+      expect(all_templates.last.additional_attributes['template_kind']).to eq('out_of_office')
+    end
+
+    it 'does not send evening reply during a break when break auto-reply is disabled' do
+      contact = create(:contact, email: 'patient@example.com')
+      conversation = create(:conversation, contact: contact)
+      configure_schedule(
+        conversation.account,
+        out_of_office: {
+          enabled: true,
+          message: 'Closed until tomorrow',
+          break_enabled: false,
+          break_message: ''
+        }
+      )
+
+      travel_to(zone.local(2026, 4, 13, 13, 20, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Hi at lunch')
+      end
+
+      expect(conversation.messages.template).to be_empty
+    end
+
+    it 'sends evening out-of-office reply instead of break reply on a configured day off' do
+      contact = create(:contact, email: 'patient@example.com')
+      conversation = create(:conversation, contact: contact)
+      configure_schedule(
+        conversation.account,
+        out_of_office: {
+          enabled: true,
+          message: 'Closed for holiday',
+          break_enabled: true,
+          break_message: 'Lunch break'
+        },
+        days_off: [{ 'date' => '2026-04-13', 'title' => 'Holiday', 'recurring_yearly' => false }]
+      )
+
+      travel_to(zone.local(2026, 4, 13, 13, 20, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Hi on holiday')
+      end
+
+      templates = conversation.messages.template
+      expect(templates.map(&:content)).to eq(['Closed for holiday'])
+      expect(templates.first.additional_attributes['template_kind']).to eq('out_of_office')
+    end
+
+    it 'still sends evening out-of-office reply even after greeting and email collect were sent earlier the same day' do
+      contact = create(:contact, email: nil)
+      conversation = create(:conversation, contact: contact)
+      conversation.account.update!(
+        workspace_greeting: { enabled: true, message: 'Welcome to clinic', excluded_inbox_ids: [] }
+      )
+      configure_schedule(
+        conversation.account,
+        out_of_office: {
+          enabled: true,
+          message: 'Closed until tomorrow',
+          break_enabled: false,
+          break_message: ''
+        }
+      )
+
+      travel_to(zone.local(2026, 4, 13, 10, 0, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Hello')
+      end
+
+      travel_to(zone.local(2026, 4, 13, 21, 0, 0)) do
+        create(:message, conversation: conversation, account: conversation.account, message_type: :incoming, content: 'Are you open?')
+      end
+
+      ooo_templates = conversation.messages.template.select { |m| m.additional_attributes['template_kind'] == 'out_of_office' }
+      expect(ooo_templates.map(&:content)).to eq(['Closed until tomorrow'])
+    end
+
+    it 'reuses the exact template chosen during dedupe even if the schedule boundary changes before send' do
+      contact = create(:contact, email: 'patient@example.com')
+      conversation = create(:conversation, contact: contact)
+      inbox = conversation.inbox
+      create(
+        :message,
+        conversation: conversation,
+        account: conversation.account,
+        inbox: inbox,
+        message_type: :template,
+        content: 'We are on lunch break',
+        additional_attributes: { 'template_kind' => 'break' }
+      )
+
+      incoming = create(:message, conversation: conversation, account: conversation.account, inbox: inbox, message_type: :incoming, content: 'Hi')
+
+      calls = 0
+      allow(incoming.inbox).to receive(:active_out_of_office_template) do
+        calls += 1
+        if calls == 1
+          { kind: 'out_of_office', message: 'Closed until tomorrow' }
+        else
+          { kind: 'break', message: 'We are on lunch break' }
+        end
+      end
+
+      described_class.new(message: incoming).perform
+
+      expect(calls).to eq(1)
+      sent = conversation.messages.template.order(:id)
+      expect(sent.map(&:content)).to eq(['We are on lunch break', 'Closed until tomorrow'])
+      expect(sent.last.additional_attributes['template_kind']).to eq('out_of_office')
+    end
+  end
 end

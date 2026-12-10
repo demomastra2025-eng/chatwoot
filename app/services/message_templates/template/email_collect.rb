@@ -24,7 +24,8 @@ class MessageTemplates::Template::EmailCollect
       account_id: @conversation.account_id,
       inbox_id: @conversation.inbox_id,
       message_type: :template,
-      content: content
+      content: content,
+      additional_attributes: { 'template_kind' => 'email_collect' }
     }
   end
 
@@ -37,7 +38,8 @@ class MessageTemplates::Template::EmailCollect
       inbox_id: @conversation.inbox_id,
       message_type: :template,
       content_type: :input_email,
-      content: content
+      content: content,
+      additional_attributes: { 'template_kind' => 'email_collect' }
     }
   end
 end

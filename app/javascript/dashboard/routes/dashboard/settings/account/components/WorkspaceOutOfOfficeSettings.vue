@@ -17,6 +17,8 @@ const { t } = useI18n();
 const store = useStore();
 const enabled = ref(false);
 const message = ref('');
+const breakEnabled = ref(false);
+const breakMessage = ref('');
 const saving = ref(false);
 const showValidation = ref(false);
 const isDisabled = computed(
@@ -24,6 +26,9 @@ const isDisabled = computed(
 );
 const scheduleConfigured = computed(
   () => props.account.settings?.workspace_working_hours?.length === 7
+);
+const breaksConfigured = computed(
+  () => (props.account.settings?.workspace_breaks?.length || 0) > 0
 );
 const validationMessage = computed(() => {
   if (!showValidation.value || !enabled.value) return '';
@@ -33,9 +38,19 @@ const validationMessage = computed(() => {
     ? ''
     : t('GENERAL_SETTINGS.OUT_OF_OFFICE.REQUIRED');
 });
+const breakValidationMessage = computed(() => {
+  if (!showValidation.value || !breakEnabled.value) return '';
+  if (!scheduleConfigured.value)
+    return t('GENERAL_SETTINGS.OUT_OF_OFFICE.SCHEDULE_HINT');
+  return breakMessage.value.trim()
+    ? ''
+    : t('GENERAL_SETTINGS.OUT_OF_OFFICE.BREAK_REQUIRED');
+});
 const hydrate = config => {
   enabled.value = config?.enabled === true;
   message.value = config?.message || '';
+  breakEnabled.value = config?.break_enabled === true;
+  breakMessage.value = config?.break_message || '';
   showValidation.value = false;
 };
 watch(
@@ -43,6 +58,8 @@ watch(
     () => props.account.id,
     () => props.account.settings?.workspace_out_of_office?.enabled,
     () => props.account.settings?.workspace_out_of_office?.message,
+    () => props.account.settings?.workspace_out_of_office?.break_enabled,
+    () => props.account.settings?.workspace_out_of_office?.break_message,
   ],
   ([id], previous = []) => {
     if (id !== previous[0] || !saving.value)
@@ -53,7 +70,7 @@ watch(
 const save = async () => {
   if (isDisabled.value) return;
   showValidation.value = true;
-  if (validationMessage.value) return;
+  if (validationMessage.value || breakValidationMessage.value) return;
   saving.value = true;
   const accountId = props.account.id;
   try {
@@ -61,6 +78,8 @@ const save = async () => {
       workspace_out_of_office: {
         enabled: enabled.value,
         message: message.value.trim(),
+        break_enabled: breakEnabled.value,
+        break_message: breakMessage.value.trim(),
       },
     };
     const updated = await store.dispatch('accounts/update', {
@@ -110,6 +129,35 @@ const save = async () => {
             :message="validationMessage"
             :message-type="validationMessage ? 'error' : 'info'"
           />
+        </template>
+      </SettingsToggleSection>
+      <SettingsToggleSection
+        v-model="breakEnabled"
+        :header="t('GENERAL_SETTINGS.OUT_OF_OFFICE.BREAK_ENABLED_LABEL')"
+        :disabled="isDisabled || (!scheduleConfigured && !breakEnabled)"
+      >
+        <template v-if="breakEnabled" #editor>
+          <div class="flex flex-col gap-2">
+            <p
+              v-if="scheduleConfigured && !breaksConfigured"
+              class="m-0 text-xs text-n-slate-11"
+            >
+              {{ t('GENERAL_SETTINGS.OUT_OF_OFFICE.BREAK_SCHEDULE_HINT') }}
+            </p>
+            <TextArea
+              id="workspace-break-message"
+              v-model="breakMessage"
+              :label="t('GENERAL_SETTINGS.OUT_OF_OFFICE.BREAK_MESSAGE_LABEL')"
+              :placeholder="
+                t('GENERAL_SETTINGS.OUT_OF_OFFICE.BREAK_PLACEHOLDER')
+              "
+              :disabled="isDisabled"
+              :max-length="10000"
+              show-character-count
+              :message="breakValidationMessage"
+              :message-type="breakValidationMessage ? 'error' : 'info'"
+            />
+          </div>
         </template>
       </SettingsToggleSection>
       <div v-if="!disabled" class="flex justify-end">

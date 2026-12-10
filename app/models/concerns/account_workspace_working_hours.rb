@@ -73,6 +73,16 @@ module AccountWorkspaceWorkingHours
     Account::WorkspaceAvailabilityPolicy.new(account: self, time: time).open?
   end
 
+  def workspace_active_break_at(time = Time.current)
+    return nil unless workspace_working_hours_configured?
+
+    Account::WorkspaceAvailabilityPolicy.new(account: self, time: time).active_break
+  end
+
+  def workspace_on_break_at?(time = Time.current)
+    workspace_active_break_at(time).present?
+  end
+
   def sync_workspace_working_hours!
     scheduling_resources.find_each(&:sync_workspace_schedule!)
   end
