@@ -1794,7 +1794,7 @@
             },
             "list_channel_templates": {
               "TITLE": "Список шаблонов канала",
-              "DESCRIPTION": "Показывает одобренные шаблоны WhatsApp/Twilio для диалога или inbox'а."
+              "DESCRIPTION": "Показывает одобренные шаблоны WhatsApp/Twilio для диалога или канала."
             },
             "cancel_touch": {
               "TITLE": "Отменить напоминание",
@@ -1850,7 +1850,7 @@
             },
             "get_whatsapp_web_diagnostics": {
               "TITLE": "Диагностика WhatsApp Web",
-              "DESCRIPTION": "Показывает runtime-диагностику inbox'а WhatsApp Web."
+              "DESCRIPTION": "Показывает runtime-диагностику канала WhatsApp Web."
             },
             "reconnect_whatsapp_web": {
               "TITLE": "Переподключить WhatsApp Web",
@@ -1947,7 +1947,7 @@
           },
           "CHANNELS": {
             "LABEL": "Каналы",
-            "DESCRIPTION": "Подключение AI-агента к inbox'ам и каналам, где он должен работать."
+            "DESCRIPTION": "Подключение AI-агента к каналам, где он должен работать."
           },
           "RUNTIME": {
             "LABEL": "Сообщения при смене статуса",
@@ -1968,7 +1968,7 @@
         },
         "CHANNELS": {
           "TITLE": "Подключённые каналы",
-          "DESCRIPTION": "Выберите, какие inbox'ы должен обслуживать этот AI-агент. Один inbox может быть подключён только к одному AI-агенту."
+          "DESCRIPTION": "Выберите, какие каналы должен обслуживать этот AI-агент. Один канал может быть подключён только к одному AI-агенту."
         },
         "SYSTEM_SETTINGS": {
           "TITLE": "Системные настройки",

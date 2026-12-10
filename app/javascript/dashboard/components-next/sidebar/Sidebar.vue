@@ -1406,8 +1406,8 @@ const menuItems = computed(() => {
                   return `rounded-full bg-n-ruby-9 px-1 text-white ${ringClass}`;
                 }
                 return isEffectivelyCollapsed.value
-                  ? `rounded-full bg-n-blue-9 px-1 text-white ${ringClass}`
-                  : `rounded-full bg-n-blue-3 px-1 text-n-blue-11 ${ringClass}`;
+                  ? `rounded-full bg-n-violet-9 px-1 text-white ${ringClass}`
+                  : `rounded-full bg-n-violet-3 px-1 text-n-violet-11 ${ringClass}`;
               })(),
               to: accountScopedRoute('crm_tasks_index'),
               activeOn: ['crm_tasks_index'],

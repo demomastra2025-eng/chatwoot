@@ -47,6 +47,7 @@ const unreadCount = computed(() => {
       </span>
       <SidebarUnreadBadge
         :value="unreadCount"
+        :variant="props.isCollapsed ? 'solid' : 'soft'"
         :class="
           props.isCollapsed
             ? 'absolute -right-1.5 -top-1 min-w-5 text-center'

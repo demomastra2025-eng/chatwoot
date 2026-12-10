@@ -863,7 +863,7 @@ onMounted(async () => {
           <button
             type="button"
             data-testid="open-template-pack-btn"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-n-brand px-3.5 py-2 text-sm font-medium text-n-brand-contrast"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-n-brand dark:bg-n-violet-9 px-3.5 py-2 text-sm font-medium text-n-brand-contrast"
             :disabled="!selectedInboxId"
             @click="templatePackDialogRef?.open()"
           >
@@ -1239,7 +1239,7 @@ onMounted(async () => {
                         role="button"
                         tabindex="0"
                         data-testid="save-inline-preset-btn"
-                        class="cursor-pointer rounded-lg bg-n-brand px-3 py-1.5 text-xs font-medium text-n-brand-contrast"
+                        class="cursor-pointer rounded-lg bg-n-brand dark:bg-n-violet-9 px-3 py-1.5 text-xs font-medium text-n-brand-contrast"
                         @click="saveInlinePreset(preset)"
                       >
                         {{ t('SCHEDULING.REMINDERS.ACTIONS.SAVE_PRESET') }}
