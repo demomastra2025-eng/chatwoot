@@ -105,12 +105,10 @@ class Captain::ShadowTraining::CaptureService # rubocop:disable Metrics/ClassLen
   end
 
   def upgrade_forced(run, inbound)
-    run.with_lock do
-      retryable = %w[queued awaiting_comparison pending_routing pending_input failed skipped interrupted_pending_review]
-      if inbound.shadow_training_capture_reason.present? && run.status.in?(retryable)
-        run.update!(status: 'queued', comparison: run.comparison.merge('source' => 'forced_capture',
-                                                                       'capture_reason' => inbound.shadow_training_capture_reason))
-      end
+    retryable = %w[queued awaiting_comparison pending_routing pending_input failed skipped interrupted_pending_review]
+    if inbound.shadow_training_capture_reason.present? && run.status.in?(retryable)
+      run.update!(status: 'queued', comparison: run.comparison.merge('source' => 'forced_capture',
+                                                                     'capture_reason' => inbound.shadow_training_capture_reason))
     end
     run
   end
@@ -161,16 +159,22 @@ class Captain::ShadowTraining::CaptureService # rubocop:disable Metrics/ClassLen
   end
 
   def comparison_source(inbound, record, preserved: nil)
-    base = if inbound.shadow_training_capture_reason.present?
-             { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
-           elsif preserved
-             preserved[:comparison].to_h.slice('source', 'capture_reason', 'draft_generated_at').presence ||
-               { 'source' => 'background_draft' }
-           else
-             { 'source' => record ? 'background_draft' : 'shadow_capture' }
-           end
-    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    base = comparison_base(inbound, record, preserved)
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record) ||
+                         preserved&.dig(:comparison, 'draft_generated_at')
     draft_generated_at ? base.merge('draft_generated_at' => draft_generated_at) : base
+  end
+
+  def comparison_base(inbound, record, preserved)
+    reason = inbound.shadow_training_capture_reason
+    return { 'source' => 'forced_capture', 'capture_reason' => reason } if reason.present?
+
+    if preserved
+      preserved[:comparison].to_h.slice('source', 'capture_reason', 'draft_generated_at').presence ||
+        { 'source' => 'background_draft' }
+    else
+      { 'source' => record ? 'background_draft' : 'shadow_capture' }
+    end
   end
 
   def actual_draft(inbound)

@@ -135,6 +135,28 @@ RSpec.describe Llm::TaskModelTier do
 
       expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account)).to eq('openai/gpt-5.6-luna')
     end
+
+    it 'ignores a pinned flagship slot when respect_explicit_slot is false and avoids falling back to it without ZDR' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      upsert_installation_config('CAPTAIN_COUNCIL_EDITOR_MODEL', 'anthropic/claude-opus-4.6')
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('anthropic/claude-opus-4.6').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Anthropic', 'zdr' => true, 'supported_parameters' => %w[response_format structured_outputs] }] }
+      )
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => true, 'supported_parameters' => %w[response_format structured_outputs] }] }
+      )
+
+      expect(described_class.fast_zdr_chat_model(feature: :council_edit, account: account, respect_explicit_slot: false))
+        .to eq('google/gemini-2.5-flash-lite')
+
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
+      )
+
+      expect(described_class.fast_zdr_chat_model(feature: :council_edit, account: account, respect_explicit_slot: false))
+        .to be_nil
+    end
   end
 
   describe '.routine_thinking_options' do

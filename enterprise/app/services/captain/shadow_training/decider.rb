@@ -179,15 +179,14 @@ class Captain::ShadowTraining::Decider
   def self.compare(run)
     appointments = Captain::ShadowTraining::SlotRaceGuard.matching_appointments_in_window(run)
     slot_race = appointments.any?
-    category, explanation = Captain::ShadowTraining::DataScope.with(run) do
+    Captain::ShadowTraining::DataScope.with(run) do
       state = Captain::ShadowTraining::CompareContext.build_state(run, slot_race: slot_race)
       chosen = decide(run.conversation, state, CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
-      summary = Captain::ShadowTraining::CompareContext.explain(run.conversation, state, chosen)
-      [chosen, summary]
+      result = Captain::ShadowTraining::SlotRaceGuard.build_decider_result(
+        chosen, categories: CATEGORIES, slot_race: slot_race, run: run, appointments: appointments
+      )
+      Captain::ShadowTraining::CompareContext.attach_explanation(result, run.conversation, state)
     end
-    Captain::ShadowTraining::SlotRaceGuard.build_decider_result(
-      category, categories: CATEGORIES, slot_race: slot_race, run: run, appointments: appointments, explanation: explanation
-    )
   end
 
   def self.decide(conversation, state, criteria, instructions: GATE_INSTRUCTIONS)

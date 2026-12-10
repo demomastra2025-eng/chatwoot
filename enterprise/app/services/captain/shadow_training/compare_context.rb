@@ -15,22 +15,30 @@ class Captain::ShadowTraining::CompareContext
 
   def self.build_state(run, slot_race:)
     raw_history = Array(run.snapshot.to_h['history'])
-    payload = {
-      question: raw_history.last,
-      history: compact_history(raw_history),
-      human_reply: run.human_reply,
-      ai_reply: run.shadow_reply,
-      facts: collect_facts(run)
-    }
+    payload = { question: raw_history.last, history: compact_history(raw_history),
+                human_reply: run.human_reply, ai_reply: run.shadow_reply, facts: collect_facts(run) }
     attach_flags!(payload, run, slot_race: slot_race)
     state = Captain::ShadowTraining::DataScope.judge_input(payload)
     state.merge(facts: bounded_facts(state[:facts], query_tokens(state)))
   end
 
+  def self.attach_explanation(result, conversation, state)
+    return result if result['verdict'] == 'equivalent' || Captain::ShadowTraining::SlotRaceGuard.mitigated_result?(result)
+
+    explanation = explain(conversation, state, result['category'])
+    return result if explanation.blank?
+
+    updated = result.merge('explanation' => explanation)
+    first_item = updated['discrepancies'].is_a?(Array) ? updated['discrepancies'].first : nil
+    return updated unless updated['verdict'] == 'discrepancy' && first_item.is_a?(Hash)
+
+    updated.merge('discrepancies' => [first_item.merge('description' => explanation), *updated['discrepancies'][1..]])
+  end
+
   def self.explain(conversation, state, raw_category)
     return nil unless conversation&.account
 
-    model = Llm::TaskModelTier.fast_zdr_chat_model(feature: :council_edit, account: conversation.account)
+    model = Llm::TaskModelTier.fast_zdr_chat_model(feature: :council_edit, account: conversation.account, respect_explicit_slot: false)
     return nil if model.blank?
 
     response = request_explanation(conversation, model, state, raw_category)
@@ -52,16 +60,12 @@ class Captain::ShadowTraining::CompareContext
     def compact_history(raw_history) = raw_history.last(HISTORY_TURNS).filter_map { |turn| compact_turn(turn) }
 
     def compact_turn(turn)
-      if turn.is_a?(Hash)
-        content = (turn['content'] || turn[:content]).to_s.strip
-        return if content.blank?
+      return turn.to_s.strip.first(MAX_TURN_CHARS).presence unless turn.is_a?(Hash)
 
-        role = (turn['role'] || turn[:role]).to_s.presence || 'user'
-        { 'role' => role, 'content' => content.first(MAX_TURN_CHARS) }
-      else
-        text = turn.to_s.strip
-        text.first(MAX_TURN_CHARS) if text.present?
-      end
+      content = (turn['content'] || turn[:content]).to_s.strip
+      return if content.blank?
+
+      { 'role' => (turn['role'] || turn[:role]).to_s.presence || 'user', 'content' => content.first(MAX_TURN_CHARS) }
     end
 
     def collect_facts(run)
@@ -85,10 +89,7 @@ class Captain::ShadowTraining::CompareContext
 
     def fact_ref(fact) = (fact['ref'] || fact[:ref]).to_s
 
-    def fact_data(fact)
-      raw = fact['data'] || fact[:data]
-      raw.stringify_keys if raw.is_a?(Hash)
-    end
+    def fact_data(fact) = (raw = fact['data'] || fact[:data]).is_a?(Hash) ? raw.stringify_keys : nil
 
     def bounded_facts(redacted_facts, tokens)
       names = catalog_name_maps(redacted_facts)
@@ -150,12 +151,7 @@ class Captain::ShadowTraining::CompareContext
       end
     end
 
-    def overlap_score(entry, tokens)
-      return 0 if tokens.empty?
-
-      fact_tokens = tokenize(entry.except('ref').values.join(' '))
-      (fact_tokens & tokens).size
-    end
+    def overlap_score(entry, tokens) = tokens.empty? ? 0 : (tokenize(entry.except('ref').values.join(' ')) & tokens).size
 
     def query_tokens(state)
       history_text = Array(state[:history]).map { |turn| turn.is_a?(Hash) ? turn['content'] : turn }.join(' ')
@@ -183,7 +179,7 @@ class Captain::ShadowTraining::CompareContext
       Llm::Runtime.chat(
         feature: :council_edit, account: conversation.account, conversation: conversation,
         model: model, schema: Captain::ShadowTraining::ExplanationSchema,
-        max_tokens: 120, observability_mode: 'metadata_only',
+        max_tokens: 300, observability_mode: 'metadata_only',
         reasoning: Llm::TaskModelTier.routine_thinking_options(model: model, account: conversation.account, prefer_none: true),
         messages: [
           { role: 'system', content: EXPLANATION_SYSTEM_PROMPT },
@@ -208,7 +204,8 @@ class Captain::ShadowTraining::CompareContext
       raw = text.to_s.squish
       return nil if raw.blank?
 
-      Captain::ShadowTraining::DataScope.redact_payload(raw).to_s.squish.first(MAX_EXPLANATION_CHARS).presence
+      cleaned = Captain::ShadowTraining::DataScope.reply_text(raw).to_s.squish
+      cleaned.first(MAX_EXPLANATION_CHARS).sub(/\s*\[[^\]]*\z/, '').strip.presence
     end
   end
 end

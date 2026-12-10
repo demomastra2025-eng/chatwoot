@@ -202,15 +202,20 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     (?:қандай|кандай)\s+(?:сұрағыңыз|сурагыныз)\s+бар|
     (?:please\s+)?(?:let\s+us\s+know\s+)?how\s+(?:(?:we|i)\s+can|(?:can|may)\s+(?:we|i))\s+help(?:\s+you)?
   )(?![[:alpha:]])/ix
+  WELCOME_SEGMENT_STOP = '[^\n.!?\u{1F4CD}\u{1F552}\u{23F0}\u{1F4DE}\u{260E}\u{1F310}\u{1F3E5}\u{1FA7A}]'
   CLINIC_WELCOME_OPENER = /(?<![[:alpha:]])(?:
-    (?:спасибо|благодарим)[,\s]+(?:что\s+обратились|за\s+обращение)\s+(?:в|к)\s+\S|
-    (?:вы\s+обратились|добро\s+пожаловать)\s+в\s+\S|
-    вас\s+приветствует\s+\S|
-    (?:сіз|сиз)\s+[^.!?\n]{1,120}(?:хабарластыңыз|хабарластыныз|жүгіндіңіз|жугиндиниз)|
+    (?:спасибо|благодарим)[,\s]+(?:что\s+обратились|за\s+обращение)\s+(?:в|к)\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    (?:вы\s+обратились|добро\s+пожаловать)\s+в\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    вас\s+приветствует\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    (?:сіз|сиз)\s+#{WELCOME_SEGMENT_STOP}{1,120}(?:хабарластыңыз|хабарластыныз|жүгіндіңіз|жугиндиниз)|
     (?:қош\s+келдіңіз|кош\s+келдиниз)(?:дер)?|
-    thank(?:s|\s+you)\s+for\s+contacting\s+\S|
-    welcome\s+to\s+\S
+    thank(?:s|\s+you)\s+for\s+contacting\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    welcome\s+to\s+#{WELCOME_SEGMENT_STOP}{1,100}
   )/ix
+  WELCOME_BOILERPLATE_CLAUSE = /(?<![[:alpha:]])(?:
+    адрес|мекен-?жай(?:ы)?|график\s+работы|режим\s+работы|жұмыс\s+уақыты|
+    тел(?:\.|ефон)?|instagram|инстаграм|2гис|2gis|сайт|наш\s+сайт
+  )\s*[:\-–]?\s*[^\n📍🕒⏰📞☎️🌐🏥🩺]{0,160}/ix
   WELCOME_TEMPLATE_BOILERPLATE = /(?<![[:alpha:]])(?:
     адрес\s*:|мекен-?жай(?:ы)?\s*:|график\s+работы\s*:|режим\s+работы\s*:|жұмыс\s+уақыты\s*:|
     тел(?:\.|ефон)?\s*:|instagram\s*:|2гис|2gis|сайт\s*:|наш\s+сайт
@@ -219,7 +224,9 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     тг|тенге|теңге|kzt|руб(?:л\p{L}*)?|стоимост\p{L}*|стоит|цен[аыуе]|оплат\p{L}*|
     бағас\p{L}*|құны|төлем\p{L}*|cost\p{L}*|price\p{L}*|fee\p{L}*|
     натощак|аш\s+қарын|тамақ\s+ішпе|подготов\p{L}*|дайындық|fast(?:ing)?|
-    записал[аи]?|записаны|жазылды[ңн]ыз|
+    направлени\p{L}*|жолдама|удостоверени\p{L}*|возьмите\s+с\s+собой|
+    в\s+отпуск\p{L}*|на\s+больничн\p{L}*|не\s+принимает|записи\s+нет|слот\p{L}*\s+занят\p{L}*|
+    записал[аи]?|записаны|жазылды[ңн]ыз|келе\s+аласыз|жоқ|жок|
     свободн\p{L}*\s+(?:окн\p{L}*|окош\p{L}*|врем\p{L}*|слот\p{L}*)|
     есть\s+(?:окн\p{L}*|окош\p{L}*|время|место|запись)|
     бос\s+(?:уақыт|орын|слот)|
@@ -353,10 +360,21 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     def clinic_welcome_template?(body)
       return false unless body.match?(CLINIC_WELCOME_OPENER)
       return false if body.match?(WELCOME_TEMPLATE_CLINICAL_FACT)
+      return false unless welcome_template_companion?(body)
 
+      residual = strip_welcome_template_clauses(body)
+      !residual.match?(/[\p{L}\p{N}]/)
+    end
+
+    def welcome_template_companion?(body)
       body.match?(AUTO_DEFERRED_PROMISE) ||
         body.match?(AUTO_HELP_PROMPT) ||
         body.match?(WELCOME_TEMPLATE_BOILERPLATE)
+    end
+
+    def strip_welcome_template_clauses(body)
+      stripped = body.gsub(CLINIC_WELCOME_OPENER, ' ').gsub(WELCOME_BOILERPLATE_CLAUSE, ' ')
+      strip_auto_greeting_clauses(stripped)
     end
 
     def short_ack_line?(line)
