@@ -115,6 +115,7 @@ class Captain::Tools::Agent::AccountToolAdapter < Captain::Runtime::Tool
     )
     delegate.patient_scope = scope if delegate.respond_to?(:patient_scope=)
     delegate.response_fence = state_root_value(tool_context, :captain_response_fence) if delegate.respond_to?(:response_fence=)
+    delegate.runtime_context = tool_context.context if delegate.respond_to?(:runtime_context=)
     execute_method = delegate.method(:execute)
     execute_method = execute_method.super_method if execute_method.owner == Captain::Tools::Instrumentation && execute_method.super_method
     execute_method.call(**params)

@@ -44,9 +44,11 @@ module Concerns::Agentable
       if context.respond_to?(:static_system_prefix_safe=)
         context.static_system_prefix_safe = static_prompt_texts_free_of_patient_fields?(enhanced_context)
       end
+      step_bound_tool_ids = step_bound_tool_ids_for(context&.context)
       return compact_agent_instructions(
         enhanced_context, state, prompt_state, part: part, suggestion: suggestion, done: Captain::DoneActions.for_run(context&.context),
-                                               preload: (context&.context&.[](:suggestion_preload) if suggestion)
+                                               preload: (context&.context&.[](:suggestion_preload) if suggestion),
+                                               step_bound_tool_ids: step_bound_tool_ids
       )
     end
 
@@ -133,11 +135,18 @@ module Concerns::Agentable
 
   # The run of a council part (part: true) has no handoff tool: the rules do not tell it to hand over, and the texts name only the tools
   # it gets (Captain::AssistantPrompt). Staff take a part over structurally, after the council.
-  def compact_agent_instructions(enhanced_context, state, prompt_state, part: false, suggestion: false, done: nil, preload: nil) # rubocop:disable Metrics/ParameterLists
+  def step_bound_tool_ids_for(runtime_context)
+    return unless runtime_context.is_a?(Hash) && runtime_context[:captain_v2_bound_tool_gate]
+
+    Array(runtime_context[:captain_v2_bound_tool_ids]).map(&:to_s)
+  end
+
+  def compact_agent_instructions(enhanced_context, state, prompt_state, part: false, suggestion: false, # rubocop:disable Metrics/ParameterLists
+                                 done: nil, preload: nil, step_bound_tool_ids: nil)
     variables = time_agent_phase('prompt_variables') do
       Captain::AssistantPrompt.new(
         assistant: self, context: enhanced_context, state: state, prompt_state: prompt_state,
-        part: part, suggestion: suggestion, done: done, preload: preload
+        part: part, suggestion: suggestion, done: done, preload: preload, step_bound_tool_ids: step_bound_tool_ids
       ).variables
     end
     variables = variables.merge(human_handoff_enabled: false) if part || suggestion

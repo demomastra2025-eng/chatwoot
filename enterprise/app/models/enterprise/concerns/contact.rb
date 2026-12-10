@@ -2,6 +2,7 @@ module Enterprise::Concerns::Contact
   extend ActiveSupport::Concern
   included do
     belongs_to :company, optional: true, counter_cache: true
+    has_one :captain_contact_memory, class_name: 'Captain::ContactMemory', dependent: :destroy, inverse_of: :contact
 
     after_commit :associate_company_from_email,
                  on: [:create, :update],

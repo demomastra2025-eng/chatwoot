@@ -8,13 +8,8 @@ class Contacts::ReferenceMergeService
     %w[assignment_client_ownerships contact_id],
     %w[assignment_quota_usages contact_id],
     %w[calls contact_id],
-    %w[campaign_audience_recipients contact_id],
-    %w[campaign_deliveries contact_id],
-    %w[communication_threads contact_id],
-    %w[confirmation_requests contact_id],
-    %w[contact_channel_profiles contact_id],
-    %w[contact_inboxes contact_id],
-    %w[conversations contact_id],
+    *%w[campaign_audience_recipients campaign_deliveries captain_contact_memories].map { |table| [table, 'contact_id'] },
+    *%w[communication_threads confirmation_requests contact_channel_profiles contact_inboxes conversations].map { |table| [table, 'contact_id'] },
     *%w[crm_deal_contacts crm_tasks].map { |table| [table, 'contact_id'] },
     %w[csat_survey_responses contact_id],
     %w[lead_submissions contact_id],
@@ -29,7 +24,7 @@ class Contacts::ReferenceMergeService
   ].freeze
 
   HANDLED_BY_CONTACT_MERGE = %w[
-    account_ai_usage_events account_ai_dialog_states communication_threads contact_channel_profiles
+    account_ai_usage_events account_ai_dialog_states captain_contact_memories communication_threads contact_channel_profiles
     contact_inboxes conversations crm_deal_contacts notes
   ].freeze
 
@@ -59,6 +54,7 @@ class Contacts::ReferenceMergeService
   def reassign_remaining_references!
     @ai_usage_merge.perform if @merge_options[:ai_usage]
     deduplicate_assignment_quota_usages!
+    merge_captain_contact_memories!
     self.class.merge_reminder_references!(base_contact: base_contact, mergee_contact: mergee_contact)
     self.class.merge_automation_rule_references!(base_contact: base_contact, mergee_contact: mergee_contact)
 
@@ -167,6 +163,12 @@ class Contacts::ReferenceMergeService
     return unless base_exists && mergee_exists
 
     raise UnsafeMergeError, 'Both contacts have assignment ownership. Resolve ownership before merging.'
+  end
+
+  def merge_captain_contact_memories!
+    return unless defined?(Captain::Memory::CustomerProfileStore) && table_exists?('captain_contact_memories')
+
+    Captain::Memory::CustomerProfileStore.merge_contacts!(account: account, base_contact: base_contact, mergee_contact: mergee_contact)
   end
 
   def deduplicate_assignment_quota_usages!

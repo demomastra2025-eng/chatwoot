@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_10_080000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_11_010000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -951,6 +951,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_080000) do
     t.index ["legacy_scenario_id"], name: "index_captain_assistants_on_legacy_scenario_id", unique: true
     t.index ["usage_mode"], name: "index_captain_assistants_on_usage_mode"
     t.check_constraint "channel_scope::text = ANY (ARRAY['all'::character varying::text, 'selected'::character varying::text])", name: "captain_assistants_channel_scope"
+  end
+
+  create_table "captain_contact_memories", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.bigint "contact_id", null: false
+    t.jsonb "profile", default: {}, null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "contact_id"], name: "idx_captain_contact_memories_account_contact", unique: true
+    t.index ["contact_id"], name: "idx_captain_contact_memories_contact", unique: true
   end
 
   create_table "captain_custom_tools", force: :cascade do |t|
@@ -4799,6 +4810,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_080000) do
   add_foreign_key "captain_agent_handoffs", "captain_assistants", column: ["target_assistant_id", "account_id"], primary_key: ["id", "account_id"], name: "captain_agent_handoffs_target_assistant_id_account_fk", on_delete: :cascade
   add_foreign_key "captain_assistant_responses", "captain_document_chunks", column: "document_chunk_id", on_delete: :nullify
   add_foreign_key "captain_assistants", "captain_scenarios", column: "legacy_scenario_id", on_delete: :nullify
+  add_foreign_key "captain_contact_memories", "accounts", on_delete: :cascade
+  add_foreign_key "captain_contact_memories", "contacts", on_delete: :cascade
   add_foreign_key "captain_document_chunks", "accounts"
   add_foreign_key "captain_document_chunks", "captain_assistants", column: "assistant_id", on_delete: :nullify
   add_foreign_key "captain_document_chunks", "captain_documents", column: "document_id"

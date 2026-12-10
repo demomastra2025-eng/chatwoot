@@ -21,7 +21,7 @@ class Captain::PromptClock
   # The send time of a history message, in front of its text: "[Sat 24.10 09:50]". A few tokens per message tell the model which day
   # a patient's "today", "tomorrow" or "on Monday" was written on (a message of Saturday answered on Monday).
   STAMP_FORMAT = '[%a %d.%m %H:%M]'
-  STAMP_PATTERN = /\A\s*\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{2}\.\d{2} \d{2}:\d{2}\]\s*/
+  STAMP_PATTERN = /\A\s*\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{2}\.\d{2} \d{2}:\d{2}(?:\s*\|[^\]]+)?\]\s*/
   # The three days a patient names with a word, written out for the day the last message was sent: a model that is only told to count
   # from that day counted from the clock (suggestion eval 27.10: «завтра 09:00» written the day before was offered for the day after
   # the clock's tomorrow). The words are the ones the patients of this platform write; the model reads the dates, not the words.
@@ -157,9 +157,19 @@ class Captain::PromptClock
       return value if value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
       return if value.blank? || !value.is_a?(String)
 
-      Time.iso8601(value)
+      str = value.strip
+      return unless valid_iso_calendar_date?(str)
+
+      Time.iso8601(str)
     rescue ArgumentError
       nil
+    end
+
+    def valid_iso_calendar_date?(str)
+      match = str.match(/\A(-?\d{4,})-(\d{2})-(\d{2})(?:[T\s]|\z)/i)
+      return false unless match
+
+      Date.valid_date?(match[1].to_i, match[2].to_i, match[3].to_i)
     end
 
     private

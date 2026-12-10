@@ -17,6 +17,7 @@ module Enterprise::Concerns::Account
     has_many :captain_skills, dependent: :destroy_async, class_name: 'Captain::Skill'
     has_many :captain_custom_tools, dependent: :destroy_async, class_name: 'Captain::CustomTool'
     has_many :captain_mcp_servers, dependent: :destroy_async, class_name: 'Captain::McpServer'
+    has_many :captain_contact_memories, dependent: :destroy_async, class_name: 'Captain::ContactMemory'
 
     has_many :copilot_threads, dependent: :destroy_async
     has_many :companies, dependent: :destroy_async

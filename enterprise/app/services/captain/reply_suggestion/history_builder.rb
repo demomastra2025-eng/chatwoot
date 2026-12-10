@@ -17,11 +17,14 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   def perform
     messages, quoted_reply_ids = history_messages_with_quoted_ids
+    cutoff = self.class.cutoff_for(conversation)
+    reference_time = Time.current
+    sync_customer_profile(messages, reference_time: reference_time, cutoff: cutoff)
     descriptions = describe_images(messages)
     budget = Captain::Conversation::HistoryBudget.new
     # Newest first: the budget of the documents is spent on the latest messages. Then back to the order of the conversation.
     history = messages.reverse.map do |message|
-      history_entry(message, budget, descriptions, protected: quoted_reply_ids.include?(message.id))
+      history_entry(message, budget, descriptions, reference_time, protected: quoted_reply_ids.include?(message.id))
     end.reverse
     history << { role: 'user', content: FALLBACK_USER_PROMPT } if history.none? { |entry| entry[:role] == 'user' }
     history
@@ -38,6 +41,32 @@ class Captain::ReplySuggestion::HistoryBuilder
 
     boundary = [anchor.created_at, anchor.id]
     (boundary <=> [inbound.created_at, inbound.id]) <= 0 && (boundary <=> [human.created_at, human.id]).negative?
+  end
+
+  def self.cutoff_for(conversation, request_id: nil)
+    record = cutoff_record(conversation, request_id)
+    return unless record
+
+    anchor = cutoff_anchor(conversation, record['last_message_id'])
+    return { empty: true } unless anchor
+
+    anchor_time = Captain::Memory::TimeContext.parse_time(record['history_anchor_created_at']) || anchor.created_at
+    { anchor_time: anchor_time, anchor_id: anchor.id, empty: false }
+  end
+
+  def self.cutoff_record(conversation, request_id)
+    return if conversation.blank?
+
+    effective_id = request_id.presence || Captain::ReplySuggestion::RunControl.current&.request_id
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(effective_id)
+    record if record && record['history_cutoff']
+  end
+
+  def self.cutoff_anchor(conversation, message_id)
+    Captain::Conversation::ControlService
+      .messages_scope(conversation)
+      .where(message_type: [:incoming, :outgoing], private: false)
+      .find_by(id: message_id)
   end
 
   def self.permitted_conversation_ids(conversation, **)
@@ -129,7 +158,7 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   # sent_at: the runner writes each message after its send time and gives the time of the message being answered to the prompt
   # clock (see Captain::Assistant::RunPayloadHelper#stamped_content): a suggestion often answers a message of an earlier day.
-  def history_entry(message, budget, descriptions, protected: false)
+  def history_entry(message, budget, descriptions, reference_time = Time.current, protected: false)
     entry = {
       content: entry_content(message, budget, descriptions),
       role: message.message_type == 'incoming' ? 'user' : 'assistant',
@@ -137,9 +166,26 @@ class Captain::ReplySuggestion::HistoryBuilder
     }
     entry[:protected] = true if protected
     entry[:voice_call] = true if message.voice_call?
-    agent_name = Message.attributes_hash(message.additional_attributes)['agent_name'].presence
+    agent_name = Captain::Memory::MessageClassifier.safe_hash(message.additional_attributes)['agent_name'].presence
     entry[:agent_name] = agent_name if agent_name.present?
-    entry
+    Captain::Memory::TimeContext.annotate_history_entry!(
+      entry, message, now: reference_time, time_zone: conversation.inbox&.timezone
+    )
+  end
+
+  def sync_customer_profile(messages, reference_time: Time.current, cutoff: nil)
+    contact = conversation&.contact
+    return if messages.blank? || !Captain::Memory::CustomerProfileStore.valid_conversation_contact?(
+      conversation: conversation, contact: contact, account: account
+    )
+
+    Captain::Memory::CustomerProfileStore.sync_from_messages!(
+      contact, messages: messages, time_zone: conversation.inbox&.timezone, now: reference_time,
+               account: account, conversation: conversation,
+               as_of: cutoff&.dig(:anchor_time), cutoff_message_id: cutoff&.dig(:anchor_id)
+    )
+  rescue StandardError => e
+    Rails.logger.warn("Captain reply suggestion profile sync skipped: #{e.class}: #{e.message}")
   end
 
   def entry_content(message, budget, descriptions)

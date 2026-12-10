@@ -52,12 +52,13 @@ class Captain::Assistant::AgentRunnerService
   # tool context of an action a manager approved). Exactly one of the two is given.
   # request_id: the id the llm events of the run share when the caller has one (a reply suggestion request).
   def initialize(scope: nil, assistant: nil, conversation: nil, callbacks: {}, source: nil, response_fence: nil, test_overrides: {},
-                 playground_session: nil, deal: nil, incoming_message_id: nil, request_id: nil)
+                 playground_session: nil, deal: nil, incoming_message_id: nil, request_id: nil, user: nil)
     raise ArgumentError, 'A run belongs to a channel scope or to one agent' unless scope.present? ^ assistant.present?
 
     @scope = scope
     @assistant = assistant
     @request_id = request_id.presence
+    @user = user
     @conversation = conversation
     @callbacks = callbacks
     @source = source
@@ -1346,6 +1347,9 @@ class Captain::Assistant::AgentRunnerService
       account: account, conversation: @conversation, incoming_message_id: @incoming_message_id
     )
     state[:conversation][:reply_notification] = reply_notification if reply_notification.present?
+    apply_reply_suggestion_actor_state(state)
+    customer_memory = customer_memory_state
+    state[:customer_memory] = customer_memory if customer_memory.present?
     add_related_record_state(state)
     state.compact!
   end
@@ -1441,6 +1445,34 @@ class Captain::Assistant::AgentRunnerService
 
   def suggestion_run?
     @source.to_s == 'reply_suggestion'
+  end
+
+  def apply_reply_suggestion_actor_state(state)
+    return unless suggestion_run?
+
+    state[:operator_user_id] = @user.id if @user.is_a?(User)
+    state[:reply_suggestion_request_id] = @request_id if @request_id.present?
+  end
+
+  def customer_memory_state
+    cutoff = reply_suggestion_memory_cutoff
+    Captain::Memory::ContextBuilder.new(
+      account: account,
+      conversation: @conversation,
+      now: Time.current,
+      as_of: cutoff&.dig(:anchor_time),
+      cutoff_message_id: cutoff&.dig(:anchor_id),
+      empty_cutoff: cutoff&.dig(:empty) == true,
+      time_zone: runtime_timezone,
+      user: (suggestion_run? ? @user : nil),
+      operator_scoped: suggestion_run?
+    ).build
+  end
+
+  def reply_suggestion_memory_cutoff
+    return unless suggestion_run? || Captain::ReplySuggestion::RunControl.current&.request_id.present?
+
+    Captain::ReplySuggestion::HistoryBuilder.cutoff_for(@conversation, request_id: @request_id)
   end
 
   def runtime_preferences_for_run
