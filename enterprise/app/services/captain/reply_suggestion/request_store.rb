@@ -9,7 +9,7 @@ require 'securerandom'
 # the consumed flag and the progress snapshot are separate keys, so no endpoint ever rewrites the main record (no lost updates).
 module Captain::ReplySuggestion::RequestStore # rubocop:disable Metrics/ModuleLength
   FEEDBACK_TTL = 24.hours.to_i
-  SHADOW_PREFETCH_TTL = 6.hours.to_i
+  SHADOW_PREFETCH_TTL = 18.hours.to_i
   PREFIX = 'captain:reply_suggestion'
   ACTIVE_STATUSES = %w[queued running].freeze
   TERMINAL_STATUSES = %w[draft no_reply human_needed failed cancelled].freeze

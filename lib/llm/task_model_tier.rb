@@ -19,22 +19,16 @@ class Llm::TaskModelTier
       zdr_only.presence || FAST_ZDR_DECISION_MODELS
     end
 
-    def fast_zdr_chat_model(feature:, account: nil)
+    def fast_zdr_chat_model(feature:, account: nil, respect_explicit_slot: true)
       normalized = Llm::FeatureProfile.normalize_feature(feature)
       return Llm::Config.model_for(feature: feature, account: account) if LIVE_PRIMARY_FEATURES.include?(normalized)
 
-      if explicit_slot_configured?(feature)
-        pinned = Llm::Config.model_for(feature: feature, account: account)
-        return pinned if usable_chat_model?(pinned, feature: normalized, account: account)
-      end
+      pinned = resolved_explicit_slot_model(feature, normalized, account: account) if respect_explicit_slot
+      return pinned if pinned.present?
 
-      fast = FAST_ZDR_CHAT_MODEL
-      return fast if zdr_verified_chat_model?(fast, feature: normalized, account: account)
+      return FAST_ZDR_CHAT_MODEL if zdr_verified_chat_model?(FAST_ZDR_CHAT_MODEL, feature: normalized, account: account)
 
-      fallback = Llm::Config.model_for(feature: feature, account: account)
-      return fallback if usable_chat_model?(fallback, feature: normalized, account: account)
-
-      nil
+      fallback_chat_model(feature, normalized, account: account, respect_explicit_slot: respect_explicit_slot)
     end
 
     def routine_thinking_options(model:, account: nil, prefer_none: true)
@@ -50,6 +44,20 @@ class Llm::TaskModelTier
     end
 
     private
+
+    def resolved_explicit_slot_model(feature, normalized, account:)
+      return unless explicit_slot_configured?(feature)
+
+      pinned = Llm::Config.model_for(feature: feature, account: account)
+      pinned if usable_chat_model?(pinned, feature: normalized, account: account)
+    end
+
+    def fallback_chat_model(feature, normalized, account:, respect_explicit_slot:)
+      return nil if !respect_explicit_slot && explicit_slot_configured?(feature)
+
+      fallback = Llm::Config.model_for(feature: feature, account: account)
+      fallback if usable_chat_model?(fallback, feature: normalized, account: account)
+    end
 
     def usable_chat_model?(model_id, feature:, account:)
       return false if model_id.blank?

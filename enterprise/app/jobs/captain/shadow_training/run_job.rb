@@ -32,12 +32,14 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
     return false unless @run
     return false if skip_legacy_unconfigured_pending_input!
-    return false unless eligible_before_aggregation?
+    return false unless eligible_before_aggregation? && aggregate_human_reply!
 
-    return false unless aggregate_human_reply!
+    !skip_before_execution?
+  end
 
-    !skip_unstarted_non_evaluable_human_reply? && !prefetch_pending_or_unusable? &&
-      !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+  def skip_before_execution?
+    skip_unstarted_non_evaluable_human_reply? || prefetch_pending_or_unusable? ||
+      skip_tool_less_live_schedule_run? || Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
   end
 
   def skip_legacy_unconfigured_pending_input!
@@ -142,6 +144,19 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
       return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
 
       @run.update!(status: 'skipped', error_code: reason)
+    end
+    true
+  end
+
+  def skip_tool_less_live_schedule_run?
+    return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+    return false unless Captain::ShadowTraining::SlotRaceGuard.tool_less_live_schedule_skip?(@run)
+
+    @run.with_lock do
+      return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+      return false unless Captain::ShadowTraining::SlotRaceGuard.tool_less_live_schedule_skip?(@run)
+
+      @run.update!(status: 'skipped', error_code: 'live_schedule_requires_background_draft')
     end
     true
   end
@@ -259,7 +274,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def find_alternate_saved_draft(inbound, skip_id:)
-    find_user_saved_draft(inbound, skip_id: skip_id) || find_assignee_saved_draft(inbound)
+    find_user_saved_draft(inbound, skip_id: skip_id) || find_assignee_saved_draft(inbound, skip_id: skip_id)
   rescue Redis::BaseError
     nil
   end
@@ -267,20 +282,23 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   def find_user_saved_draft(inbound, skip_id:)
     return if @run.user_id.blank?
 
-    latest_id = Captain::ReplySuggestion::RequestStore.latest_id(@run.account_id, @run.user_id, @run.conversation_id)
+    find_saved_draft_for_user(@run.user_id, inbound, skip_id: skip_id)
+  end
+
+  def find_assignee_saved_draft(inbound, skip_id: nil)
+    assignee_id = @run.conversation&.assignee_id
+    return if assignee_id.blank? || assignee_id == @run.user_id
+
+    find_saved_draft_for_user(assignee_id, inbound, skip_id: skip_id)
+  end
+
+  def find_saved_draft_for_user(user_id, inbound, skip_id: nil)
+    latest_id = Captain::ReplySuggestion::RequestStore.latest_id(@run.account_id, user_id, @run.conversation_id)
     if latest_id.present? && latest_id != skip_id
       record = Captain::ReplySuggestion::RequestStore.fetch_raw(latest_id)
       return record if matching_saved_draft?(record, inbound)
     end
-    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, @run.user_id)&.fetch('record', nil)
-    cached if matching_saved_draft?(cached, inbound)
-  end
-
-  def find_assignee_saved_draft(inbound)
-    assignee_id = @run.conversation&.assignee_id
-    return if assignee_id.blank? || assignee_id == @run.user_id
-
-    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, assignee_id)&.fetch('record', nil)
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, user_id)&.fetch('record', nil)
     cached if matching_saved_draft?(cached, inbound)
   end
 

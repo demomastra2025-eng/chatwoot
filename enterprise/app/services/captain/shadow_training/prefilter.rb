@@ -20,8 +20,9 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     раста(?:ңыз|ныз|шы|у|(?![[:alpha:]]))|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|корсет|
     жауап\s+бер|confirm(?![[:alpha:]])|let\s+us\s+know|please)/ix
   PURE_GREETING = /\A(?:здравствуйте|здравствуй|привет(?:ствую)?|здрасьте|здрасте|
-    добрый\s+(?:день|вечер)|доброе\s+утро|доброй\s+ночи|доброго\s+времени\s+суток|
-    сәлеметсіз\s+бе|салеметсиз\s+бе|сәлем|салем|
+    добрый\s+(?:день|вечер)|доброе(?:\s+утро)?|доброй\s+ночи|доброго\s+времени\s+суток|
+    сәлеметсіз\s*бе|салеметсиз\s*бе|сәлеметсіздер\s*ме|салеметсиздер\s*ме|
+    сәламатсыз\s*ба|саламатсыз\s*ба|сәлем|салем|
     ассалаумағалейк[уү]м|ассалаумагалейкум|ассаляму\s+алейкум|
     (?:қайырлы|кайырлы)\s+(?:таң|тан|күн|кун|кеш)|
     hello|hi|hey|good\s+(?:morning|afternoon|evening))#{TRAILING_ACK}/ix
@@ -178,23 +179,63 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
       (?:скоро\s+(?:ответим|ответит)(?:\s+вам)?)|
     (?:(?:мы|наш(?:и)?\s+(?:менеджер(?:ы)?|администратор(?:ы)?|оператор(?:ы)?|специалист(?:ы)?))\s+)?
       (?:свяжемся|свяжется)\s+с\s+вами[,\s]+(?:в\s+ближайшее\s+время|скоро|как\s+только(?:\s+(?:освободимся|сможем))?|в\s+рабочее\s+время)|
-    (?:біз\s+)?(?:жақын\s+арада|жұмыс\s+уақытында|босаған\s+бойда|мүмкіндігінше\s+тезірек)(?:\s+міндетті\s+түрде)?\s+жауап\s+береміз|
+    (?:біз\s+|биз\s+|(?:біздің\s+)?(?:менеджер\p{L}*|оператор\p{L}*|әкімші\p{L}*|маман\p{L}*)\s+)?
+      (?:(?:сізге|сизге)\s+)?(?:жақын\s+арада|жакын\s+арада|жұмыс\s+уақытында|босаған\s+бойда|мүмкіндігінше\s+тезірек)
+      (?:\s+міндетті\s+түрде)?\s+(?:(?:сізге|сизге)\s+)?(?:жауап\s+(?:береміз|береді|береди)|хабарласа(?:мыз|ды))|
     (?:(?:we(?:\s+will|['’]ll)?|our\s+team\s+will|will)\s+)?
       (?:get\s+back\s+to\s+you(?:\s+(?:shortly|soon|as\s+soon\s+as\s+possible|as\s+soon\s+as\s+we\s+can))?|
        (?:respond|reply)(?:\s+to\s+you)?\s+(?:shortly|soon|as\s+soon\s+as\s+possible|as\s+soon\s+as\s+we\s+can))
   )(?![[:alpha:]])/ix
   AUTO_GREETING_SALUTATION = /(?<![[:alpha:]])(?:
-    здравствуйте|здравствуй|добрый\s+(?:день|вечер)|доброе\s+утро|доброй\s+ночи|доброго\s+времени\s+суток|
-    привет(?:ствуем(?:\s+вас)?)?|сәлеметсіз(?:\s+бе)?|салеметсиз(?:\s+бе)?|сәлем|салем|
+    здравствуйте|здравствуй|добрый\s+(?:день|вечер)|доброе(?:\s+утро)?|доброй\s+ночи|доброго\s+времени\s+суток|
+    привет(?:ствуем(?:\s+вас)?)?|сәлеметсіз(?:\s*бе)?|салеметсиз(?:\s*бе)?|
+    сәлеметсіздер\s*ме|салеметсиздер\s*ме|сәламатсыз\s*ба|саламатсыз\s*ба|сәлем|салем|
     (?:қайырлы|кайырлы)\s+(?:таң|тан|күн|кун|кеш)|hello|hi|welcome|good\s+(?:morning|afternoon|evening)
   )(?![[:alpha:]])/ix
   AUTO_HELP_PROMPT = /(?<![[:alpha:]])(?:
-    (?:пожалуйста[,\s]+)?(?:сообщите|напишите|расскажите|уточните)[,\s]+чем\s+(?:мы\s+можем|я\s+могу)\s+(?:вам\s+)?помочь|
-    чем\s+(?:мы\s+можем|я\s+могу)\s+(?:вам\s+)?помочь|
+    (?:пожалуйста[,\s]+)?(?:сообщите|напишите|расскажите|уточните|подскажите)[,\s]+
+      (?:чем|как)\s+(?:мы\s+можем|я\s+могу|могу|можем)\s+(?:вам\s+)?помочь|
+    (?:чем|как)\s+(?:мы\s+можем|я\s+могу|могу|можем)\s+(?:вам\s+)?помочь|
     (?:пожалуйста[,\s]+)?(?:оставьте|напишите)\s+(?:ваш\s+)?вопрос|
-    (?:сізге\s+)?қалай\s+көмектесе\s+аламыз|
-    (?:please\s+)?(?:let\s+us\s+know\s+)?how\s+(?:we|i)\s+can\s+help(?:\s+you)?
+    (?:сізге\s+|сизге\s+)?(?:қалай|калай)\s+(?:көмектесе|комектесе)\s+(?:аламыз|аламын)|
+    (?:сұрағыңызды|сурагынызды)\s+(?:жазыңыз|жазыныз|қалдырыңыз|калдырыныз)|
+    (?:қандай|кандай)\s+(?:сұрағыңыз|сурагыныз)\s+бар|
+    (?:please\s+)?(?:let\s+us\s+know\s+)?how\s+(?:(?:we|i)\s+can|(?:can|may)\s+(?:we|i))\s+help(?:\s+you)?
   )(?![[:alpha:]])/ix
+  WELCOME_SEGMENT_STOP = '[^\n.!?,;:—–\u{1F4CD}\u{1F552}\u{23F0}\u{1F4DE}\u{260E}\u{1F310}\u{1F3E5}\u{1FA7A}]'
+  CLINIC_WELCOME_OPENER = /(?<![[:alpha:]])(?:
+    (?:спасибо|благодарим)[,\s]+(?:что\s+обратились|за\s+обращение)\s+(?:в|к)\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    (?:вы\s+обратились|добро\s+пожаловать)\s+в\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    вас\s+приветствует\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    (?:сіз|сиз)\s+#{WELCOME_SEGMENT_STOP}{1,120}(?:хабарластыңыз|хабарластыныз|жүгіндіңіз|жугиндиниз)|
+    (?:қош\s+келдіңіз|кош\s+келдиниз)(?:дер)?|
+    thank(?:s|\s+you)\s+for\s+contacting\s+#{WELCOME_SEGMENT_STOP}{1,100}|
+    welcome\s+to\s+#{WELCOME_SEGMENT_STOP}{1,100}
+  )/ix
+  WELCOME_BOILERPLATE_CLAUSE = /(?:\A|\n|[📍🕒⏰📞☎️🌐🏥🩺])\s*(?:
+    адрес|мекен-?жай(?:ы)?|график\s+работы|режим\s+работы|жұмыс\s+уақыты|
+    тел(?:\.|ефон)?|instagram|инстаграм|2гис|2gis|сайт|наш\s+сайт
+  )\s*[:\-–]?\s*(?:
+    (?<![[:alpha:]])(?:ул|пр|г|д|кв|мкр|тел|көш|үй)\.|
+    [^\n!?.📍🕒⏰📞☎️🌐🏥🩺]|
+    \.(?![^\S\n]+(?-i:\p{Lu}))
+  ){0,160}/ix
+  WELCOME_TEMPLATE_BOILERPLATE = /(?<![[:alpha:]])(?:
+    адрес\s*:|мекен-?жай(?:ы)?\s*:|график\s+работы\s*:|режим\s+работы\s*:|жұмыс\s+уақыты\s*:|
+    тел(?:\.|ефон)?\s*:|instagram\s*:|2гис|2gis|сайт\s*:|наш\s+сайт
+  )|[📍🕒⏰📞☎️🌐🏥🩺]/ix
+  WELCOME_TEMPLATE_CLINICAL_FACT = /(?<![[:alpha:]])(?:
+    тг|тенге|теңге|kzt|руб(?:л\p{L}*)?|стоимост\p{L}*|стоит|цен[аыуе]|оплат\p{L}*|
+    бағас\p{L}*|құны|төлем\p{L}*|cost\p{L}*|price\p{L}*|fee\p{L}*|
+    натощак|аш\s+қарын|тамақ\s+ішпе|подготов\p{L}*|дайындық|fast(?:ing)?|
+    направлени\p{L}*|жолдама|удостоверени\p{L}*|возьмите\s+с\s+собой|
+    в\s+отпуск\p{L}*|на\s+больничн\p{L}*|не\s+принимает|записи\s+нет|слот\p{L}*\s+занят\p{L}*|
+    записал[аи]?|записаны|жазылды[ңн]ыз|келе\s+аласыз|жоқ|жок|
+    свободн\p{L}*\s+(?:окн\p{L}*|окош\p{L}*|врем\p{L}*|слот\p{L}*)|
+    есть\s+(?:окн\p{L}*|окош\p{L}*|время|место|запись)|
+    бос\s+(?:уақыт|орын|слот)|
+    мож(?:ем|но)\s+(?:вас\s+)?(?:записат|принят|подойти)
+  )(?![[:alpha:]])|[₸₽$€]/ix
   AUTO_TEMPLATE_CONNECTOR = /(?<![[:alpha:]])(?:и|а|но|пожалуйста|және|бірақ|өтінеміз|and|but|please)(?![[:alpha:]])/ix
   AUTO_TEMPLATE_CLAUSES = [
     UNAMBIGUOUS_AUTO_GREETING,
@@ -208,6 +249,7 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     хорошо|отлично|ладно|понял[аи]?|я\s+вас\s+понял[аи]?|принят[оа]?|договорились|
     ок(?:ей)?|окей|пожалуйста|
     жақсы|жаксы|жарайды|түсіндім|тусиндим|қабылданды|кабылданды|келістік|келистик|
+    білемін|билемин|білемн|билемн|білем|билем|
     ok(?:ay)?|got\s+it|understood|noted|alright|all\s+right|
     #{THANKS_PHRASE}
   )/ix
@@ -261,9 +303,8 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     def short_non_substantive_human_reply?(text)
       body = text.to_s.strip
       return false if body.blank? || body.match?(/[?？\d]/)
-      return true if non_alphanumeric?(body)
 
-      body.match?(PURE_GREETING) || body.match?(SHORT_HUMAN_ACK_REPLY)
+      short_ack_line?(body) || multiline_short_ack?(body)
     end
 
     def booking_confirmation_reply?(text)
@@ -277,7 +318,9 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
 
     def auto_greeting_reply?(text)
       body = text.to_s.strip
-      return false if body.blank? || !auto_greeting_signal?(body)
+      return false if body.blank?
+      return true if clinic_welcome_template?(body)
+      return false unless auto_greeting_signal?(body)
 
       residual = strip_auto_greeting_clauses(body)
       !residual.match?(/[\p{L}\p{N}]/)
@@ -313,7 +356,38 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     end
 
     def auto_greeting_signal?(body)
-      body.match?(UNAMBIGUOUS_AUTO_GREETING) || (body.match?(AUTO_ACK_OPENER) && body.match?(AUTO_DEFERRED_PROMISE))
+      body.match?(UNAMBIGUOUS_AUTO_GREETING) ||
+        (body.match?(AUTO_ACK_OPENER) && body.match?(AUTO_DEFERRED_PROMISE)) ||
+        body.match?(AUTO_HELP_PROMPT)
+    end
+
+    def clinic_welcome_template?(body)
+      return false unless body.match?(CLINIC_WELCOME_OPENER)
+      return false if body.match?(WELCOME_TEMPLATE_CLINICAL_FACT)
+      return false unless welcome_template_companion?(body)
+
+      residual = strip_welcome_template_clauses(body)
+      !residual.match?(/[\p{L}\p{N}]/)
+    end
+
+    def welcome_template_companion?(body)
+      body.match?(AUTO_DEFERRED_PROMISE) ||
+        body.match?(AUTO_HELP_PROMPT) ||
+        body.match?(WELCOME_TEMPLATE_BOILERPLATE)
+    end
+
+    def strip_welcome_template_clauses(body)
+      stripped = body.gsub(CLINIC_WELCOME_OPENER, ' ').gsub(WELCOME_BOILERPLATE_CLAUSE, ' ')
+      strip_auto_greeting_clauses(stripped)
+    end
+
+    def short_ack_line?(line)
+      non_alphanumeric?(line) || line.match?(PURE_GREETING) || line.match?(SHORT_HUMAN_ACK_REPLY)
+    end
+
+    def multiline_short_ack?(body)
+      lines = body.split(/\r?\n/).map(&:strip).reject(&:blank?)
+      lines.size > 1 && lines.all? { |line| short_ack_line?(line) }
     end
 
     def pure_booking_confirmation?(body)
