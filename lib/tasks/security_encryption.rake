@@ -48,7 +48,8 @@ module SecurityEncryptionBackfill
     return nil unless klass.column_names.include?(attr.to_s)
 
     counts = { encrypted: 0, plaintext: 0 }
-    klass.unscoped.where.not(attr => [nil, '']).find_each do |record|
+    quoted_col = "#{klass.quoted_table_name}.#{klass.connection.quote_column_name(attr)}"
+    klass.unscoped.where("#{quoted_col} IS NOT NULL AND #{quoted_col}::text <> ''").find_each do |record|
       raw = record.read_attribute_before_type_cast(attr)
       next if raw.blank?
 
