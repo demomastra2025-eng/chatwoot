@@ -109,7 +109,6 @@ const mobileWidgetStyle = computed(() => ({
     !mobileOpen.value && isConversationRoute.value
       ? 'calc(4.75rem + env(safe-area-inset-bottom, 0px))'
       : 'calc(1rem + env(safe-area-inset-bottom, 0px))',
-  insetInlineEnd: 'calc(1rem + env(safe-area-inset-right, 0px))',
   maxWidth:
     'calc(100vw - 2rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))',
 }));
@@ -914,7 +913,7 @@ onUnmounted(() => {
     class="fixed z-40 max-w-[calc(100vw-2rem)]"
     :class="
       mobileDocked
-        ? 'ltr:right-4 rtl:left-4 bottom-4'
+        ? 'ltr:right-[calc(1rem+env(safe-area-inset-right,0px))] rtl:left-[calc(1rem+env(safe-area-inset-left,0px))] bottom-4'
         : ['w-[336px]', !position && 'ltr:right-4 rtl:left-4 top-16']
     "
     :style="mobileDocked ? mobileWidgetStyle : positionStyle"

@@ -1194,15 +1194,12 @@ onUnmounted(stopElapsedTimer);
         :class="
           props.embedded
             ? 'flex flex-col divide-y divide-n-weak border-b border-n-weak'
-            : 'fixed ltr:right-4 rtl:left-4 bottom-4 z-50 flex flex-col gap-2 w-[320px] sm:w-[340px] max-w-[calc(100vw-2rem)]'
+            : 'fixed ltr:right-[calc(1rem+env(safe-area-inset-right,0px))] rtl:left-[calc(1rem+env(safe-area-inset-left,0px))] bottom-4 z-50 flex flex-col gap-2 w-[320px] sm:w-[340px] max-w-[calc(100vw-2rem-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))]'
         "
         :style="
           props.embedded
             ? undefined
-            : {
-                bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))',
-                insetInlineEnd: 'calc(1rem + env(safe-area-inset-right, 0px))',
-              }
+            : { bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }
         "
         :data-testid="props.embedded ? 'phone-widget-calls' : 'floating-calls'"
       >
