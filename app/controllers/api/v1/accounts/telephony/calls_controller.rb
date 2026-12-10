@@ -4,10 +4,11 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
   skip_before_action :authenticate_user!, :ensure_active_auth_session!, only: [:recording], raise: false
 
   before_action :set_call_session, only: [:show, :recording, :upload_recording]
+  before_action :authorize_call_access!, only: [:show]
   before_action :authenticate_recording_request!, only: [:recording]
 
   def index
-    sessions = Current.account.telephony_call_sessions
+    sessions = accessible_call_sessions
     sessions = sessions.where(inbox_id: params[:inbox_id]) if params[:inbox_id].present?
     sessions = sessions.where(direction: params[:direction]) if params[:direction].present?
     sessions = Telephony::LogicalCallHistoryQuery.new(
@@ -24,11 +25,13 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
   end
 
   def export
+    authorize_csv_export! if csv_export_request?
+
     service = Telephony::CallTranscriptsExportService.new(
       relation: export_call_relation, since: params.require(:since), until_at: params.require(:until),
       filters: { inbox_id: params[:inbox_id], direction: params[:direction], status: params[:status], user_id: export_user_id }
     )
-    if params[:format] == 'csv' || request.query_parameters['format'] == 'csv'
+    if csv_export_request?
       send_data service.csv, type: 'text/csv; charset=utf-8', disposition: 'attachment', filename: 'call-transcripts.csv'
     else
       render json: { payload: service.rows }
@@ -124,6 +127,37 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
 
   private
 
+  def accessible_call_sessions
+    return Current.account.telephony_call_sessions if Current.account_user&.administrator? && Current.account_user.custom_role_id.blank?
+
+    visible_conversations = Conversations::PermissionFilterService.new(
+      Current.account.conversations, Current.user, Current.account
+    ).perform
+    scoped = Current.account.telephony_call_sessions.where(
+      inbox_id: Current.user.assigned_inboxes.where(account_id: Current.account.id).select(:id)
+    )
+    scoped.where(conversation_id: nil).or(scoped.where(conversation_id: visible_conversations.select(:id)))
+  end
+
+  def authorize_call_access!
+    return if Current.account_user&.administrator? && Current.account_user.custom_role_id.blank?
+    raise Pundit::NotAuthorizedError if @call_session.conversation.blank? && @call_session.inbox.blank?
+
+    authorize @call_session.inbox, :show? if @call_session.inbox.present?
+    authorize @call_session.conversation, :show? if @call_session.conversation.present?
+  end
+
+  def csv_export_request?
+    params[:format] == 'csv' || request.query_parameters['format'] == 'csv'
+  end
+
+  def authorize_csv_export!
+    return if Current.account_user&.administrator?
+    return if Array(Current.account_user&.permissions).include?('report_manage')
+
+    raise Pundit::NotAuthorizedError
+  end
+
   def export_call_relation
     account = Current.account
     user = Current.user
@@ -181,17 +215,7 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
   def authorize_recording_access!
     return if @signed_recording_request_authorized
 
-    if @call_session.conversation.present?
-      authorize @call_session.conversation, :show?
-      return
-    end
-
-    if @call_session.inbox.present?
-      authorize @call_session.inbox, :show?
-      return
-    end
-
-    raise ActiveRecord::RecordNotFound, 'Recording could not be found'
+    authorize_call_access!
   end
 
   def authorize_recording_upload!

@@ -38,7 +38,8 @@ RSpec.describe 'Telephony call exports', type: :request do
       )
     end
 
-    it 'appends the quality object as JSON in CSV and leaves unevaluated cells empty' do
+    it 'appends the quality object as JSON in CSV for administrators and leaves unevaluated cells empty' do
+      account.account_users.find_by!(user: agent).update!(role: :administrator)
       create_evaluated_call
       create_call
 
@@ -196,6 +197,7 @@ RSpec.describe 'Telephony call exports', type: :request do
     end
 
     it 'redacts CSV cells and preserves quoting, all 17 columns and the stored quality' do
+      account.account_users.find_by!(user: agent).update!(role: :administrator)
       stored_quality = quality.merge('access_token' => 'fixture-only')
       create_evaluated_call(transcription: { 'summary' => "Note, \"quoted\"\npassword=fixture-only", 'call_quality' => stored_quality })
       create_call

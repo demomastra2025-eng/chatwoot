@@ -12,7 +12,12 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
 
   RESULTS_PER_PAGE = 15
 
-  before_action :check_authorization
+  skip_before_action :authenticate_access_token!, :validate_bot_access_token!,
+                     :authenticate_user!, :ensure_active_auth_session!,
+                     :enforce_super_admin_impersonation_scope!, :mark_interactive_ui_request,
+                     only: [:download_export], raise: false
+  before_action :authenticate_export_download_request!, only: [:download_export]
+  before_action :check_authorization, unless: :signed_export_download_request?
   before_action :set_current_page, only: [:index, :active, :search, :filter]
   before_action :fetch_contact, only: [:show, :update, :destroy, :avatar, :contactable_inboxes, :destroy_custom_attributes]
   before_action :set_include_contact_inboxes, only: [:index, :active, :search, :filter, :show, :update]
@@ -57,6 +62,26 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
     filter_params = { :payload => params.permit!['payload'], :label => params.permit!['label'] }
     Account::ContactsExportJob.perform_later(Current.account.id, Current.user.id, column_names, filter_params)
     head :ok, message: I18n.t('errors.contacts.export.success')
+  end
+
+  def download_export
+    return head(:not_found) unless Current.account.contacts_export.attached?
+
+    blob = Current.account.contacts_export.blob
+    actor_user_id = authorize_contacts_export_download!(blob)
+    return if performed?
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    Rails.logger.info(
+      "SECURITY_AUDIT event=contacts_export_download account_id=#{Current.account.id} " \
+      "user_id=#{actor_user_id} blob_id=#{blob.id} ip=#{request.remote_ip}"
+    )
+    send_data(
+      Current.account.contacts_export.download,
+      filename: blob.filename.to_s,
+      type: 'text/csv; charset=utf-8',
+      disposition: 'attachment'
+    )
   end
 
   # returns online contacts
@@ -144,6 +169,46 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
   end
 
   private
+
+  def signed_export_download_request?
+    action_name == 'download_export' && params[Contacts::ExportDownloadUrl::TOKEN_PARAM].present?
+  end
+
+  def authenticate_export_download_request!
+    return if signed_export_download_request?
+
+    if authenticate_by_access_token?
+      authenticate_access_token!
+      validate_bot_access_token!
+      return
+    end
+
+    authenticate_user!
+    ensure_active_auth_session!
+    enforce_super_admin_impersonation_scope!
+  end
+
+  def authorize_contacts_export_download!(blob)
+    return Current.user.id unless signed_export_download_request?
+
+    user_id = Contacts::ExportDownloadUrl.verify(
+      token: params[Contacts::ExportDownloadUrl::TOKEN_PARAM],
+      account: Current.account,
+      blob: blob
+    )
+    unless user_id
+      head :gone
+      return nil
+    end
+
+    membership = Current.account.account_users.find_by(user_id: user_id)
+    unless membership&.administrator?
+      head :forbidden
+      return nil
+    end
+
+    user_id
+  end
 
   def with_contact_actor
     previous_actor = Current.executed_by

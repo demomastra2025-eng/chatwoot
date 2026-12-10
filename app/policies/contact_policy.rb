@@ -23,6 +23,10 @@ class ContactPolicy < ApplicationPolicy
     administrator_access?
   end
 
+  def download_export?
+    administrator_access?
+  end
+
   def search?
     contact_access?
   end

@@ -237,7 +237,7 @@ class Captain::OpenAiMessageBuilderService
   end
 
   def image_parts(image_attachments)
-    return [] unless image_understanding_enabled?
+    return disabled_image_parts(image_attachments) unless image_understanding_enabled?
 
     image_attachments.each_with_object([]) do |attachment, parts|
       if sticker_or_gif_attachment?(attachment)
@@ -247,6 +247,18 @@ class Captain::OpenAiMessageBuilderService
 
       parts.concat(attachment_image_parts(attachment, get_attachment_url(attachment)))
     end.compact
+  end
+
+  def disabled_image_parts(image_attachments)
+    return [] if image_attachments.blank?
+
+    non_sticker_images = image_attachments.reject { |attachment| sticker_or_gif_attachment?(attachment) }
+    if non_sticker_images.empty?
+      return @message.content.blank? ? [text_part('User shared a sticker')] : []
+    end
+    return [] unless @message.incoming?
+
+    [text_part(Captain::ImageReading::Prompt::IMAGE_READING_DISABLED)]
   end
 
   def attachment_image_parts(attachment, url)

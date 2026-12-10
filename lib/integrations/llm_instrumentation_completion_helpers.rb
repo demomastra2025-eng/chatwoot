@@ -16,7 +16,7 @@ module Integrations::LlmInstrumentationCompletionHelpers
 
   def set_audio_transcription_span_attributes(span, params)
     span.set_attribute(ATTR_GEN_AI_PROVIDER, 'openai')
-    span.set_attribute(ATTR_GEN_AI_REQUEST_MODEL, params[:model] || 'whisper-1')
+    span.set_attribute(ATTR_GEN_AI_REQUEST_MODEL, params[:model] || 'google/gemini-3.8-flash')
     span.set_attribute('audio.duration_seconds', params[:duration]) if params[:duration]
     input = capture_trace_input(params[:file_path], params)
     span.set_attribute(ATTR_LANGFUSE_OBSERVATION_INPUT, input) if input.present?

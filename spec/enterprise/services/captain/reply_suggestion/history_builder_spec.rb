@@ -149,11 +149,18 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(description_texts(result.first)).to eq([automatic('Уже описано')])
     end
 
-    it 'does not describe images when the workspace setting says the AI does not read images' do
+    it 'does not describe images when the workspace setting says the AI does not read images and tells the agent to hand off' do
       Captain::AccountSettings.new(account).update!('understanding' => { 'images' => false })
       expect(Captain::ReplySuggestion::ImageDescriber).not_to receive(:new)
 
-      expect(history.pluck(:content)).to eq(['Первый снимок', 'Второй снимок', 'Третий снимок'])
+      expect(history.pluck(:content)).to eq([
+                                              [{ type: 'text', text: 'Первый снимок' },
+                                               { type: 'text', text: Captain::ImageReading::Prompt::IMAGE_READING_DISABLED }],
+                                              [{ type: 'text', text: 'Второй снимок' },
+                                               { type: 'text', text: Captain::ImageReading::Prompt::IMAGE_READING_DISABLED }],
+                                              [{ type: 'text', text: 'Третий снимок' },
+                                               { type: 'text', text: Captain::ImageReading::Prompt::IMAGE_READING_DISABLED }]
+                                            ])
     end
   end
 

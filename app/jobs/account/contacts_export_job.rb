@@ -63,6 +63,10 @@ class Account::ContactsExportJob < ApplicationJob
       filename: "#{@account.name}_#{@account.id}_contacts.csv",
       content_type: 'text/csv'
     )
+    Account::ContactsExportPurgeJob.set(wait: Contacts::ExportDownloadUrl::TOKEN_TTL).perform_later(
+      @account.id,
+      @account.contacts_export.blob_id
+    )
   end
 
   def send_mail
@@ -72,7 +76,11 @@ class Account::ContactsExportJob < ApplicationJob
   end
 
   def account_contact_export_url
-    Rails.application.routes.url_helpers.rails_blob_url(@account.contacts_export)
+    Contacts::ExportDownloadUrl.url_for(
+      account: @account,
+      user: @account_user,
+      blob: @account.contacts_export.blob
+    )
   end
 
   def default_columns

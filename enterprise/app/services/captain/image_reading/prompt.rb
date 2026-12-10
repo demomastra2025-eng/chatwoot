@@ -18,6 +18,11 @@ module Captain::ImageReading::Prompt
   # In place of the description of an older image when the conversation has more image text than the agent is given (see
   # Captain::Conversation::HistoryBudget#image_text).
   IMAGE_LEFT_OUT = 'Image attachment (its description is left out: the conversation has many images)'
+  IMAGE_READING_DISABLED = (
+    'Image attachment (automatic image viewing is disabled for privacy; ' \
+      'do not guess its contents — politely inform the customer and hand off ' \
+      'to a human operator when the image is needed to answer)'
+  )
 
   module_function
 

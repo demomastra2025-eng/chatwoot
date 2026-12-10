@@ -16,6 +16,7 @@ class SuperAdmin::ApplicationController < Administrate::ApplicationController
   helper_method :render_vue_component, :settings_open?, :settings_pages, :super_admin_resource_label, :list_scope_params
   # authenticiation done via devise : SuperAdmin Model
   before_action :authenticate_super_admin!
+  before_action :enforce_super_admin_mfa!
   around_action :switch_locale
 
   # Override this value to specify the number of elements to display at a time
@@ -43,6 +44,18 @@ class SuperAdmin::ApplicationController < Administrate::ApplicationController
   end
 
   private
+
+  def enforce_super_admin_mfa!
+    return unless ENV.fetch('ENFORCE_SUPER_ADMIN_MFA', nil).to_s.strip.casecmp('true').zero?
+    return if current_super_admin.blank? || current_super_admin.mfa_enabled?
+
+    sign_out(:super_admin)
+    message = I18n.t(
+      'super_admin.two_factor.required',
+      default: 'Two-factor authentication (2FA) is required to sign in to Super Admin.'
+    )
+    redirect_to super_admin_session_path, flash: { error: message }
+  end
 
   # What narrows a list apart from the search box (a filter of its own, like the organization of the account list). The
   # sort links, the segmented filters and the search box carry these params along, so a click does not lose the filter.

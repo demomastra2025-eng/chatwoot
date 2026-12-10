@@ -354,6 +354,9 @@ const isUnsignedRecordingProxyUrl = url => {
 };
 
 const recordingProxyCallRef = computed(() => {
+  const urlCallRef = recordingProxyCallRefFromUrl(rawRecordingUrl.value);
+  if (urlCallRef) return urlCallRef;
+
   const candidates = [
     data.value?.callSid,
     data.value?.callRef,
@@ -375,20 +378,36 @@ const recordingProxyCallRef = computed(() => {
     : fallbackRef;
 });
 
+const isSignedRecordingProxyUrl = url => {
+  const parsed = parsedRecordingUrl(url);
+  if (!parsed) return false;
+
+  return (
+    Boolean(recordingProxyCallRefFromUrl(url)) &&
+    parsed.searchParams.has('recording_token')
+  );
+};
+
 const shouldResolveSignedSipuniRecordingUrl = computed(() => {
-  if (
-    !isSipuniRecordingUrl(rawRecordingUrl.value) &&
-    !isUnsignedRecordingProxyUrl(rawRecordingUrl.value)
-  ) {
-    return false;
-  }
   if (!accountId.value || !recordingProxyCallRef.value) return false;
 
-  const token = 'recording_token=';
-  return !rawRecordingUrl.value.includes(token);
+  if (isSignedRecordingProxyUrl(rawRecordingUrl.value)) {
+    return true;
+  }
+
+  return (
+    isSipuniRecordingUrl(rawRecordingUrl.value) ||
+    isUnsignedRecordingProxyUrl(rawRecordingUrl.value)
+  );
 });
 
 const recordingUrl = computed(() => {
+  if (isSignedRecordingProxyUrl(rawRecordingUrl.value)) {
+    return signedRecordingCallRef.value === recordingProxyCallRef.value &&
+      signedRecordingUrl.value
+      ? signedRecordingUrl.value
+      : rawRecordingUrl.value;
+  }
   if (
     !isSipuniRecordingUrl(rawRecordingUrl.value) &&
     !isUnsignedRecordingProxyUrl(rawRecordingUrl.value)

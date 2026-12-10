@@ -1,7 +1,7 @@
 class Whatsapp::CallTranscriptionService < Llm::BaseAiService # rubocop:disable Metrics/ClassLength
   include Integrations::LlmInstrumentation
 
-  WHISPER_MODEL = 'whisper-1'.freeze
+  DEFAULT_TRANSCRIPTION_MODEL = 'google/gemini-3.8-flash'.freeze
   TranscriptionResult = Struct.new(:text, :segments, keyword_init: true)
 
   attr_reader :call, :account

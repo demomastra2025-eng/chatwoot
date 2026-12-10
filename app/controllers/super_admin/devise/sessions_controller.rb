@@ -32,7 +32,11 @@ class SuperAdmin::Devise::SessionsController < Devise::SessionsController
       audit_failed_sign_in(super_admin)
       return redirect_to(super_admin_session_path, flash: { error: I18n.t('devise.failure.invalid', authentication_keys: 'email') })
     end
-    return finish_sign_in(super_admin) unless super_admin.mfa_enabled?
+    unless super_admin.mfa_enabled?
+      return reject_missing_mfa(super_admin) if enforce_mfa?
+
+      return finish_sign_in(super_admin)
+    end
     return close_second_step if two_factor_locked?(super_admin)
 
     start_two_factor(super_admin)
@@ -149,6 +153,19 @@ class SuperAdmin::Devise::SessionsController < Devise::SessionsController
     # e.g. the encryption keys are missing: the code cannot be checked, so it is not accepted
     Rails.logger.error("[SuperAdmin] Second factor check failed: #{e.class.name}: #{e.message}")
     nil
+  end
+
+  def enforce_mfa?
+    ENV.fetch('ENFORCE_SUPER_ADMIN_MFA', nil).to_s.strip.casecmp('true').zero?
+  end
+
+  def reject_missing_mfa(super_admin)
+    audit('super_admin_login_failed', super_admin, changes: { 'reason' => 'mfa_required' })
+    message = I18n.t(
+      'super_admin.two_factor.required',
+      default: 'Two-factor authentication (2FA) is required to sign in to Super Admin.'
+    )
+    redirect_to super_admin_session_path, flash: { error: message }
   end
 
   def reject_second_factor(super_admin, wrong_codes)

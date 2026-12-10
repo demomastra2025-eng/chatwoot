@@ -44,7 +44,8 @@ class Confirmations::AttachmentTextExtractor
 
     message.attachments.each do |attachment|
       meta = attachment.meta.to_h.with_indifferent_access
-      candidate = meta[:image_recognition_description].presence ||
+      cached_vision = visual_recognition_permitted? ? meta[:image_recognition_description].presence : nil
+      candidate = cached_vision ||
                   meta[:transcribed_text].presence ||
                   meta[:emoji].presence ||
                   meta[:sticker_emoji].presence ||
@@ -57,12 +58,10 @@ class Confirmations::AttachmentTextExtractor
   end
 
   def recognize_visual_attachment
-    return nil unless defined?(Captain::ImageRecognitionService)
+    return nil unless visual_recognition_permitted?
 
     image_attachment = message.attachments.find { |att| att.file_type.to_s == 'image' }
-    return nil if image_attachment.blank?
-
-    image_url = resolve_attachment_url(image_attachment)
+    image_url = image_attachment && resolve_attachment_url(image_attachment)
     return nil if image_url.blank?
 
     description = Captain::ImageRecognitionService.new(
@@ -74,6 +73,22 @@ class Confirmations::AttachmentTextExtractor
     return nil if description.blank? || description == Captain::ImageRecognitionService::FALLBACK_DESCRIPTION
 
     description
+  end
+
+  def visual_recognition_permitted?
+    defined?(Captain::ImageRecognitionService) && image_understanding_enabled? && !ai_consent_blocked?
+  end
+
+  def image_understanding_enabled?
+    return true unless defined?(Captain::AccountSettings) && message.account.present?
+
+    Captain::AccountSettings.new(message.account).section('understanding')['images'] != false
+  end
+
+  def ai_consent_blocked?
+    return false unless message.conversation.present? && defined?(Compliance::ExplicitAiConsentGate)
+
+    Compliance::ExplicitAiConsentGate.blocked?(message.conversation)
   end
 
   def resolve_attachment_url(attachment)

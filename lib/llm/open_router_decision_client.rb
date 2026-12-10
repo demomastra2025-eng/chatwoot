@@ -20,7 +20,13 @@ class Llm::OpenRouterDecisionClient # rubocop:disable Metrics/ClassLength
     inception/mercury-decide microsoft/microsoft-decision-1 microsoft/microsoft-decision-1-20261009
     nace-ai/drex-max
   ].freeze
-  NON_ZDR_MODELS = %w[openai/gpt-6-luna-decisions respan/span-02].freeze
+  NON_ZDR_MODELS = %w[
+    inception/mercury-decide
+    liquid/d1
+    microsoft/microsoft-decision-1-20261009
+    openai/gpt-6-luna-decisions
+    respan/span-02
+  ].freeze
   DEFAULT_API_BASE = 'https://openrouter.ai/api/v1'
   REQUEST_TIMEOUT_SECONDS = 110
   MAX_RESPONSE_BYTES = 1_048_576

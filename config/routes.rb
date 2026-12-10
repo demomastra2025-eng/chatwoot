@@ -449,6 +449,7 @@ Rails.application.routes.draw do
               post :filter
               post :import
               post :export
+              get :download_export
             end
             member do
               get :contactable_inboxes
@@ -1258,7 +1259,7 @@ Rails.application.routes.draw do
       # «Новый клиент»: the account, its organization, its plan and its first administrator on one page
       resources :clients, only: [:new, :create]
     end
-    authenticated :super_admin do
+    authenticated :super_admin, ->(user) { !ENV.fetch('ENFORCE_SUPER_ADMIN_MFA', nil).to_s.strip.casecmp('true').zero? || user.mfa_enabled? } do
       mount Sidekiq::Web => '/monitoring/sidekiq'
     end
   end

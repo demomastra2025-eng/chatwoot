@@ -65,11 +65,12 @@ RSpec.describe Account::ContactsExportJob do
 
       described_class.perform_now(account.id, user.id, [], {})
 
-      file_url = Rails.application.routes.url_helpers.rails_blob_url(account.contacts_export)
-
       expect(account.contacts_export).to be_present
-      expect(file_url).to be_present
-      expect(mailer).to have_received(:contact_export_complete).with(file_url, user.email)
+      expect(mailer).to have_received(:contact_export_complete) do |sent_url, sent_email|
+        expect(sent_email).to eq(user.email)
+        expect(sent_url).to include("/api/v1/accounts/#{account.id}/contacts/download_export?export_token=")
+        expect(sent_url).not_to include('/rails/active_storage/blobs/')
+      end
     end
 
     it 'generates valid data export file' do

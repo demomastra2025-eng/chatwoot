@@ -717,6 +717,62 @@ describe('VoiceCall bubble', () => {
     expect(recording.attributes('data-extension')).toBe('wav');
   });
 
+  it('refreshes stored signed recording proxy URLs on mount with a fresh short-lived token', async () => {
+    showTelephonyCallMock.mockResolvedValue({
+      recording_url:
+        '/api/v1/accounts/1/telephony/calls/call-3/recording?recording_token=fresh-token',
+    });
+    const wrapper = buildWrapper({
+      contentAttributes: ref({
+        data: {
+          status: 'completed',
+          callSid: 'call-3',
+          recordingUrl:
+            '/api/v1/accounts/1/telephony/calls/call-3/recording?recording_token=expired-token',
+        },
+      }),
+    });
+
+    expect(showTelephonyCallMock).toHaveBeenCalledWith('call-3');
+    await flushPromises();
+
+    expect(
+      wrapper
+        .find('[data-testid="voice-call-recording"]')
+        .attributes('data-url')
+    ).toBe(
+      '/api/v1/accounts/1/telephony/calls/call-3/recording?recording_token=fresh-token'
+    );
+  });
+
+  it('refreshes forwarded branch recordings using the callRef from the recording URL instead of root callSid', async () => {
+    showTelephonyCallMock.mockResolvedValue({
+      recording_url:
+        '/api/v1/accounts/1/telephony/calls/branch-call-2/recording?recording_token=fresh-branch-token',
+    });
+    const wrapper = buildWrapper({
+      contentAttributes: ref({
+        data: {
+          status: 'completed',
+          callSid: 'root-call-1',
+          recordingUrl:
+            '/api/v1/accounts/1/telephony/calls/branch-call-2/recording?recording_token=old-branch-token',
+        },
+      }),
+    });
+
+    expect(showTelephonyCallMock).toHaveBeenCalledWith('branch-call-2');
+    await flushPromises();
+
+    expect(
+      wrapper
+        .find('[data-testid="voice-call-recording"]')
+        .attributes('data-url')
+    ).toBe(
+      '/api/v1/accounts/1/telephony/calls/branch-call-2/recording?recording_token=fresh-branch-token'
+    );
+  });
+
   it('resolves legacy Sipuni recording URLs through a signed playback URL', async () => {
     showTelephonyCallMock.mockResolvedValue({
       recording_url:
