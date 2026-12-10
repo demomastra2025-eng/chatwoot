@@ -109,6 +109,9 @@ const mobileWidgetStyle = computed(() => ({
     !mobileOpen.value && isConversationRoute.value
       ? 'calc(4.75rem + env(safe-area-inset-bottom, 0px))'
       : 'calc(1rem + env(safe-area-inset-bottom, 0px))',
+  insetInlineEnd: 'calc(1rem + env(safe-area-inset-right, 0px))',
+  maxWidth:
+    'calc(100vw - 2rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))',
 }));
 const isBootstrapping = ref(false);
 const hasBootstrapped = ref(false);
@@ -950,7 +953,7 @@ onUnmounted(() => {
       class="flex flex-col overflow-hidden rounded-xl border border-n-strong bg-n-solid-2 text-n-slate-12 shadow-xl"
       :class="
         mobileDocked
-          ? 'w-[calc(100vw-2rem)] max-w-[358px] max-h-[min(72dvh,540px)]'
+          ? 'w-[calc(100vw-2rem-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] max-w-[358px] max-h-[min(72dvh,540px)]'
           : position
             ? 'max-h-[calc(100vh-1rem)]'
             : 'max-h-[calc(100vh-5rem)]'

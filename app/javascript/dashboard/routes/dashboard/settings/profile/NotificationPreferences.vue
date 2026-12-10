@@ -256,7 +256,9 @@ export default {
       } catch (error) {
         await this.refreshPushState();
         useAlert(
-          this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ERROR_ALERT')
+          this.$t(
+            'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DISABLE_ERROR'
+          )
         );
       } finally {
         this.isUpdatingPush = false;

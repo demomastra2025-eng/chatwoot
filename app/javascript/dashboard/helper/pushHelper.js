@@ -179,12 +179,12 @@ export const unregisterSubscription = async () => {
     if (!subscription) return null;
 
     const { endpoint } = subscription;
-    if (endpoint && auth.hasAuthCookie()) {
-      await NotificationSubscriptions.destroyByEndpoint(endpoint);
-    }
     const unsubscribed = await subscription.unsubscribe();
     if (!unsubscribed) {
       throw new Error('push_unsubscribe_failed');
+    }
+    if (endpoint && auth.hasAuthCookie()) {
+      await NotificationSubscriptions.destroyByEndpoint(endpoint);
     }
     return endpoint;
   } catch (error) {

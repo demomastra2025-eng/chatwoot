@@ -87,20 +87,20 @@ self.addEventListener('notificationclick', event => {
           return exactClient.focus();
         }
 
+        if (clients.openWindow) {
+          return clients.openWindow(resolvedTarget).catch(() => {
+            const sameOriginClient = windowClients.find(
+              client => isSameOriginClient(client) && 'focus' in client
+            );
+            return sameOriginClient ? sameOriginClient.focus() : null;
+          });
+        }
+
         const sameOriginClient = windowClients.find(
           client => isSameOriginClient(client) && 'focus' in client
         );
         if (sameOriginClient) {
-          return sameOriginClient.focus().then(focused => {
-            if (focused && 'navigate' in focused) {
-              return focused.navigate(resolvedTarget);
-            }
-            return focused;
-          });
-        }
-
-        if (clients.openWindow) {
-          return clients.openWindow(resolvedTarget);
+          return sameOriginClient.focus();
         }
         return null;
       })

@@ -308,7 +308,8 @@
         "PHONE_PUSH_ERROR_ALERT": "Could not enable push notifications. Check your browser settings and try again.",
         "PHONE_PUSH_TEST_BUTTON": "Send test push",
         "PHONE_PUSH_TEST_SENT": "Test notification sent to this device",
-        "PHONE_PUSH_TEST_ERROR": "Could not send test notification. Please try again."
+        "PHONE_PUSH_TEST_ERROR": "Could not send test notification. Please try again.",
+        "PHONE_PUSH_DISABLE_ERROR": "Could not disable push notifications. Please try again."
       },
       "API": {
         "UPDATE_SUCCESS": "Your notification preferences are updated successfully",

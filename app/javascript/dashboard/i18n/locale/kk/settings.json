@@ -296,7 +296,8 @@
         "PHONE_PUSH_ERROR_ALERT": "Push-хабарландыруларды қосу мүмкін болмады. Браузер баптауларын тексеріп, қайта көріңіз.",
         "PHONE_PUSH_TEST_BUTTON": "Тест пуш жіберу",
         "PHONE_PUSH_TEST_SENT": "Тест хабарландыру осы құрылғыға жіберілді",
-        "PHONE_PUSH_TEST_ERROR": "Тест хабарландыруды жіберу мүмкін болмады. Қайта көріңіз."
+        "PHONE_PUSH_TEST_ERROR": "Тест хабарландыруды жіберу мүмкін болмады. Қайта көріңіз.",
+        "PHONE_PUSH_DISABLE_ERROR": "Push-хабарландыруларды өшіру мүмкін болмады. Қайта көріңіз."
       },
       "API": {
         "UPDATE_SUCCESS": "Your notification preferences are updated successfully",

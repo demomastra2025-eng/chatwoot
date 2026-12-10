@@ -49,7 +49,7 @@ const toggleSidebar = () => {
   <div
     v-if="!isConversationRoute"
     id="mobile-sidebar-launcher"
-    class="fixed bottom-4 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] ltr:left-4 rtl:right-4 z-40 transition-transform duration-200 ease-out block md:hidden"
+    class="fixed bottom-4 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] ltr:left-[calc(1rem+env(safe-area-inset-left,0px))] rtl:right-[calc(1rem+env(safe-area-inset-right,0px))] z-40 transition-transform duration-200 ease-out block md:hidden"
     :class="[
       {
         'ltr:translate-x-48 rtl:-translate-x-48': isMobileSidebarOpen,

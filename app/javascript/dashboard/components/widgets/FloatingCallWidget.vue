@@ -1199,7 +1199,10 @@ onUnmounted(stopElapsedTimer);
         :style="
           props.embedded
             ? undefined
-            : { bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }
+            : {
+                bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))',
+                insetInlineEnd: 'calc(1rem + env(safe-area-inset-right, 0px))',
+              }
         "
         :data-testid="props.embedded ? 'phone-widget-calls' : 'floating-calls'"
       >
