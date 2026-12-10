@@ -185,24 +185,48 @@ describe('CrmTaskCalendar', () => {
     expect(calendar.props('appointments')).toHaveLength(1);
   });
 
-  it('renders archived tasks when the archived filter is selected', () => {
+  it('renders both non-archived and archived tasks when include archived is selected', () => {
+    const tasks = [
+      {
+        archivedAt: null,
+        dueAt: '2026-09-04T10:00:00.000Z',
+        id: 44,
+        title: 'Active task',
+      },
+      {
+        archivedAt: '2026-09-04T09:00:00.000Z',
+        dueAt: '2026-09-04T11:00:00.000Z',
+        id: 45,
+        title: 'Archived task',
+      },
+    ];
     const wrapper = shallowMount(CrmTaskCalendar, {
       props: {
         anchorDate: '2026-09-04T00:00:00.000Z',
         archived: true,
-        tasks: [
-          {
-            archivedAt: '2026-09-04T09:00:00.000Z',
-            dueAt: '2026-09-04T11:00:00.000Z',
-            id: 45,
-            title: 'Archived task',
-          },
-        ],
+        tasks,
         view: 'week',
       },
     });
 
     const calendar = wrapper.findComponent(SchedulingVueCalCalendar);
-    expect(calendar.props('appointments')).toHaveLength(1);
+    expect(calendar.props('appointments').map(item => item.id)).toEqual([
+      44, 45,
+    ]);
+
+    const keptOnlyWrapper = shallowMount(CrmTaskCalendar, {
+      props: {
+        anchorDate: '2026-09-04T00:00:00.000Z',
+        archived: false,
+        tasks,
+        view: 'week',
+      },
+    });
+    expect(
+      keptOnlyWrapper
+        .findComponent(SchedulingVueCalCalendar)
+        .props('appointments')
+        .map(item => item.id)
+    ).toEqual([44]);
   });
 });

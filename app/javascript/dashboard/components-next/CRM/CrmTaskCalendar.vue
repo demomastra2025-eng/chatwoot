@@ -141,8 +141,7 @@ const matchesTaskState = task => {
 const calendarTasks = computed(() =>
   props.tasks
     .filter(
-      task =>
-        Boolean(task.archivedAt) === props.archived && matchesTaskState(task)
+      task => (!task.archivedAt || props.archived) && matchesTaskState(task)
     )
     .map(task => {
       const range = resolveTaskRange(task);

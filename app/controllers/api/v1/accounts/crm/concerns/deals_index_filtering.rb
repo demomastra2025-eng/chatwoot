@@ -71,23 +71,21 @@ module Api::V1::Accounts::Crm::Concerns::DealsIndexFiltering
     ::Crm::Deals::SearchQuery.new(scope: scope, params: params).perform
   end
 
+  def filter_by_archived(scope)
+    return scope if parse_boolean(params[:include_archived])
+
+    parse_boolean(params[:archived]) ? scope.archived : scope.kept
+  end
+
   def filtered_deals
-    scope = policy_scope(::Crm::Deal).preload(*deal_preloads).ordered
-    scope = parse_boolean(params[:archived]) ? scope.archived : scope.kept
-    %i[pipeline_id stage_id owner_id team_id company_id].each do |field_name|
-      scope = filter_by_exact(scope, field_name)
-    end
+    scope = filter_by_archived(policy_scope(::Crm::Deal).preload(*deal_preloads).ordered)
+    %i[pipeline_id stage_id owner_id team_id company_id].each { |field_name| scope = filter_by_exact(scope, field_name) }
     scope = filter_by_originating_conversation(scope)
     scope = filter_by_ai_only(filter_by_originating_communication_thread(scope))
     scope = filter_by_contact(scope)
     scope = filter_by_next_action(scope)
     scope = filter_by_query(filter_by_created_range(scope))
-
-    ::Crm::CustomFieldFilterSet.new(
-      account: Current.account,
-      entity_kind: 'deal',
-      raw_filters: custom_attribute_filters_param
-    ).apply(scope)
+    ::Crm::CustomFieldFilterSet.new(account: Current.account, entity_kind: 'deal', raw_filters: custom_attribute_filters_param).apply(scope)
   end
 
   def filter_by_next_action(scope)

@@ -26,11 +26,17 @@ class Crm::Tasks::FilterService
   attr_reader :account, :params, :custom_attribute_filters
 
   def base_scope
+    return @scope if include_archived?
+
     archived? ? @scope.archived : @scope.kept
   end
 
   def archived?
     ActiveModel::Type::Boolean.new.cast(params[:archived])
+  end
+
+  def include_archived?
+    ActiveModel::Type::Boolean.new.cast(params[:include_archived])
   end
 
   def filter_by_exact(scope, field_name)

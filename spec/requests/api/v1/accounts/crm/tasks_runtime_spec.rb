@@ -1029,4 +1029,42 @@ RSpec.describe 'CRM Tasks Runtime API', type: :request do
       expect(task.reload).to have_attributes(contact_id: nil, appointment_id: nil)
     end
   end
+
+  describe 'archived and include_archived filtering' do
+    it 'returns kept and archived tasks for include_archived=true while preserving archived=true' do
+      todo = account.crm_task_statuses.find_by!(code: 'todo')
+      done = account.crm_task_statuses.find_by!(code: 'done')
+      active_task = create(:crm_task, account: account, status: todo, title: 'Active kept')
+      completed_task = create(
+        :crm_task,
+        account: account,
+        status: done,
+        title: 'Completed kept',
+        completed_at: 1.hour.ago
+      )
+      archived_task = create(
+        :crm_task,
+        account: account,
+        status: todo,
+        title: 'Archived task',
+        archived_at: 1.hour.ago
+      )
+
+      get path, params: { task_state: 'all' }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(active_task.id, completed_task.id)
+
+      get path, params: { task_state: 'all', include_archived: true }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(
+        active_task.id,
+        completed_task.id,
+        archived_task.id
+      )
+
+      get path, params: { task_state: 'all', archived: true }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(archived_task.id)
+    end
+  end
 end
