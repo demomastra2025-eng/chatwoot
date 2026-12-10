@@ -2,7 +2,7 @@
 
 module Telephony::LogicalCallHistoryProjection
   METADATA_VALUE_CHUNK_SIZE = 1_500
-  WHITESPACE_CHARS = "E' \\t\\n\\r\\f\\v'"
+  WHITESPACE_CHARS = %q(E' \t\n\r\f\x0b')
 
   COMPACT_COLUMNS = %w[
     id account_id inbox_id contact_id conversation_id agent_binding_id number_binding_id

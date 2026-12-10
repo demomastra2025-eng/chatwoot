@@ -42,19 +42,13 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
   def load_outbound_lookahead(scope, period_groups, truncated: false)
     return [] if period_groups.none? { |grp| missed_inbound?(grp) }
 
-    start_at = truncated ? @range.from_at : @range.until_at
-    fetched = fetch_outbound_window(scope.where(direction: 'outbound'), start_at)
-    return fetched if truncated
+    outbound_scope = scope.where(direction: 'outbound')
+    return fetch_outbound_window(outbound_scope, @range.from_at) if truncated
 
-    merge_outbound_pools(fetched, period_groups)
-  end
-
-  def merge_outbound_pools(fetched, period_groups)
+    fetched = fetch_outbound_window(outbound_scope, @range.until_at)
     in_period = period_groups.select { |grp| grp[:representative].direction == 'outbound' }
     combined = (fetched + in_period).uniq { |grp| grp[:representative].id }
-    return combined if combined.size <= MAX_LOGICAL_CALLS
-
-    combined.sort_by { |grp| [-(started_at_for(grp).to_f), -grp[:representative].id] }.first(MAX_LOGICAL_CALLS)
+    combined.size <= MAX_LOGICAL_CALLS ? combined : fetch_outbound_window(outbound_scope, @range.from_at)
   end
 
   def fetch_outbound_window(outbound_scope, start_at)

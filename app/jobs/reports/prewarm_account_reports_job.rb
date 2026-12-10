@@ -57,7 +57,8 @@ class Reports::PrewarmAccountReportsJob < ApplicationJob
   end
 
   def account_timezone(account)
-    ActiveSupport::TimeZone[account.try(:reporting_timezone).presence || 'UTC'] || ActiveSupport::TimeZone['UTC']
+    tz_name = account.try(:reporting_timezone).presence || account.try(:workspace_timezone).presence || Time.zone&.name || 'UTC'
+    ActiveSupport::TimeZone[tz_name] || ActiveSupport::TimeZone['UTC']
   end
 
   def prewarm_end_to_end(account, today)

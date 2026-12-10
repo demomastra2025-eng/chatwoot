@@ -16,15 +16,15 @@ RSpec.describe Telephony::LogicalCallHistoryProjection do
     root_leg = build_leg(
       provider: 'beeline', direction: 'inbound', status: 'no_answer', external_call_ref: 'beeline:janus:1:root',
       from_number: '+77015550101', to_number: '+77010000001', started_at: now - 30.minutes, created_at: now - 30.minutes,
-      metadata: { 'metadata' => { 'logical_call_key' => "\t\n", 'logical_call_group_ref' => 'beeline:janus:1:root',
+      metadata: { 'metadata' => { 'logical_call_key' => "\t\n\v", 'logical_call_group_ref' => 'beeline:janus:1:root',
                                   'physical_call_id' => 12.5, 'route_reason' => 'broadcast' },
-                  'last_payload' => { 'logical_call_key' => 'grp-key-1', 'huge_blob' => 'x' * 5_000 } }
+                  'last_payload' => { 'logical_call_key' => 'vgrp-key-1v', 'huge_blob' => 'x' * 5_000 } }
     )
     answered_leg = build_leg(
       provider: 'beeline', direction: 'inbound', status: 'completed', external_call_ref: 'beeline:janus:2:ans',
       from_number: '+77015550101', to_number: '+77010000001', started_at: now - 29.minutes, answered_at: now - 28.minutes,
       ended_at: now - 26.minutes, duration_seconds: 120, created_at: now - 29.minutes,
-      metadata: { 'metadata' => { 'logical_call_key' => 'grp-key-1', 'logical_call_group_ref' => 'beeline:janus:1:root' },
+      metadata: { 'metadata' => { 'logical_call_key' => 'vgrp-key-1v', 'logical_call_group_ref' => 'beeline:janus:1:root' },
                   'last_payload' => { 'huge_blob' => 'y' * 5_000 } }
     )
 
@@ -45,7 +45,7 @@ RSpec.describe Telephony::LogicalCallHistoryProjection do
     expect(compact_groups.first[:sessions].map(&:id)).to contain_exactly(root_leg.id, answered_leg.id)
     projected_root = compact_groups.first[:sessions].find { |s| s.id == root_leg.id }
     expect(projected_root.metadata.dig('metadata', 'physical_call_id')).to eq(12.5)
-    expect(projected_root.metadata.dig('metadata', 'logical_call_key')).to eq('grp-key-1')
+    expect(projected_root.metadata.dig('metadata', 'logical_call_key')).to eq('vgrp-key-1v')
     expect(compact_groups.first[:representative].metadata['last_payload']).to be_nil
   end
 

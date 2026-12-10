@@ -105,7 +105,7 @@ class Telephony::LogicalCallHistoryQuery
     load_missing_group_parents(sessions_by_id, candidates)
     load_group_siblings(sessions_by_id, candidates)
     groups = build_groups(sessions_by_id.values)
-    return groups if @window_completely_loaded || groups.size >= limit
+    return groups if @window_completely_loaded || matching_groups(groups).size >= limit
 
     continue_window_scan(sessions_by_id, cursor, groups)
   end
@@ -120,7 +120,7 @@ class Telephony::LogicalCallHistoryQuery
       load_missing_group_parents(sessions_by_id, batch)
       load_group_siblings(sessions_by_id, batch)
       groups = build_groups(sessions_by_id.values)
-      break if groups.size >= limit || batch.size < batch_size
+      break if matching_groups(groups).size >= limit || batch.size < batch_size
 
       cursor = [batch.last.created_at, batch.last.id]
     end
