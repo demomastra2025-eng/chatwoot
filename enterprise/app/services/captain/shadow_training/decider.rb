@@ -180,6 +180,8 @@ class Captain::ShadowTraining::Decider
       payload = { question: run.snapshot.fetch('history').last, human_reply: run.human_reply,
                   ai_reply: run.shadow_reply, facts: run.snapshot.fetch('facts', []) }
       payload[:post_booking_slot_race] = true if slot_race
+      payload[:no_live_schedule_access] = true if Captain::ShadowTraining::SlotRaceGuard.no_live_schedule_access?(run)
+      payload[:has_live_schedule_integration] = false if Captain::ShadowTraining::SlotRaceGuard.no_live_schedule_integration?(run)
       state = Captain::ShadowTraining::DataScope.judge_input(payload)
       decide(run.conversation, state.except(:facts), CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
     end

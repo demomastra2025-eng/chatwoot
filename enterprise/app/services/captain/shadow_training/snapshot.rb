@@ -35,10 +35,22 @@ class Captain::ShadowTraining::Snapshot
     @current_assistant_id = current_assistant_id
   end
 
+  def self.live_schedule_integration?(account)
+    return false unless account
+    return true if account.hooks.enabled.exists?(app_id: 'medelement')
+
+    account.feature_enabled?('scheduling') &&
+      Scheduling::WorkRule.joins(:resource)
+                          .where(account_id: account.id, active: true)
+                          .merge(Scheduling::Resource.where(account_id: account.id).available_for_scheduling)
+                          .exists?
+  end
+
   def call
     captured_history = history
     {
       mode: MODE, limitations: LIMITATIONS, captured_at: Time.current.iso8601,
+      has_live_schedule_integration: self.class.live_schedule_integration?(account),
       inbound_at: @inbound.created_at.iso8601, history: captured_history, history_metadata: @history_metadata,
       current_assistant_id: @current_assistant_id,
       routing_agents: routing_agents.map(&:to_h), agent_contexts: agent_contexts, facts: facts

@@ -202,7 +202,10 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
   end
 
   describe Captain::ShadowTraining::SlotRaceGuard do
-    let(:resource) { Scheduling::Resource.create!(account: account, name: 'Dr. Aliya', specialty: 'Терапевт', active: true) }
+    let(:resource) do
+      Scheduling::Resource.create!(account: account, name: 'Dr. Aliya', specialty: 'Терапевт', active: true,
+                                   inherit_working_hours_from_account: false, timezone: 'UTC')
+    end
     let(:t0) { Time.utc(2026, 11, 26, 10, 0, 0) }
     let(:inbound) do
       create(:message, conversation: conversation, sender: conversation.contact, content: 'Запишите на завтра в 10:00', created_at: t0)

@@ -122,4 +122,54 @@ RSpec.describe Scheduling::ResourceSearchService do
     expect(payload[:total_count]).to eq(57)
     expect(payload[:resources].length).to eq(described_class::MAX_LIMIT)
   end
+
+  describe 'KZ/RU patronymic, inflection, and spelling-variant fallback' do
+    let!(:ongarbaeva) do
+      create(:scheduling_resource, account: account, name: 'Онгарбаева Назгуля', specialty: 'Акушер-гинеколог')
+    end
+    let!(:sardar) do
+      create(:scheduling_resource, account: account, name: 'Сардар Рауан', specialty: 'Врач-стоматолог')
+    end
+    let!(:alibek) do
+      create(:scheduling_resource, account: account, name: 'Ағабек Әлібек', specialty: 'ЛОР-врач')
+    end
+
+    it 'finds Last+First doctors when queried with KZ/RU patronymic or case inflections' do
+      ['Назгүл Халилуллаевна', 'Назгуль Халилуллаевна', 'Онгарбаевой Назгули', 'Оңғарбаева Назгүл'].each do |q|
+        payload = perform(query: q)
+        expect(payload[:resources].pluck(:id)).to eq([ongarbaeva.id]), "Expected Онгарбаева Назгуля for #{q.inspect}"
+      end
+
+      ['Сардар Рауан Анарбекович', 'Сардара Рауана'].each do |q|
+        payload = perform(query: q)
+        expect(payload[:resources].pluck(:id)).to eq([sardar.id]), "Expected Сардар Рауан for #{q.inspect}"
+      end
+    end
+
+    it 'handles minor KZ/RU spelling variants without matching unrelated surnames' do
+      expect(perform(query: 'Алибик')[:resources].pluck(:id)).to eq([alibek.id])
+      expect(perform(query: 'Абдрахманов')[:total_count]).to eq(0)
+      expect(perform(query: 'Неизвестный')[:total_count]).to eq(0)
+      expect(Scheduling::NameFuzzyMatcher.matches?('Назгуля', %w[назгул назгуля], %w[назгул назгул])).to be(false)
+      expect(perform(query: 'Назгуль Назгүл')[:total_count]).to eq(0)
+      expect(perform(query: 'Назгул Азгули')[:total_count]).to eq(0)
+    end
+
+    it 'does not double-match a single surname or patronymic across multi-token queries even across batches' do
+      stub_const('Scheduling::ResourceSearchService::EXACT_CANDIDATE_LIMIT', 1)
+      Scheduling::Resource.create!(account: account, name: 'Иванов Пётр', specialty: 'Терапевт', active: true)
+      Scheduling::Resource.create!(account: account, name: 'Иванов Пётр Иванович', specialty: 'Терапевт', active: true)
+      expect(perform(query: 'Иван Иванов')[:total_count]).to eq(0)
+      expect(perform(query: 'Иванов Иванова')[:total_count]).to eq(0)
+
+      long_title = Scheduling::Resource.create!(
+        account: account, name: 'Касымов Асхат',
+        specialty: 'Врач высшей категории терапевт кардиолог ревматолог нефролог гастроэнтеролог эндокринолог', active: true
+      )
+      expect(perform(query: 'Касымов эндокринолог')[:resources].pluck(:id)).to eq([long_title.id])
+
+      mri = Scheduling::Resource.create!(account: account, name: 'Кабинет МРТ 1.5', specialty: 'Диагностика', active: true)
+      expect(perform(query: 'Кабинет МРТ 1.5')[:resources].pluck(:id)).to eq([mri.id])
+    end
+  end
 end

@@ -4,7 +4,10 @@ class Scheduling::ResourceSearchService
   # The equal-name test reads at most this many rows; it only bounds the work, never the words that are compared.
   EXACT_CANDIDATE_LIMIT = 500
 
-  def initialize(account:, query: nil, search_by: 'all', include_inactive: false, service_id: nil, limit: nil, offset: 0, resource_ids: nil) # rubocop:disable Metrics/ParameterLists
+  # rubocop:disable Metrics/ParameterLists
+  def initialize(account:, query: nil, search_by: 'all', include_inactive: false, service_id: nil,
+                 limit: nil, offset: 0, resource_ids: nil, allow_fuzzy: true)
+    # rubocop:enable Metrics/ParameterLists
     @account = account
     @query = Scheduling::SearchText.normalize(query)
     @query_truncated = Scheduling::SearchText.truncated?(query)
@@ -14,6 +17,7 @@ class Scheduling::ResourceSearchService
     @limit = normalize_limit(limit)
     @offset = normalize_offset(offset)
     @resource_ids = resource_ids
+    @allow_fuzzy = allow_fuzzy
   end
 
   def perform
@@ -56,13 +60,95 @@ class Scheduling::ResourceSearchService
 
   # Every query word must appear in the name (and specialty, for the "all" mode) in any order;
   # a hyphen or punctuation splits the query into separate words.
+  # When strict substring matching yields 0 rows (e.g. MedElement stored Last+First without patronymic,
+  # or KZ/RU case/spelling variants like "Назгүл Халилуллаевна" / "Назгуль" -> "Онгарбаева Назгуля"
+  # or "Сардар Рауан Анарбекович" / "Сардара Рауана" -> "Сардар Рауан"), fall back cleanly without
+  # relaxing exact-match / sole-match confidence rules.
   def filter_by_query(scope)
     return scope if @query.blank?
 
     text_sql = Scheduling::SearchText.fold_sql(searched_columns_sql)
     tokens = Scheduling::SearchText.tokens(@query).presence || [@query]
+    verified_multi_token_scope(scope, text_sql, tokens) ||
+      fallback_query_scope(scope, text_sql, tokens) ||
+      scope.none
+  end
+
+  def fallback_query_scope(scope, text_sql, tokens)
+    without_patronymics = patronymic_dropped_tokens(tokens)
+    if without_patronymics
+      dropped_match = verified_multi_token_scope(scope, text_sql, without_patronymics)
+      return dropped_match if dropped_match
+    end
+
+    [tokens, without_patronymics].compact.each do |original_tokens|
+      matched = stemmed_matched_scope(scope, text_sql, original_tokens)
+      return matched if matched
+    end
+
+    fuzzy_ids = fuzzy_name_match_ids(scope, tokens)
+    scope.where(id: fuzzy_ids) if fuzzy_ids.any?
+  end
+
+  def match_tokens_scope(scope, text_sql, tokens)
     patterns = tokens.map { |token| "%#{ActiveRecord::Base.sanitize_sql_like(token)}%" }
     scope.where(patterns.map { "#{text_sql} ILIKE ?" }.join(' AND '), *patterns)
+  end
+
+  def verified_multi_token_scope(scope, text_sql, candidate_tokens)
+    matched = match_tokens_scope(scope, text_sql, candidate_tokens)
+    return nil unless matched.exists?
+    return matched if candidate_tokens.size <= 1
+
+    ids = []
+    matched.in_batches(of: EXACT_CANDIDATE_LIMIT) do |batch|
+      batch.pluck(:id, Arel.sql(searched_columns_sql)).each do |id, text|
+        ids << id if Scheduling::NameFuzzyMatcher.distinct_substring_match?(text, candidate_tokens)
+      end
+    end
+    scope.where(id: ids) if ids.any?
+  end
+
+  def stemmed_matched_scope(scope, text_sql, original_tokens)
+    stemmed = stemmed_tokens(original_tokens)
+    return nil unless stemmed
+
+    matched = match_tokens_scope(scope, text_sql, stemmed)
+    return nil unless matched.exists?
+
+    ids = []
+    matched.in_batches(of: EXACT_CANDIDATE_LIMIT) do |batch|
+      batch.pluck(:id, Arel.sql(searched_columns_sql)).each do |id, text|
+        ids << id if Scheduling::NameFuzzyMatcher.matches?(text, original_tokens, stemmed, fuzzy: false)
+      end
+    end
+    scope.where(id: ids) if ids.any?
+  end
+
+  def patronymic_dropped_tokens(tokens)
+    return nil if tokens.size <= 1
+
+    dropped = Scheduling::NameFuzzyMatcher.drop_patronymics(tokens)
+    dropped if dropped.any? && dropped.size < tokens.size
+  end
+
+  def stemmed_tokens(tokens)
+    return nil if @search_by == 'specialty' || !Scheduling::NameFuzzyMatcher.eligible_query_tokens?(tokens)
+
+    stemmed = tokens.map { |token| Scheduling::SearchText.stem(token) }
+    stemmed if stemmed != tokens && stemmed.uniq.size == tokens.size
+  end
+
+  def fuzzy_name_match_ids(scope, tokens)
+    return [] if !@allow_fuzzy || @search_by == 'specialty'
+
+    query_tokens = Scheduling::NameFuzzyMatcher.query_tokens(tokens)
+    return [] if query_tokens.empty?
+
+    stemmed_query = query_tokens.map { |token| Scheduling::SearchText.stem(token) }
+    rows = scope.reorder(:id).limit(EXACT_CANDIDATE_LIMIT)
+                .pluck(:id, Arel.sql(Scheduling::Resource.public_display_name_sql))
+    rows.filter_map { |id, name| id if Scheduling::NameFuzzyMatcher.matches?(name, query_tokens, stemmed_query) }
   end
 
   def searched_columns_sql

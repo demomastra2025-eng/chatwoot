@@ -3,6 +3,9 @@ class Captain::Tools::Account::SearchSchedulingResourcesService < Captain::Tools
                              'primary; a named doctor = that specialist) and use its exact name in your reply or booking. ' \
                              'Ask the patient only when two or more entries fit equally.'.freeze
   SAME_NAME_INSTRUCTION = 'Several resources have exactly this name. Ask the patient which one is meant.'.freeze
+  PARTIAL_TOKEN_FALLBACK_INSTRUCTION = 'Only part of the requested name matched; this may be a different specialist. ' \
+                                       'Do not book automatically — ask the patient to confirm whether they want one of ' \
+                                       'these specialists.'.freeze
   SINGLE_MATCH_INSTRUCTION = 'Exactly one specialist or room matches; you may book it when the patient asked to book, and name ' \
                              'this exact specialist or room in your booking confirmation.'.freeze
   SERVICE_FILTER_NOT_APPLIED_INSTRUCTION = 'No specialist is recorded for this service, so the list is not narrowed by it. ' \
@@ -31,23 +34,17 @@ class Captain::Tools::Account::SearchSchedulingResourcesService < Captain::Tools
   def execute(query: nil, search_by: 'all', service_id: nil, include_inactive: false, limit: nil, offset: nil) # rubocop:disable Metrics/ParameterLists
     service_id = verified_optional_record_id(service_id, scope: account.scheduling_services, field_name: 'service_id')
     offset = parse_offset(offset)
-    parsed_limit = parse_limit(limit)
     search_params = {
-      account: account,
-      query: query,
-      search_by: search_by,
-      service_id: service_id,
-      include_inactive: include_inactive,
-      limit: parsed_limit,
-      offset: offset,
-      resource_ids: nil
+      account: account, query: query, search_by: search_by, service_id: service_id,
+      include_inactive: include_inactive, limit: parse_limit(limit), offset: offset, resource_ids: nil
     }
+    original_query = query
     result = Scheduling::ResourceSearchService.new(**search_params).perform
     result, query = fallback_agent_search(result, search_params) if agent_scope? && result[:total_count].zero? && query.to_s.strip.present?
 
     filters = { query: query.to_s.presence, search_by: search_by.to_s.presence || 'all', service_id: service_id,
                 include_inactive: cast_boolean(include_inactive), offset: offset }.compact
-    formatted_search_payload(result, filters)
+    formatted_search_payload(result, filters, original_query: original_query)
   rescue StandardError => e
     tool_failure(e)
   end
@@ -65,11 +62,13 @@ class Captain::Tools::Account::SearchSchedulingResourcesService < Captain::Tools
       return [fallback, nil] if fallback[:total_count].positive?
     end
 
-    tokens = Scheduling::SearchText.tokens(query)
-    if tokens.size > 1
-      tokens.each do |token|
-        fallback = Scheduling::ResourceSearchService.new(**search_params, query: token).perform
-        return [fallback, token] if fallback[:total_count].positive?
+    tokens = Scheduling::SearchText.tokens(Scheduling::SearchText.normalize(query))
+    non_patronymic = Scheduling::NameFuzzyMatcher.drop_patronymics(tokens)
+    ordered_tokens = (non_patronymic + (tokens - non_patronymic)).uniq
+    if ordered_tokens.size > 1
+      ordered_tokens.each do |token|
+        fallback = Scheduling::ResourceSearchService.new(**search_params, query: token, allow_fuzzy: false).perform
+        return [fallback.merge(exact_name_matches: 0, partial_token_fallback: true), token] if fallback[:total_count].positive?
       end
     end
 
@@ -80,8 +79,8 @@ class Captain::Tools::Account::SearchSchedulingResourcesService < Captain::Tools
   # patient agent gets a compact answer (see agent_search_payload): the label named no action and gave the model a reason to doubt
   # the filter and to hand the conversation over, and the flag next to the instruction "choose the best match" told it to ask the
   # patient to confirm a name.
-  def formatted_search_payload(result, filters)
-    sole = sole_match?(result, filters)
+  def formatted_search_payload(result, filters, original_query: nil)
+    sole = sole_match?(result, filters, original_query: original_query)
     status = search_status(result, filters, sole)
     instruction = instruction_for(status, result, sole) || service_filter_instruction(filters, result)
     return agent_search_payload(result, status, instruction) if agent_scope?
@@ -139,19 +138,26 @@ class Captain::Tools::Account::SearchSchedulingResourcesService < Captain::Tools
   # customer is told its exact name in the booking confirmation. The search finds a word anywhere inside a name, so every word
   # of the request must also stand as a whole word of the name (and of the specialty unless only names were searched),
   # numbers in the same order: "Асланов" is not "Асланова", and "Кабинет 2" is not "Кабинет 12".
-  def sole_match?(result, filters)
-    row = result[:resources].first
-    return false unless filters[:query].present? && result[:total_count] == 1 && row && row[:active] == true
-    return false if Scheduling::SearchText.truncated?(filters[:query])
+  def sole_match?(result, filters, original_query: nil)
+    check_query = original_query.to_s.presence || filters[:query]
+    row = single_active_resource(result)
+    return false unless check_query.present? && row
+    return false if Scheduling::SearchText.truncated?(check_query)
 
     text = [row[:name], (row[:specialty] unless filters[:search_by] == 'name')].compact_blank.join(' ')
-    Scheduling::SearchText.request_covered?(Scheduling::SearchText.normalize(filters[:query]),
+    Scheduling::SearchText.request_covered?(Scheduling::SearchText.normalize(check_query),
                                             [Scheduling::SearchText.normalize(text, max_length: nil)])
+  end
+
+  def single_active_resource(result)
+    row = result[:resources].first
+    row if result[:total_count] == 1 && row && row[:active] == true
   end
 
   def instruction_for(status, result, sole)
     return SINGLE_MATCH_INSTRUCTION if status == 'candidate' && sole
     return unless status == 'ambiguous'
+    return PARTIAL_TOKEN_FALLBACK_INSTRUCTION if result[:partial_token_fallback]
 
     result[:exact_name_matches].to_i > 1 ? SAME_NAME_INSTRUCTION : NAME_DIFFERS_INSTRUCTION
   end

@@ -24,16 +24,118 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   private
 
+  HUMAN_REPLY_AGGREGATION_WINDOW = Captain::ShadowTraining::CaptureService::HUMAN_REPLY_AGGREGATION_WINDOW
+  MAX_AGGREGATED_FOLLOWUPS = 10
+  MAX_AGGREGATED_REPLY_CHARS = 32_000
+
   def ready_run?(run_id)
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    @run && !skip_unstarted_non_evaluable_human_reply? && !prefetch_pending_or_unusable? &&
+    return false unless @run
+    return false if skip_legacy_unconfigured_pending_input!
+    return false unless eligible_before_aggregation?
+
+    return false unless aggregate_human_reply!
+
+    !skip_unstarted_non_evaluable_human_reply? && !prefetch_pending_or_unusable? &&
       !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+  end
+
+  def skip_legacy_unconfigured_pending_input!
+    return false unless @run.status == 'pending_input' && @run.error_code == 'draft_author_unknown'
+    return false if @run.snapshot.to_h['agent_contexts'].present?
+
+    @run.with_lock do
+      return false unless @run.status == 'pending_input' && @run.error_code == 'draft_author_unknown'
+
+      @run.update!(status: 'skipped', error_code: 'no_assistant_configured')
+    end
+    true
+  end
+
+  def eligible_before_aggregation?
+    return true unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+    return true if permitted?
+
+    @run.with_lock do
+      return true unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+      @run.update!(status: 'skipped', error_code: 'no_longer_eligible')
+    end
+    false
+  end
+
+  # Admins frequently split one WhatsApp answer across several rapid messages ("Здравствуйте" ->
+  # "Приём 12 000" -> "Есть 10:00"). Aggregate consecutive outgoing human messages within the
+  # 2-minute window before the next inbound patient message so the judge sees the full answer.
+  def aggregate_human_reply!
+    return true unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+    return true unless @run.human_message && @run.conversation
+
+    combined = aggregated_human_reply_text
+    return true if combined.blank? || combined == @run.human_reply
+
+    persist_aggregated_human_reply!(combined)
+  end
+
+  def persist_aggregated_human_reply!(combined)
+    persisted = true
+    ActiveRecord::Base.transaction do
+      Contact.where(account_id: @run.account_id, id: @run.conversation&.contact_id).lock.first
+      @run.lock!
+      next unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+      if permitted?
+        @run.update!(human_reply: combined)
+      else
+        @run.update!(status: 'skipped', error_code: 'no_longer_eligible')
+        persisted = false
+      end
+    end
+    persisted
+  end
+
+  def aggregated_human_reply_text
+    anchor = @run.human_message
+    followups = consecutive_human_followups(anchor)
+    return nil if followups.empty?
+
+    parts = [anchor.content.to_s.strip, *followups.map { |msg| msg.content.to_s.strip }].reject(&:blank?)
+    scope = Captain::ShadowTraining::DataScope
+    redacted_parts = scope.with(@run) { parts.map { |part| scope.redact_payload(part) } }
+    bounded_aggregated_reply(redacted_parts)
+  end
+
+  def bounded_aggregated_reply(parts)
+    joined = parts.join("\n")
+    return joined if joined.length <= MAX_AGGREGATED_REPLY_CHARS
+
+    separator = "\n...\n"
+    head_budget = (MAX_AGGREGATED_REPLY_CHARS - separator.length) / 2
+    tail_budget = MAX_AGGREGATED_REPLY_CHARS - separator.length - head_budget
+    "#{joined.first(head_budget)}#{separator}#{joined.last(tail_budget)}"
+  end
+
+  def consecutive_human_followups(anchor)
+    followup_messages_scope(anchor).reorder(:created_at, :id).limit(MAX_AGGREGATED_FOLLOWUPS * 2).select do |candidate|
+      candidate.conversation = @run.conversation
+      Captain::ShadowTraining::Eligibility.human_reply?(candidate) &&
+        !Captain::ShadowTraining::Prefilter.auto_greeting_reply?(candidate.content)
+    end.first(MAX_AGGREGATED_FOLLOWUPS)
+  end
+
+  def followup_messages_scope(anchor)
+    base = @run.conversation.messages.where(account_id: @run.account_id).without_imported_history
+               .where('(created_at, id) > (?, ?)', anchor.created_at, anchor.id)
+    next_inbound = base.where(message_type: :incoming, sender_type: 'Contact', private: false).reorder(:created_at, :id).first
+    scope = Captain::ShadowTraining::Eligibility.human_replies_scope(base)
+                                                .where('created_at <= ?', anchor.created_at + HUMAN_REPLY_AGGREGATION_WINDOW)
+    next_inbound ? scope.where('(created_at, id) < (?, ?)', next_inbound.created_at, next_inbound.id) : scope
   end
 
   def skip_unstarted_non_evaluable_human_reply?
     return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
 
-    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply, include_short_ack: true)
     return false if reason.blank?
 
     @run.with_lock do
@@ -122,11 +224,15 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def usable_prefetch?(record, inbound)
-    return false unless record && record['status'] == 'draft'
+    return false unless record&.dig('status') == 'draft' && !non_agent_task_draft?(record)
 
     record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id] &&
       record.dig('result', 'message').present? &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @run.human_message)
+  end
+
+  def non_agent_task_draft?(record)
+    record['engine'].present? && record['engine'].to_s != 'agent' && record.dig('result', 'agent', 'id').blank?
   end
 
   def backfill_background_draft_timestamp!
@@ -228,13 +334,22 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   def ready_for_actual_comparison?
     return false if skip_non_evaluable_human_reply!
     return update_owned!(status: 'skipped', error_code: 'non_substantive') && false unless semantic_substantive?
-    return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') && false if @run.shadow_reply.present? && @run.assistant.nil?
+    return handle_missing_draft_author! if @run.shadow_reply.present? && @run.assistant.nil?
 
     native_draft_ready?
   end
 
+  def handle_missing_draft_author!
+    if @run.snapshot.to_h['agent_contexts'].blank?
+      update_owned!(status: 'skipped', error_code: 'no_assistant_configured')
+    else
+      update_owned!(status: 'pending_input', error_code: 'draft_author_unknown')
+    end
+    false
+  end
+
   def skip_non_evaluable_human_reply!
-    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply, include_short_ack: true)
     return false if reason.blank?
 
     update_owned!(status: 'skipped', error_code: reason)

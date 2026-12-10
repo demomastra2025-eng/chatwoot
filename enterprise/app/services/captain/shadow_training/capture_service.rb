@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class Captain::ShadowTraining::CaptureService
+  HUMAN_REPLY_AGGREGATION_WINDOW = 2.minutes
+
   def self.call(message, refreshed: false)
     new(message, refreshed: refreshed).call
   end
@@ -25,7 +27,7 @@ class Captain::ShadowTraining::CaptureService
     return unless eligible_turn?(account)
 
     run = capture(Captain::ShadowTraining::SamplingPolicy.new(account))
-    Captain::ShadowTraining::RunJob.perform_later(run.id) if run&.status == 'queued'
+    enqueue_run(run) if run&.status == 'queued'
     run
   end
 
@@ -186,12 +188,21 @@ class Captain::ShadowTraining::CaptureService
     record
   end
 
+  def enqueue_run(run)
+    Captain::ShadowTraining::RunJob.set(wait: HUMAN_REPLY_AGGREGATION_WINDOW).perform_later(run.id)
+  end
+
   def draft_matches?(record, inbound)
     return false unless record && record['status'] == 'draft'
+    return false if non_agent_draft?(record)
 
     record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@message.account_id, @message.conversation_id, inbound.id] &&
       record.dig('result', 'message').present? &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @message)
+  end
+
+  def non_agent_draft?(record)
+    record['engine'].present? && record['engine'].to_s != 'agent' && record.dig('result', 'agent', 'id').blank?
   end
 
   def messages

@@ -20,7 +20,7 @@ class Captain::ShadowTraining::Run < ApplicationRecord
   validates :human_reply, length: { maximum: 150_000 }
   validate :same_account, on: :create
   validate :assistant_account
-  attr_readonly :account_id, :conversation_id, :user_id, :inbound_message_id, :human_message_id, :snapshot, :human_reply
+  attr_readonly :account_id, :conversation_id, :user_id, :inbound_message_id, :human_message_id, :snapshot
 
   def source_owned?
     records_owned? && operator_owned? && inbound_owned?
@@ -39,7 +39,7 @@ class Captain::ShadowTraining::Run < ApplicationRecord
   private
 
   def evidence_changed?
-    new_record? || will_save_change_to_shadow_reply? || will_save_change_to_comparison?
+    new_record? || will_save_change_to_shadow_reply? || will_save_change_to_comparison? || will_save_change_to_human_reply?
   end
 
   def redact_evidence
@@ -47,10 +47,8 @@ class Captain::ShadowTraining::Run < ApplicationRecord
     scope.with(self) do
       self.shadow_reply = scope.reply_text(shadow_reply) if will_save_change_to_shadow_reply?
       self.comparison = scope.redact_payload(comparison) if will_save_change_to_comparison?
-      if new_record?
-        self.human_reply = scope.redact_payload(human_reply)
-        self.snapshot = scope.redact_snapshot(snapshot)
-      end
+      self.human_reply = scope.redact_payload(human_reply) if new_record? || will_save_change_to_human_reply?
+      self.snapshot = scope.redact_snapshot(snapshot) if new_record?
     end
   end
 

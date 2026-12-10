@@ -62,7 +62,7 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
   BOOKING_CONFIRMATION = /(?<![[:alpha:]])(?:
     (?:сіз\s+(?:сәтті\s+)?|сиз\s+(?:сатти\s+)?)?жазылды[ңн]ыз(?:дар)?(?![[:alpha:]])(?!\s*(?:ба|бе|ма|ме|\?))|
     жазба(?:ңыз|ныз)?\s+(?:сәтті\s+|сатти\s+)?расталды(?![[:alpha:]])|
-    (?:сізді|сизди)\s+[^!?\n]{0,80}(?<![[:alpha:]])жазды[қк](?![[:alpha:]])|
+    (?:сізді|сизди)\s+[^!?\n]{0,80}(?<![[:alpha:]])(?:жазды[қк]|тіркеп\s+қойдым|тиркеп\s+койдым|тіркеді[мк]|тиркеди[мк])(?![[:alpha:]])|
     қабылдауға\s+жазылды[ңн]ыз(?![[:alpha:]])|
     вы\s+(?:успешно\s+)?записаны(?![[:alpha:]])(?!\s*\?)|
     записаны\s*(?:[✅✔☑👍!.]|\z)|
@@ -77,7 +77,7 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     (?:сіз\s+(?:сәтті\s+)?|сиз\s+(?:сатти\s+)?)?жазылды[ңн]ыз(?:дар)?|
     жазба(?:ңыз|ныз)?\s+(?:сәтті\s+|сатти\s+)?расталды|
     қабылдауға\s+жазылды[ңн]ыз|
-    сізді|сизди|жазды[қк]|
+    сізді|сизди|жазды[қк]|тіркеп\s+қойдым|тиркеп\s+койдым|тіркеді[мк]|тиркеди[мк]|
     вы\s+(?:успешно\s+)?записаны|записаны|
     (?:я\s+|мы\s+)?записал[аи]?\s+(?:вас|реб[её]нка|пациента)|
     (?:ваша\s+)?запись\s+(?:успешно\s+)?(?:подтверждена|оформлена|создана)|
@@ -122,10 +122,10 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     \d+(?:-?(?:й|я|ші|шы))?\s*(?:каб(?:инет\p{L}*|\.)?|этаж|қабат\p{L}*)
   )(?![[:alpha:]])/ix
   BOOKING_DATE_TIME_CLAUSE = %r{(?<!\d)(?:
-    \d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?(?:-?(?:ге|ға|ке|қа|на|не|де|да|те|та))?|
-    \d{1,2}[:.]\d{2}(?:\s*(?:am|pm))?(?:-?(?:ге|ға|ке|қа|де|да|те|та))?(?:\s*[-–—]\s*\d{1,2}[:.]\d{2}(?:\s*(?:am|pm))?)?
+    \d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?(?:\s*-?\s*(?:ге|ға|ке|қа|на|не|де|да|те|та))?|
+    \d{1,2}[:.]\d{2}(?:\s*(?:am|pm))?(?:\s*-?\s*(?:ге|ға|ке|қа|де|да|те|та))?(?:\s*[-–—]\s*\d{1,2}[:.]\d{2}(?:\s*(?:am|pm))?)?
   )(?!\d)|(?<![[:alpha:]])(?:
-    сегодня|завтра|послезавтра|бүгін|ертең|бүрсігүні|today|tomorrow|
+    сегодня|завтра|послезавтра|бүгін(?:гі)?|ертең(?:гі)?|ертен(?:ги)?|бүрсігүні|today|tomorrow|
     понедельник\p{L}*|вторник\p{L}*|сред[уеа]|четверг\p{L}*|пятниц[уеа]|суббот[уеа]|воскресень\p{L}*|
     пн|вт|ср|чт|пт|сб|вс|
     дүйсенбі\p{L}*|сейсенбі\p{L}*|сәрсенбі\p{L}*|бейсенбі\p{L}*|жұма\p{L}*|сенбі\p{L}*|жексенбі\p{L}*|
@@ -204,6 +204,15 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
     AUTO_GREETING_SALUTATION,
     AUTO_TEMPLATE_CONNECTOR
   ].freeze
+  SHORT_HUMAN_ACK_PHRASE = /(?:
+    хорошо|отлично|ладно|понял[аи]?|я\s+вас\s+понял[аи]?|принят[оа]?|договорились|
+    ок(?:ей)?|окей|пожалуйста|
+    жақсы|жаксы|жарайды|түсіндім|тусиндим|қабылданды|кабылданды|келістік|келистик|
+    ok(?:ay)?|got\s+it|understood|noted|alright|all\s+right|
+    #{THANKS_PHRASE}
+  )/ix
+  SHORT_HUMAN_ACK_REPLY = /\A(?:(?:#{AUTO_GREETING_SALUTATION}[\s,!.]*)?#{SHORT_HUMAN_ACK_PHRASE})#{TRAILING_ACK}/ix
+
   BOOKING_DETAIL_CLAUSES = [
     BOOKING_CONFIRMATION_CORE,
     AUTO_GREETING_SALUTATION,
@@ -229,17 +238,32 @@ class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
       contextual_trivial_text?(body)
     end
 
-    def skip_human_reply?(message, text = nil)
-      human_reply_skip_reason(message, text).present?
+    def skip_human_reply?(message, text = nil, include_short_ack: false)
+      human_reply_skip_reason(message, text, include_short_ack: include_short_ack).present?
     end
 
-    def human_reply_skip_reason(message, text = nil)
-      body = (text.nil? ? message&.content : text).to_s.strip
+    def human_reply_skip_reason(message, text = nil, include_short_ack: false)
+      body = extract_body(message, text)
       return nil if body.blank?
       return 'auto_greeting_reply' if auto_greeting_reply?(body)
       return 'booking_confirmation_reply' if booking_confirmation_reply?(body)
 
-      nil
+      'short_non_substantive_human_reply' if include_short_ack && short_non_substantive_human_reply?(body)
+    end
+
+    def extract_body(message, text)
+      (text.nil? ? message&.content : text).to_s.strip
+    end
+
+    # Pure greetings, punctuation/emoji-only replies (e.g. "+", "👍"), or bare acknowledgments
+    # ("Да", "Хорошо", "Я вас поняла") after consecutive-message aggregation carry no verifiable
+    # clinical facts and otherwise inflate false `uncertain` verdicts. Never skips "Нет"/"Жоқ"/"No".
+    def short_non_substantive_human_reply?(text)
+      body = text.to_s.strip
+      return false if body.blank? || body.match?(/[?？\d]/)
+      return true if non_alphanumeric?(body)
+
+      body.match?(PURE_GREETING) || body.match?(SHORT_HUMAN_ACK_REPLY)
     end
 
     def booking_confirmation_reply?(text)

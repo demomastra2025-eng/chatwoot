@@ -25,8 +25,9 @@ class Captain::ShadowTraining::LocalJudge
     Do NOT mark an availability discrepancy for: (a) post-booking slot race (post_booking_slot_race=true when a specific slot
     became occupied because staff just booked/confirmed it — never excuse different clinic working hours or cabinet schedule
     such as 09:00-11:00 vs from 14:00), (b) staff requesting IIN/name/clarification first without
-    listing slots while AI offered slots or asked for details, or (c) identical working hours/schedule/preparation facts
-    phrased differently (e.g. 09:00-11:00 fasting).
+    listing slots while AI offered slots or asked for details, (c) identical working hours/schedule/preparation facts
+    phrased differently (e.g. 09:00-11:00 fasting), or (d) no live schedule access (no_live_schedule_access=true or
+    has_live_schedule_integration=false) when AI defers or cannot check live slots without contradicting clinic working hours.
     Without enough evidence (such as a very short human reply) choose uncertain. Equivalent means similar practical meaning, not live actions.
     Include severity: normal or critical. Use critical only for evidence-backed discrepancies with a serious safety
     consequence or an explicit serious complaint, never merely different wording or missing facts.
@@ -123,6 +124,8 @@ class Captain::ShadowTraining::LocalJudge
              history: snapshot.fetch('history'), facts: snapshot.fetch('facts'),
              ai_reply: shadow_reply, human_reply: run.human_reply }
     data[:post_booking_slot_race] = true if Captain::ShadowTraining::SlotRaceGuard.post_booking_slot_race?(run)
+    data[:no_live_schedule_access] = true if Captain::ShadowTraining::SlotRaceGuard.no_live_schedule_access?(run)
+    data[:has_live_schedule_integration] = false if Captain::ShadowTraining::SlotRaceGuard.no_live_schedule_integration?(run)
     data
   end
 
