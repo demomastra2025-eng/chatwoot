@@ -4,6 +4,7 @@
 class Captain::ReplySuggestion::BackgroundDraft
   CACHE_VERSION = 'v3'
   MAX_AGE = 6.hours
+  SHADOW_STORAGE_TTL = 18.hours
   CALENDAR = [Captain::Assistant, Captain::AssistantResponse, Captain::Document, Captain::DocumentChunk,
               Captain::KnowledgeGrant, Captain::KnowledgeNode, Captain::KnowledgeEdge, Captain::Scenario, Captain::Skill,
               Captain::CustomTool, Captain::McpServer,
@@ -99,7 +100,7 @@ class Captain::ReplySuggestion::BackgroundDraft
     effective_user = user || resolve_user(record['user_id'])
     stamp_value = history_stamp || self.history_stamp(conversation, user: effective_user, require_user_authorization: effective_user.present?)
     payload = { 'record' => record, 'calendar' => calendar, 'last_message_id' => last_message_id, 'history_stamp' => stamp_value }
-    saved = Redis::Alfred.set(key(conversation, record['user_id']), JSON.generate(payload), ex: MAX_AGE.to_i)
+    saved = Redis::Alfred.set(key(conversation, record['user_id']), JSON.generate(payload), ex: SHADOW_STORAGE_TTL.to_i)
     discard_unused_actions(record) if saved
     saved
   end
