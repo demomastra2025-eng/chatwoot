@@ -2378,3 +2378,39 @@ it('shows the loaded board after closing the URL create form while contacts are 
   expect(board.props('deals')).toEqual([expect.objectContaining({ id: 1 })]);
   expect(board.element.closest('.invisible')).toBeNull();
 });
+
+it('sends include_archived=true and keeps both active and archived deals when include archived is enabled', async () => {
+  const activeDeal = { ...deal(1), archivedAt: null };
+  const archivedDeal = { ...deal(2), archivedAt: '2026-09-05T10:00:00Z' };
+  const { state } = await mountPage();
+
+  state.currentPresentation = 'list';
+  state.filters.archived = true;
+  CrmDealsAPI.get
+    .mockReset()
+    .mockResolvedValue(
+      response(
+        [activeDeal, archivedDeal],
+        boardMeta({ count: 2, total_count: 2 })
+      )
+    );
+
+  await state.loadDeals();
+
+  expect(CrmDealsAPI.get).toHaveBeenCalledWith(
+    expect.objectContaining({
+      include_archived: true,
+    })
+  );
+  expect(CrmDealsAPI.get.mock.calls[0][0].archived).toBeUndefined();
+  expect(state.dealMatchesCurrentFilters(activeDeal)).toBe(true);
+  expect(state.dealMatchesCurrentFilters(archivedDeal)).toBe(true);
+
+  state.selectedDealIds = [activeDeal.id];
+  expect(state.allSelectedDealsArchived).toBe(false);
+  state.selectedDealIds = [archivedDeal.id];
+  expect(state.allSelectedDealsArchived).toBe(true);
+
+  state.filters.archived = false;
+  expect(state.dealMatchesCurrentFilters(archivedDeal)).toBe(false);
+});

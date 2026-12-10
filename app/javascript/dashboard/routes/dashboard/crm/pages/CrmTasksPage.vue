@@ -1618,7 +1618,7 @@ const taskMatchesRealtimeFilters = task => {
   if (filters.activityType && task.activityType !== filters.activityType) {
     return false;
   }
-  if (Boolean(task.archivedAt) !== effectiveArchivedFilter()) return false;
+  if (task.archivedAt && !effectiveArchivedFilter()) return false;
   if (
     filters.assigneeId &&
     Number(task.assigneeId) !== Number(filters.assigneeId)
@@ -2021,7 +2021,7 @@ const toggleArchived = async task => {
 const buildTaskQuery = () =>
   compactPayload({
     activity_type: filters.activityType || undefined,
-    archived: effectiveArchivedFilter(),
+    include_archived: effectiveArchivedFilter(),
     assignee_id: filters.assigneeId || undefined,
     custom_attribute_filters: customFieldFilters.value,
     deal_id: filters.dealId || undefined,

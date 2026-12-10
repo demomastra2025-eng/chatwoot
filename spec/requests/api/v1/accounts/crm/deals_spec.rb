@@ -1592,4 +1592,32 @@ RSpec.describe 'CRM Deals API', type: :request do
       end.not_to change(Message.where(account: account, message_type: :outgoing), :count)
     end
   end
+
+  describe 'archived and include_archived filtering' do
+    it 'returns kept and archived deals for include_archived=true while preserving archived=true' do
+      pipeline = create(:crm_pipeline, account: account)
+      stage = create(:crm_stage, account: account, pipeline: pipeline)
+      kept_deal = create(:crm_deal, account: account, pipeline: pipeline, stage: stage, title: 'Kept deal')
+      archived_deal = create(
+        :crm_deal,
+        account: account,
+        pipeline: pipeline,
+        stage: stage,
+        title: 'Archived deal',
+        archived_at: 1.hour.ago
+      )
+
+      get path, params: { pipeline_id: pipeline.id }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(kept_deal.id)
+
+      get path, params: { pipeline_id: pipeline.id, include_archived: true }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(kept_deal.id, archived_deal.id)
+
+      get path, params: { pipeline_id: pipeline.id, archived: true }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').pluck('id')).to contain_exactly(archived_deal.id)
+    end
+  end
 end

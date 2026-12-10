@@ -1078,7 +1078,7 @@ describe.each(['page', 'panel'])('%s task concurrency', kind => {
       expect(
         CrmTasksAPI.get.mock.calls.every(
           ([params]) =>
-            params.task_state === 'active' && params.archived === false
+            params.task_state === 'active' && params.include_archived === false
         )
       ).toBe(true);
       expect(state.tasks.map(task => task.id)).toEqual([initialTask.id]);
@@ -2641,5 +2641,43 @@ describe('task page centered modal', () => {
     expect(fields.props('contactOptions')).toEqual([
       { value: 22, label: 'Beta Contact' },
     ]);
+  });
+
+  it('sends include_archived=true and keeps both active and archived tasks in list view', async () => {
+    const { state } = await mountEditor('page');
+    state.currentPresentation = 'list';
+    state.filters.taskState = 'all';
+    state.filters.archived = true;
+    CrmTasksAPI.get.mockReset().mockResolvedValue(response([]));
+
+    await state.loadTasks();
+
+    expect(CrmTasksAPI.get).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include_archived: true,
+        task_state: 'all',
+      })
+    );
+    expect(CrmTasksAPI.get.mock.calls[0][0].archived).toBeUndefined();
+    expect(
+      state.taskMatchesRealtimeFilters({
+        ...structuredClone(initialTask),
+        archivedAt: null,
+      })
+    ).toBe(true);
+    expect(
+      state.taskMatchesRealtimeFilters({
+        ...structuredClone(initialTask),
+        archivedAt: '2026-09-05T10:00:00Z',
+      })
+    ).toBe(true);
+
+    state.filters.archived = false;
+    expect(
+      state.taskMatchesRealtimeFilters({
+        ...structuredClone(initialTask),
+        archivedAt: '2026-09-05T10:00:00Z',
+      })
+    ).toBe(false);
   });
 });

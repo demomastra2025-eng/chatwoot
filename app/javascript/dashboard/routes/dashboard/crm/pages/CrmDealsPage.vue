@@ -1238,8 +1238,18 @@ const handleBulkOwnerApply = async () => {
   await executeBulkDealAction('assign_owner', { owner_id: ownerId });
 };
 
+const allSelectedDealsArchived = computed(() => {
+  if (!selectedDealIds.value.length) return false;
+  const dealsById = new Map(deals.value.map(deal => [Number(deal.id), deal]));
+  return selectedDealIds.value.every(id =>
+    Boolean(dealsById.get(Number(id))?.archivedAt)
+  );
+});
+
 const handleBulkArchive = async () => {
-  await executeBulkDealAction(filters.archived ? 'unarchive' : 'archive');
+  await executeBulkDealAction(
+    allSelectedDealsArchived.value ? 'unarchive' : 'archive'
+  );
 };
 
 const handleBulkDelete = async () => {
@@ -2941,7 +2951,7 @@ const buildDealsFetchParams = page => {
 
   return compactPayload({
     ai_only: filters.aiOnly || undefined,
-    archived: filters.archived,
+    include_archived: filters.archived,
     board: isBoard || undefined,
     board_sort: isBoard ? boardSort.key : undefined,
     board_sort_directions: isBoard ? { ...boardSortDirections } : undefined,
@@ -3178,7 +3188,7 @@ const dealMatchesCurrentFilters = deal => {
   ) {
     return null;
   }
-  if (Boolean(deal.archivedAt) !== Boolean(filters.archived)) return false;
+  if (deal.archivedAt && !filters.archived) return false;
   if (filters.aiOnly && deal.dialogStatus !== 'pending') return false;
 
   const matchesId = (filterValue, dealValue) => {
@@ -4807,7 +4817,9 @@ watch(
                 color="slate"
                 variant="faded"
                 icon="i-lucide-archive"
-                :label="filters.archived ? 'Разархивировать' : 'В архив'"
+                :label="
+                  allSelectedDealsArchived ? 'Разархивировать' : 'В архив'
+                "
                 data-test="bulk-archive-btn"
                 :disabled="isBulkActionSubmitting"
                 @click="handleBulkArchive"
