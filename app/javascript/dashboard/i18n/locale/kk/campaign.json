@@ -240,8 +240,8 @@
         "LIVE_CHAT_DESCRIPTION": "Проактивные кампании для сайта и live chat теперь находятся на той же странице, без отдельного режима."
       },
       "EMPTY_STATE": {
-        "TITLE": "Нет доступных кампаний",
-        "SUBTITLE": "Запустите кампанию из inbox'ов SMS, WhatsApp, Email, Telegram Personal, VK, LINE, Facebook, Instagram или WhatsApp Web. Нажмите 'Создать кампанию', чтобы начать."
+        "TITLE": "Қолжетімді жіберілімдер жоқ",
+        "SUBTITLE": "SMS, WhatsApp, Email, Telegram (жеке), VK, LINE, Facebook, Instagram немесе WhatsApp Web арналары арқылы жіберілімді іске қосыңыз. Бастау үшін «Жаппай жіберілім» батырмасын басыңыз."
       },
       "CARD": {
         "RESUME_CAMPAIGN": "Жіберілімді жалғастыру",

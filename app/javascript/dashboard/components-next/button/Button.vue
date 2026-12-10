@@ -112,7 +112,7 @@ const STYLE_CONFIG = {
     },
     brand: {
       solid:
-        'bg-n-brand text-n-brand-contrast hover:enabled:brightness-110 focus-visible:brightness-110 outline-transparent',
+        'bg-n-brand dark:bg-n-violet-9 text-n-brand-contrast hover:enabled:brightness-110 focus-visible:brightness-110 outline-transparent',
       faded:
         'bg-n-brand/10 text-n-brand hover:enabled:bg-n-brand/20 focus-visible:bg-n-brand/20 outline-transparent',
       outline: 'text-n-brand outline-n-brand',
