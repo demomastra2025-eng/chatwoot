@@ -3,7 +3,7 @@
 <html class="w-full <%= auth_page_scrollable ? 'auth-page-scrollable' : 'h-full overflow-hidden' %>">
   <head>
     <title><%= GlobalConfig.get('INSTALLATION_NAME')['INSTALLATION_NAME'].presence || 'Customer Support' %></title>
-    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, user-scalable=0"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover"/>
     <% if @global_config['DISPLAY_MANIFEST'] %>
       <% installation_title = @global_config['INSTALLATION_NAME'].presence || 'Customer Support' %>
       <% meta_description = "#{installation_title} это решение для поддержки клиентов, которое помогает компаниям взаимодействовать с клиентами через Messenger, Twitter, Telegram и WhatsApp. Просто подключите свои каналы и общайтесь с клиентами из одного места. Легко добавляйте новых операторов в систему и поручайте им вести и решать вопросы клиентов. #{installation_title} кроме того, система предоставляет отчеты в режиме реального времени для оценки эффективности работы вашей команды, готовые шаблоны ответов для быстрого реагирования на часто задаваемые вопросы, а также личные заметки, позволяющие операторам обмениваться информацией между собой." %>
@@ -12,6 +12,10 @@
       <meta name="msapplication-TileColor" content="#1A1A1A">
       <meta name="msapplication-TileImage" content="/ms-icon-144x144.png">
       <meta name="theme-color" content="#1A1A1A">
+      <meta name="apple-mobile-web-app-capable" content="yes">
+      <meta name="mobile-web-app-capable" content="yes">
+      <meta name="apple-mobile-web-app-status-bar-style" content="default">
+      <meta name="apple-mobile-web-app-title" content="<%= installation_title %>">
       <meta name="description" content="<%= meta_description %>">
       <meta property="og:type" content="website">
       <meta property="og:title" content="<%= installation_title %>">

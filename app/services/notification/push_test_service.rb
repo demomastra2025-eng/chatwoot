@@ -125,7 +125,8 @@ class Notification::PushTestService
     {
       message: JSON.generate(
         title: resolved_title,
-        tag: "super_admin_test_#{Time.zone.now.to_i}",
+        body: resolved_body,
+        tag: "push_test_#{Time.zone.now.to_i}",
         url: ENV.fetch('FRONTEND_URL', DEFAULT_FRONTEND_URL)
       ),
       endpoint: subscription.subscription_attributes['endpoint'],

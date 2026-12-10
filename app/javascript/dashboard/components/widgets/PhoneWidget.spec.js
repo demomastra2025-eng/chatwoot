@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { reactive as vueReactive, ref } from 'vue';
+import { routeLocationKey } from 'vue-router';
 import { createPinia, setActivePinia } from 'pinia';
 import { usePhoneWidgetStore } from 'dashboard/stores/phoneWidget';
 import { useWhatsappCallsStore } from 'dashboard/stores/whatsappCalls';
@@ -2015,5 +2016,75 @@ describe('PhoneWidget', () => {
         wrapper.find('[data-testid="phone-widget-whatsapp-calls"]').exists()
       ).toBe(false);
     });
+  });
+
+  it('auto-opens mobile panel on incoming call at 390 px and lifts collapsed pill on conversation routes', async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      const mockRoute = vueReactive({
+        name: 'inbox_conversation',
+        params: { conversation_id: '42' },
+      });
+      const wrapper = mount(PhoneWidget, {
+        global: {
+          provide: {
+            [routeLocationKey]: mockRoute,
+          },
+          stubs: {
+            FloatingCallWidget: true,
+            WhatsappCallWidget: true,
+            VoiceCallButton: true,
+            ComboBox: true,
+            Select: true,
+            Input: true,
+            Button: true,
+          },
+        },
+      });
+      await flushPromises();
+
+      const widget = wrapper.get('[data-testid="phone-widget"]');
+      expect(widget.classes()).toContain('bottom-4');
+      expect(widget.attributes('style')).toContain('4.75rem');
+      expect(
+        wrapper.find('[data-testid="phone-widget-mobile-status-dot"]').exists()
+      ).toBe(true);
+      expect(
+        wrapper.get('[data-testid="phone-widget-panel"]').element.style.display
+      ).toBe('none');
+
+      // Incoming call arrives -> mobile panel opens automatically so Answer/Decline are immediately visible
+      callsState.incomingCalls = [
+        {
+          callSid: 'sip-mobile-in-1',
+          callDirection: 'inbound',
+          status: 'ringing',
+        },
+      ];
+      callsState.hasIncomingCall = true;
+      await flushPromises();
+
+      expect(
+        wrapper.find('[data-testid="phone-widget-mobile-pill"]').exists()
+      ).toBe(false);
+      expect(
+        wrapper.get('[data-testid="phone-widget-panel"]').element.style.display
+      ).not.toBe('none');
+    } finally {
+      callsState.incomingCalls = [];
+      callsState.hasIncomingCall = false;
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      });
+      window.dispatchEvent(new Event('resize'));
+    }
   });
 });

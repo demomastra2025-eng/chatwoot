@@ -860,7 +860,9 @@ Rails.application.routes.draw do
         end
       end
 
-      resource :notification_subscriptions, only: [:create, :destroy]
+      resource :notification_subscriptions, only: [:create, :destroy] do
+        post :test, action: :test_push
+      end
 
       namespace :owner_finance do
         resource :dashboard, only: [:show]

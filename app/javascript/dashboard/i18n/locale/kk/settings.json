@@ -282,7 +282,21 @@
           "APPOINTMENT_ASSIGNED": "An appointment is assigned to you",
           "DEAL_ASSIGNED": "A deal is assigned to you"
         },
-        "BROWSER_PERMISSION": "Enable push notifications for your browser so you’re able to receive them"
+        "BROWSER_PERMISSION": "Enable push notifications for your browser so you’re able to receive them",
+        "PHONE_PUSH_TITLE": "Телефондағы хабарландырулар",
+        "PHONE_PUSH_DESCRIPTION": "Жаңа диалогтар, атап өтулер және қоңыраулар туралы push-хабарландыруларды телефонда немесе браузерде алыңыз.",
+        "PHONE_PUSH_ENABLED": "Бұл құрылғыда хабарландырулар қосулы.",
+        "PHONE_PUSH_DENIED": "Хабарландырулар браузер немесе құрылғы баптауларында бұғатталған.",
+        "PHONE_PUSH_UNSUPPORTED": "Бұл браузер push-хабарландыруларды қолдамайды.",
+        "PHONE_PUSH_IOS_REQUIRED": "iPhone-да push-хабарландыруларды қосу үшін OneLink-ті «Басты экранға» қосыңыз.",
+        "PHONE_PUSH_IOS_HINT": "iPhone-да: «Бөлісу» → «Басты экранға» батырмасын басып, OneLink-ті басты экраннан ашып, хабарландыруларды қосыңыз.",
+        "PHONE_PUSH_ENABLE_SUCCESS": "Құрылғыдағы хабарландырулар қосылды",
+        "PHONE_PUSH_DISABLE_SUCCESS": "Құрылғыдағы хабарландырулар өшірілді",
+        "PHONE_PUSH_DENIED_ALERT": "Браузер немесе құрылғы баптауларында хабарландыруларға рұқсат беріп, қайта көріңіз.",
+        "PHONE_PUSH_ERROR_ALERT": "Push-хабарландыруларды қосу мүмкін болмады. Браузер баптауларын тексеріп, қайта көріңіз.",
+        "PHONE_PUSH_TEST_BUTTON": "Тест пуш жіберу",
+        "PHONE_PUSH_TEST_SENT": "Тест хабарландыру осы құрылғыға жіберілді",
+        "PHONE_PUSH_TEST_ERROR": "Тест хабарландыруды жіберу мүмкін болмады. Қайта көріңіз."
       },
       "API": {
         "UPDATE_SUCCESS": "Your notification preferences are updated successfully",

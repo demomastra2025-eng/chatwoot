@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
+import { routeLocationKey } from 'vue-router';
 import { useWindowSize } from '@vueuse/core';
 import { useI18n } from 'vue-i18n';
 import { useAlert } from 'dashboard/composables';
@@ -78,6 +79,37 @@ const isExpanded = ref(false);
 const mobileOpen = ref(false);
 const { width: viewportWidth } = useWindowSize();
 const mobileDocked = computed(() => viewportWidth.value < 640);
+const route = inject(routeLocationKey, null);
+const CONVERSATION_ROUTES = [
+  'inbox_conversation',
+  'conversation_through_inbox',
+  'conversations_through_label',
+  'team_conversations_through_label',
+  'conversations_through_team',
+  'conversations_through_folders',
+  'conversation_through_mentions',
+  'conversation_through_unattended',
+  'inbox_view_conversation',
+  'communication_thread_conversation',
+  'communication_thread_contact',
+];
+const isConversationRoute = computed(() => {
+  if (!route) return false;
+  return (
+    CONVERSATION_ROUTES.includes(route.name) ||
+    Boolean(
+      route.params?.conversation_id ||
+        route.params?.conversationId ||
+        route.params?.communication_thread_id
+    )
+  );
+});
+const mobileWidgetStyle = computed(() => ({
+  bottom:
+    !mobileOpen.value && isConversationRoute.value
+      ? 'calc(4.75rem + env(safe-area-inset-bottom, 0px))'
+      : 'calc(1rem + env(safe-area-inset-bottom, 0px))',
+}));
 const isBootstrapping = ref(false);
 const hasBootstrapped = ref(false);
 const sipSessions = ref([]);
@@ -711,6 +743,14 @@ watch(hasCallActivity, active => {
 watch(incomingCallKeys, (keys, previousKeys = []) => {
   if (keys.some(key => !previousKeys.includes(key))) {
     phoneWidgetStore.setCallDismissed(false);
+    if (mobileDocked.value) {
+      mobileOpen.value = true;
+    }
+  }
+});
+watch(hasOwnCall, (active, previousActive) => {
+  if (active && !previousActive && mobileDocked.value) {
+    mobileOpen.value = true;
   }
 });
 // The phone grows and shrinks between the dialer, the keypad and call cards;
@@ -874,19 +914,34 @@ onUnmounted(() => {
         ? 'ltr:right-4 rtl:left-4 bottom-4'
         : ['w-[336px]', !position && 'ltr:right-4 rtl:left-4 top-16']
     "
-    :style="mobileDocked ? undefined : positionStyle"
+    :style="mobileDocked ? mobileWidgetStyle : positionStyle"
     :data-state="callState"
     data-testid="phone-widget"
   >
     <button
       v-if="mobileDocked && !mobileOpen"
       type="button"
-      class="flex items-center gap-2 rounded-full border border-n-strong bg-n-solid-2 px-4 py-2 text-sm font-medium text-n-slate-12 shadow-xl"
+      class="flex items-center gap-2 rounded-full border bg-n-solid-2 px-4 py-2 text-sm font-medium text-n-slate-12 shadow-xl"
+      :class="
+        hasOwnCall
+          ? 'border-n-teal-9 ring-2 ring-n-teal-9/30'
+          : 'border-n-strong'
+      "
       :aria-label="t('PHONE_WIDGET.EXPAND')"
       :aria-expanded="false"
       data-testid="phone-widget-mobile-pill"
       @click="mobileOpen = true"
     >
+      <span
+        class="size-2 shrink-0 rounded-full"
+        :class="[
+          statusColor,
+          (callState === 'incoming' || callState === 'active') &&
+            'animate-pulse',
+        ]"
+        data-testid="phone-widget-mobile-status-dot"
+        aria-hidden="true"
+      />
       <i class="i-lucide-phone" aria-hidden="true" />
       {{ t('PHONE_WIDGET.TITLE') }}
     </button>
@@ -895,7 +950,7 @@ onUnmounted(() => {
       class="flex flex-col overflow-hidden rounded-xl border border-n-strong bg-n-solid-2 text-n-slate-12 shadow-xl"
       :class="
         mobileDocked
-          ? 'w-[336px] max-w-[calc(100vw-2rem)] max-h-[min(50vh,420px)]'
+          ? 'w-[calc(100vw-1.5rem)] max-w-[366px] max-h-[min(72dvh,540px)]'
           : position
             ? 'max-h-[calc(100vh-1rem)]'
             : 'max-h-[calc(100vh-5rem)]'
@@ -904,8 +959,12 @@ onUnmounted(() => {
       data-testid="phone-widget-panel"
     >
       <header
-        class="flex shrink-0 touch-none select-none items-center gap-1.5 border-b border-n-weak px-4 py-3"
-        :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+        class="flex shrink-0 touch-none select-none items-center gap-1.5 border-b border-n-weak"
+        :class="
+          mobileDocked
+            ? 'px-3 py-2.5'
+            : ['px-4 py-3', isDragging ? 'cursor-grabbing' : 'cursor-grab']
+        "
         data-testid="phone-widget-drag-handle"
         @pointerdown="!mobileDocked && startDrag($event)"
       >

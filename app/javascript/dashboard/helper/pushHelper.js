@@ -1,16 +1,76 @@
 /* eslint-disable no-console */
 import NotificationSubscriptions from '../api/notificationSubscription';
 import auth from '../api/auth';
-import { useAlert } from 'dashboard/composables';
+
+export const isIOSDevice = (nav = window.navigator) => {
+  if (!nav) return false;
+  const ua = nav.userAgent || '';
+  const platform = nav.platform || '';
+  const maxTouchPoints = nav.maxTouchPoints || 0;
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (platform === 'MacIntel' && maxTouchPoints > 1)
+  );
+};
+
+export const isStandalonePWA = (win = window, nav = window.navigator) => {
+  if (!win && !nav) return false;
+  const mediaStandalone = Boolean(
+    win?.matchMedia && win.matchMedia('(display-mode: standalone)').matches
+  );
+  const iosStandalone = Boolean(nav?.standalone === true);
+  return mediaStandalone || iosStandalone;
+};
+
+export const isIOSBrowserRequiringInstall = (
+  win = window,
+  nav = window.navigator
+) => isIOSDevice(nav) && !isStandalonePWA(win, nav);
+
+export const getVapidPublicKey = (win = window) =>
+  win?.onelinkConfig?.vapidPublicKey ||
+  win?.chatwootConfig?.vapidPublicKey ||
+  null;
+
+export const getPushSupportState = (win = window, nav = window.navigator) => {
+  if (isIOSBrowserRequiringInstall(win, nav)) {
+    return 'ios_install_required';
+  }
+  if (
+    !nav ||
+    !('serviceWorker' in nav) ||
+    !win ||
+    !('PushManager' in win) ||
+    !('Notification' in win) ||
+    !getVapidPublicKey(win)
+  ) {
+    return 'unsupported';
+  }
+  if (win.Notification.permission === 'denied') {
+    return 'denied';
+  }
+  return 'ready';
+};
+
+export const ensureServiceWorkerRegistration = async () => {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return null;
+  }
+
+  let registration = await navigator.serviceWorker.getRegistration('/sw.js');
+  if (!registration) {
+    registration = await navigator.serviceWorker.register('/sw.js');
+  }
+  const readyRegistration = await navigator.serviceWorker.ready;
+  return readyRegistration || registration;
+};
 
 export const verifyServiceWorkerExistence = (callback = () => {}) => {
   if (!('serviceWorker' in navigator)) {
-    // Service Worker isn't supported on this browser, disable or hide UI.
     return;
   }
 
   if (!('PushManager' in window)) {
-    // Push isn't supported on this browser, disable or hide UI.
     return;
   }
 
@@ -18,7 +78,6 @@ export const verifyServiceWorkerExistence = (callback = () => {}) => {
     .register('/sw.js')
     .then(registration => callback(registration))
     .catch(registrationError => {
-      // eslint-disable-next-line
       console.log('SW registration failed: ', registrationError);
     });
 };
@@ -50,43 +109,115 @@ export const sendRegistrationToServer = subscription => {
       getPushSubscriptionPayload(subscription)
     );
   }
-  return null;
+  return Promise.resolve(null);
 };
 
-export const registerSubscription = (onSuccess = () => {}) => {
-  if (!window.chatwootConfig.vapidPublicKey) {
-    return;
+export const getCurrentPushSubscription = async () => {
+  try {
+    const registration = await ensureServiceWorkerRegistration();
+    if (!registration?.pushManager) return null;
+    return await registration.pushManager.getSubscription();
+  } catch (error) {
+    console.log('Failed to read push subscription:', error);
+    return null;
   }
-  navigator.serviceWorker.ready
-    .then(serviceWorkerRegistration =>
-      serviceWorkerRegistration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: window.chatwootConfig.vapidPublicKey,
-      })
-    )
-    .then(sendRegistrationToServer)
-    .then(() => {
-      onSuccess();
-    })
-    .catch(error => {
-      // eslint-disable-next-line no-console
-      console.error('Push subscription registration failed:', error);
-      useAlert('This browser does not support desktop notification');
-    });
 };
 
-export const requestPushPermissions = ({ onSuccess }) => {
-  if (!('Notification' in window)) {
-    // eslint-disable-next-line no-console
-    console.warn('Notification is not supported');
-    useAlert('This browser does not support desktop notification');
-  } else if (Notification.permission === 'granted') {
-    registerSubscription(onSuccess);
-  } else if (Notification.permission !== 'denied') {
-    Notification.requestPermission(permission => {
-      if (permission === 'granted') {
-        registerSubscription(onSuccess);
+export const registerSubscription = async (
+  onSuccess = () => {},
+  onError = null
+) => {
+  const vapidPublicKey = getVapidPublicKey();
+  if (!vapidPublicKey) {
+    onError?.(new Error('missing_vapid_key'));
+    return null;
+  }
+
+  try {
+    const serviceWorkerRegistration = await ensureServiceWorkerRegistration();
+    if (!serviceWorkerRegistration?.pushManager) {
+      throw new Error('push_manager_unavailable');
+    }
+
+    let subscription =
+      await serviceWorkerRegistration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await serviceWorkerRegistration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: vapidPublicKey,
+      });
+    }
+
+    await sendRegistrationToServer(subscription);
+    onSuccess(subscription);
+    return subscription;
+  } catch (error) {
+    console.error('Push subscription registration failed:', error);
+    onError?.(error);
+    return null;
+  }
+};
+
+export const unregisterSubscription = async () => {
+  if (!('serviceWorker' in navigator)) return null;
+
+  try {
+    const registration =
+      (await navigator.serviceWorker.getRegistration('/sw.js')) ||
+      (await navigator.serviceWorker.ready);
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (!subscription) return null;
+
+    const { endpoint } = subscription;
+    await subscription.unsubscribe();
+    if (endpoint && auth.hasAuthCookie()) {
+      try {
+        await NotificationSubscriptions.destroyByEndpoint(endpoint);
+      } catch (apiError) {
+        console.warn('Failed to remove push subscription on server:', apiError);
       }
-    });
+    }
+    return endpoint;
+  } catch (error) {
+    console.error('Push subscription unsubscribe failed:', error);
+    throw error;
+  }
+};
+
+export const requestPushPermissions = async ({
+  onSuccess = () => {},
+  onDenied = () => {},
+  onError = () => {},
+} = {}) => {
+  if (
+    !('Notification' in window) ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    console.warn('Notification is not supported');
+    onError(new Error('unsupported'));
+    return null;
+  }
+
+  if (Notification.permission === 'granted') {
+    return registerSubscription(onSuccess, onError);
+  }
+
+  if (Notification.permission === 'denied') {
+    onDenied('denied');
+    return null;
+  }
+
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') {
+      return registerSubscription(onSuccess, onError);
+    }
+    onDenied(permission);
+    return null;
+  } catch (error) {
+    console.error('Notification permission request failed:', error);
+    onError(error);
+    return null;
   }
 };

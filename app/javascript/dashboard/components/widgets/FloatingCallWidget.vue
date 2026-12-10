@@ -1196,6 +1196,11 @@ onUnmounted(stopElapsedTimer);
             ? 'flex flex-col divide-y divide-n-weak border-b border-n-weak'
             : 'fixed ltr:right-4 rtl:left-4 bottom-4 z-50 flex flex-col gap-2 w-[320px] sm:w-[340px] max-w-[calc(100vw-2rem)]'
         "
+        :style="
+          props.embedded
+            ? undefined
+            : { bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }
+        "
         :data-testid="props.embedded ? 'phone-widget-calls' : 'floating-calls'"
       >
         <div

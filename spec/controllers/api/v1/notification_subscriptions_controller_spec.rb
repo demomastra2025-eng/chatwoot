@@ -123,6 +123,75 @@ RSpec.describe 'Notifications Subscriptions API', type: :request do
         expect(response).to have_http_status(:success)
         expect(other_subscription.reload).to be_present
       end
+
+      it 'deletes current user browser_push subscription by endpoint' do
+        own = create(:notification_subscription,
+                     subscription_type: 'browser_push',
+                     identifier: 'https://web.push.apple.com/own',
+                     subscription_attributes: { endpoint: 'https://web.push.apple.com/own', p256dh: 'k', auth: 'a' },
+                     user: agent)
+
+        delete '/api/v1/notification_subscriptions',
+               params: { endpoint: 'https://web.push.apple.com/own' },
+               headers: agent.create_new_auth_token,
+               as: :json
+
+        expect(response).to have_http_status(:success)
+        expect { own.reload }.to raise_exception(ActiveRecord::RecordNotFound)
+      end
+
+      it 'does not delete another user browser_push subscription by endpoint' do
+        other = create(:notification_subscription,
+                       subscription_type: 'browser_push',
+                       identifier: 'https://web.push.apple.com/other',
+                       subscription_attributes: { endpoint: 'https://web.push.apple.com/other', p256dh: 'k', auth: 'a' },
+                       user: create(:user))
+
+        delete '/api/v1/notification_subscriptions',
+               params: { endpoint: 'https://web.push.apple.com/other' },
+               headers: agent.create_new_auth_token,
+               as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(other.reload).to be_present
+      end
+    end
+  end
+
+  describe 'POST /api/v1/notification_subscriptions/test' do
+    let(:agent) { create(:user, account: account, role: :agent) }
+
+    it 'returns unauthorized for unauthenticated requests' do
+      post '/api/v1/notification_subscriptions/test'
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it 'returns 422 when user has no matching browser push subscription' do
+      post '/api/v1/notification_subscriptions/test',
+           params: { endpoint: 'https://web.push.apple.com/missing' },
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it 'sends a test push to the current user browser subscription' do
+      sub = create(:notification_subscription,
+                   subscription_type: 'browser_push',
+                   identifier: 'https://web.push.apple.com/device-1',
+                   subscription_attributes: { endpoint: 'https://web.push.apple.com/device-1', p256dh: 'k', auth: 'a' },
+                   user: agent)
+      fake_service = instance_double(Notification::PushTestService, perform: [{ id: sub.id, status: :success, message: 'OK' }])
+      allow(Notification::PushTestService).to receive(:new).with(user: agent, subscription_ids: [sub.id]).and_return(fake_service)
+
+      post '/api/v1/notification_subscriptions/test',
+           params: { endpoint: 'https://web.push.apple.com/device-1' },
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body['sent']).to be(true)
+      expect(response.parsed_body['results'].first['id']).to eq(sub.id)
     end
   end
 end

@@ -23,6 +23,7 @@ class Notification::PushNotificationService
   def push_message
     {
       title: notification.push_message_title,
+      body: notification.try(:push_message_body).to_s,
       tag: "#{notification.notification_type}_#{notification.conversation_display_id}_#{notification.id}",
       url: push_url
     }
@@ -55,6 +56,13 @@ class Notification::PushNotificationService
     false
   end
 
+  def vapid_subject
+    base = ENV.fetch('FRONTEND_URL', nil).presence || ENV.fetch('INSTALLATION_URL', nil).presence
+    return base if base&.match?(%r{\A(?:https?://|mailto:)}i)
+
+    'https://app.one-link.kz'
+  end
+
   def can_send_browser_push?(subscription)
     VapidService.public_key && subscription.browser_push?
   end
@@ -66,7 +74,7 @@ class Notification::PushNotificationService
       p256dh: subscription.subscription_attributes['p256dh'],
       auth: subscription.subscription_attributes['auth'],
       vapid: {
-        subject: push_url,
+        subject: vapid_subject,
         public_key: VapidService.public_key,
         private_key: VapidService.private_key
       },

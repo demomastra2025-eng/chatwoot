@@ -294,7 +294,21 @@
         "TELEGRAM_TOKEN_HELP": "Откройте Telegram-бота, отправьте /start, затем отправьте токен доступа из профиля OneLink.",
         "TELEGRAM_OPEN_BOT": "Открыть бота",
         "TELEGRAM_CONNECTED": "Telegram подключён",
-        "TELEGRAM_DISCONNECTED": "Telegram отключён"
+        "TELEGRAM_DISCONNECTED": "Telegram отключён",
+        "PHONE_PUSH_TITLE": "Уведомления на телефоне",
+        "PHONE_PUSH_DESCRIPTION": "Получайте push-уведомления о новых диалогах, упоминаниях и звонках на телефоне или в браузере.",
+        "PHONE_PUSH_ENABLED": "Уведомления включены на этом устройстве.",
+        "PHONE_PUSH_DENIED": "Уведомления заблокированы в настройках браузера или устройства.",
+        "PHONE_PUSH_UNSUPPORTED": "Этот браузер не поддерживает push-уведомления.",
+        "PHONE_PUSH_IOS_REQUIRED": "Для iPhone установите OneLink на экран «Домой», чтобы включить push-уведомления.",
+        "PHONE_PUSH_IOS_HINT": "На iPhone: нажмите «Поделиться» → «На экран «Домой»», откройте OneLink с экрана «Домой» и включите уведомления.",
+        "PHONE_PUSH_ENABLE_SUCCESS": "Уведомления на устройстве включены",
+        "PHONE_PUSH_DISABLE_SUCCESS": "Уведомления на устройстве отключены",
+        "PHONE_PUSH_DENIED_ALERT": "Разрешите уведомления в настройках браузера или устройства, затем попробуйте снова.",
+        "PHONE_PUSH_ERROR_ALERT": "Не удалось включить push-уведомления. Проверьте настройки браузера и попробуйте снова.",
+        "PHONE_PUSH_TEST_BUTTON": "Отправить тестовый пуш",
+        "PHONE_PUSH_TEST_SENT": "Тестовое уведомление отправлено на это устройство",
+        "PHONE_PUSH_TEST_ERROR": "Не удалось отправить тестовое уведомление. Проверьте подключение и попробуйте снова."
       },
       "API": {
         "UPDATE_SUCCESS": "Настройки уведомлений сохранены",

@@ -7,6 +7,6 @@ RSpec.describe 'Installation manifest' do
     expect(response).to have_http_status(:ok)
     expect(response.media_type).to eq('application/json')
     expect(response.parsed_body).to include('name' => 'Example Service', 'short_name' => 'Example Service', 'start_url' => '/')
-    expect(response.parsed_body['icons'].size).to eq(6)
+    expect(response.parsed_body['icons'].size).to eq(7)
   end
 end

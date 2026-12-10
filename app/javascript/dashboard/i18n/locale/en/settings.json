@@ -294,7 +294,21 @@
         "TELEGRAM_TOKEN_HELP": "Open the Telegram bot, send /start, then send your OneLink profile access token.",
         "TELEGRAM_OPEN_BOT": "Open bot",
         "TELEGRAM_CONNECTED": "Telegram is connected",
-        "TELEGRAM_DISCONNECTED": "Telegram is disconnected"
+        "TELEGRAM_DISCONNECTED": "Telegram is disconnected",
+        "PHONE_PUSH_TITLE": "Phone notifications",
+        "PHONE_PUSH_DESCRIPTION": "Receive push notifications for new conversations, mentions, and calls on your phone or browser.",
+        "PHONE_PUSH_ENABLED": "Notifications are enabled on this device.",
+        "PHONE_PUSH_DENIED": "Notifications are blocked in your browser or device settings.",
+        "PHONE_PUSH_UNSUPPORTED": "This browser does not support push notifications.",
+        "PHONE_PUSH_IOS_REQUIRED": "On iPhone, add OneLink to your Home Screen to enable push notifications.",
+        "PHONE_PUSH_IOS_HINT": "On iPhone: tap Share → Add to Home Screen, open OneLink from your Home Screen, and turn on notifications.",
+        "PHONE_PUSH_ENABLE_SUCCESS": "Device notifications enabled",
+        "PHONE_PUSH_DISABLE_SUCCESS": "Device notifications disabled",
+        "PHONE_PUSH_DENIED_ALERT": "Allow notifications in your browser or device settings, then try again.",
+        "PHONE_PUSH_ERROR_ALERT": "Could not enable push notifications. Check your browser settings and try again.",
+        "PHONE_PUSH_TEST_BUTTON": "Send test push",
+        "PHONE_PUSH_TEST_SENT": "Test notification sent to this device",
+        "PHONE_PUSH_TEST_ERROR": "Could not send test notification. Please try again."
       },
       "API": {
         "UPDATE_SUCCESS": "Your notification preferences are updated successfully",

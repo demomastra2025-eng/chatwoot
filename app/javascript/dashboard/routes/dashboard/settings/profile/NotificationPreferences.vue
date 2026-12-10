@@ -3,10 +3,14 @@ import { mapGetters } from 'vuex';
 import { useAlert } from 'dashboard/composables';
 import TableHeaderCell from 'dashboard/components/widgets/TableHeaderCell.vue';
 import CheckBox from 'v3/components/Form/CheckBox.vue';
+import NotificationSubscriptions from 'dashboard/api/notificationSubscription';
 import {
+  getCurrentPushSubscription,
+  getPushSupportState,
   hasPushPermissions,
+  isIOSBrowserRequiringInstall,
   requestPushPermissions,
-  verifyServiceWorkerExistence,
+  unregisterSubscription,
 } from 'dashboard/helper/pushHelper.js';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import ToggleSwitch from 'dashboard/components-next/switch/Switch.vue';
@@ -31,6 +35,9 @@ export default {
       telegramPendingFlag: '',
       enableAudioAlerts: false,
       hasEnabledPushPermissions: false,
+      pushSupportState: 'ready',
+      isUpdatingPush: false,
+      isSendingTestPush: false,
       notificationTypes: NOTIFICATION_TYPES,
       notificationChannels: NOTIFICATION_CHANNELS,
     };
@@ -46,7 +53,43 @@ export default {
       isFeatureEnabledonAccount: 'accounts/isFeatureEnabledonAccount',
     }),
     hasPushAPISupport() {
-      return !!('Notification' in window);
+      return this.pushSupportState !== 'unsupported';
+    },
+    showIOSInstallHint() {
+      return (
+        this.pushSupportState === 'ios_install_required' ||
+        isIOSBrowserRequiringInstall()
+      );
+    },
+    isPushToggleDisabled() {
+      return (
+        this.isUpdatingPush ||
+        this.pushSupportState === 'unsupported' ||
+        this.pushSupportState === 'ios_install_required'
+      );
+    },
+    phonePushStatusText() {
+      if (this.hasEnabledPushPermissions) {
+        return this.$t(
+          'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ENABLED'
+        );
+      }
+      if (this.pushSupportState === 'ios_install_required') {
+        return this.$t(
+          'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_IOS_REQUIRED'
+        );
+      }
+      if (this.pushSupportState === 'denied') {
+        return this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DENIED');
+      }
+      if (this.pushSupportState === 'unsupported') {
+        return this.$t(
+          'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_UNSUPPORTED'
+        );
+      }
+      return this.$t(
+        'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DESCRIPTION'
+      );
     },
     isSLAEnabled() {
       return this.isFeatureEnabledonAccount(this.accountId, FEATURE_FLAGS.SLA);
@@ -112,9 +155,7 @@ export default {
     },
   },
   mounted() {
-    if (hasPushPermissions()) {
-      this.getPushSubscription();
-    }
+    this.refreshPushState();
     this.$store.dispatch('userNotificationSettings/get');
   },
   methods: {
@@ -128,52 +169,120 @@ export default {
       const selectedFlags = selectedFlagsByType[type] || [];
       return selectedFlags.includes(`${type}_${flagType}`);
     },
-    onRegistrationSuccess() {
-      this.hasEnabledPushPermissions = true;
-    },
-    onRequestPermissions(value) {
-      if (value) {
-        // Enable / re-enable push notifications
-        requestPushPermissions({
-          onSuccess: this.onRegistrationSuccess,
-        });
+    async refreshPushState() {
+      this.pushSupportState = getPushSupportState();
+      if (this.pushSupportState === 'ready' && hasPushPermissions()) {
+        await this.getPushSubscription();
       } else {
-        // Disable push notifications
-        this.disablePushPermissions();
+        this.hasEnabledPushPermissions = false;
       }
     },
-    disablePushPermissions() {
-      verifyServiceWorkerExistence(registration =>
-        registration.pushManager
-          .getSubscription()
-          .then(subscription => {
-            if (subscription) {
-              return subscription.unsubscribe();
-            }
-            return null;
-          })
-          .finally(() => {
-            this.hasEnabledPushPermissions = false;
-          })
-          .catch(() => {
-            // error
-          })
+    onRegistrationSuccess() {
+      this.hasEnabledPushPermissions = true;
+      this.pushSupportState = getPushSupportState();
+      this.isUpdatingPush = false;
+      useAlert(
+        this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ENABLE_SUCCESS')
       );
     },
-    getPushSubscription() {
-      verifyServiceWorkerExistence(registration =>
-        registration.pushManager
-          .getSubscription()
-          .then(subscription => {
-            if (!subscription) {
-              this.hasEnabledPushPermissions = false;
-            } else {
-              this.hasEnabledPushPermissions = true;
-            }
-          })
-          // eslint-disable-next-line no-console
-          .catch(error => console.log(error))
+    onRegistrationDenied() {
+      this.hasEnabledPushPermissions = false;
+      this.pushSupportState = getPushSupportState();
+      this.isUpdatingPush = false;
+      useAlert(
+        this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DENIED_ALERT')
       );
+    },
+    onRegistrationError() {
+      this.hasEnabledPushPermissions = false;
+      this.pushSupportState = getPushSupportState();
+      this.isUpdatingPush = false;
+      useAlert(
+        this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ERROR_ALERT')
+      );
+    },
+    async onRequestPermissions(value) {
+      if (this.isUpdatingPush) return;
+
+      if (value) {
+        this.pushSupportState = getPushSupportState();
+        if (this.pushSupportState === 'ios_install_required') {
+          this.hasEnabledPushPermissions = false;
+          useAlert(
+            this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_IOS_HINT')
+          );
+          return;
+        }
+        if (this.pushSupportState === 'denied') {
+          this.hasEnabledPushPermissions = false;
+          useAlert(
+            this.$t(
+              'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DENIED_ALERT'
+            )
+          );
+          return;
+        }
+        if (this.pushSupportState === 'unsupported') {
+          this.hasEnabledPushPermissions = false;
+          useAlert(
+            this.$t(
+              'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_UNSUPPORTED'
+            )
+          );
+          return;
+        }
+
+        this.isUpdatingPush = true;
+        await requestPushPermissions({
+          onSuccess: this.onRegistrationSuccess,
+          onDenied: this.onRegistrationDenied,
+          onError: this.onRegistrationError,
+        });
+      } else {
+        await this.disablePushPermissions();
+      }
+    },
+    async disablePushPermissions() {
+      this.isUpdatingPush = true;
+      try {
+        await unregisterSubscription();
+        this.hasEnabledPushPermissions = false;
+        this.pushSupportState = getPushSupportState();
+        useAlert(
+          this.$t(
+            'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DISABLE_SUCCESS'
+          )
+        );
+      } catch (error) {
+        this.hasEnabledPushPermissions = false;
+        useAlert(
+          this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ERROR_ALERT')
+        );
+      } finally {
+        this.isUpdatingPush = false;
+      }
+    },
+    async getPushSubscription() {
+      const subscription = await getCurrentPushSubscription();
+      this.hasEnabledPushPermissions = Boolean(subscription);
+    },
+    async sendTestPushNotification() {
+      if (this.isSendingTestPush || !this.hasEnabledPushPermissions) return;
+
+      this.isSendingTestPush = true;
+      try {
+        const subscription = await getCurrentPushSubscription();
+        await NotificationSubscriptions.sendTestPush(subscription?.endpoint);
+        useAlert(
+          this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_SENT')
+        );
+      } catch (error) {
+        useAlert(
+          this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_ERROR')
+        );
+      } finally {
+        this.isSendingTestPush = false;
+      }
     },
     async updateNotificationSettings() {
       try {
@@ -477,22 +586,61 @@ export default {
     </div>
 
     <div
-      class="flex w-full items-center justify-between gap-2 rounded-xl p-4 outline outline-1 -outline-offset-1 outline-n-weak"
+      class="flex w-full flex-col gap-3 rounded-xl p-4 outline outline-1 -outline-offset-1 outline-n-weak"
+      data-testid="phone-push-card"
     >
-      <div class="flex flex-row items-center gap-2">
-        <fluent-icon
-          icon="alert"
-          class="flex-shrink-0 text-n-slate-12"
-          size="18"
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-start gap-2.5 min-w-0">
+          <fluent-icon
+            icon="alert"
+            class="mt-0.5 flex-shrink-0 text-n-slate-12"
+            size="18"
+          />
+          <div class="flex flex-col gap-1 min-w-0">
+            <span class="text-heading-3 text-n-slate-12">
+              {{ $t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TITLE') }}
+            </span>
+            <span
+              class="text-body-main text-n-slate-11"
+              data-testid="phone-push-status"
+            >
+              {{ phonePushStatusText }}
+            </span>
+          </div>
+        </div>
+        <ToggleSwitch
+          v-model="hasEnabledPushPermissions"
+          :disabled="isPushToggleDisabled"
+          data-testid="phone-push-toggle"
+          @change="onRequestPermissions"
         />
-        <span class="text-body-main text-n-slate-12">
-          {{ $t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.BROWSER_PERMISSION') }}
-        </span>
       </div>
-      <ToggleSwitch
-        v-model="hasEnabledPushPermissions"
-        @change="onRequestPermissions"
-      />
+
+      <div
+        v-if="showIOSInstallHint"
+        class="rounded-lg bg-n-alpha-1 px-3 py-2.5 text-xs leading-5 text-n-slate-12"
+        data-testid="phone-push-ios-hint"
+      >
+        {{ $t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_IOS_HINT') }}
+      </div>
+
+      <div
+        v-if="hasEnabledPushPermissions"
+        class="flex flex-wrap items-center gap-2 pt-0.5"
+      >
+        <NextButton
+          type="button"
+          variant="outline"
+          color="slate"
+          size="sm"
+          :is-loading="isSendingTestPush"
+          :label="
+            $t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_BUTTON')
+          "
+          data-testid="phone-push-test-button"
+          @click="sendTestPushNotification"
+        />
+      </div>
     </div>
   </div>
 </template>
