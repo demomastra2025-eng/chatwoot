@@ -9,7 +9,13 @@ class Llm::TaskModelTier
     perplexity/pplx-decider-flash-v1.2
     typesafe/jev-1.14
   ].freeze
-  FAST_ZDR_CHAT_MODEL = 'google/gemini-2.5-flash-lite'
+  FAST_ZDR_CHAT_MODELS = %w[
+    anthropic/claude-haiku-5.5
+    openai/gpt-4o-mini
+    google/gemini-3.1-flash-lite
+    google/gemini-2.5-flash-lite
+  ].freeze
+  FAST_ZDR_CHAT_MODEL = FAST_ZDR_CHAT_MODELS.first
   DISABLED_ENDPOINT_STATUSES = %w[disabled inactive offline unavailable deprecated down].freeze
 
   class << self
@@ -26,7 +32,10 @@ class Llm::TaskModelTier
       pinned = resolved_explicit_slot_model(feature, normalized, account: account) if respect_explicit_slot
       return pinned if pinned.present?
 
-      return FAST_ZDR_CHAT_MODEL if zdr_verified_chat_model?(FAST_ZDR_CHAT_MODEL, feature: normalized, account: account)
+      fast_candidate = FAST_ZDR_CHAT_MODELS.find do |candidate|
+        zdr_verified_chat_model?(candidate, feature: normalized, account: account)
+      end
+      return fast_candidate if fast_candidate.present?
 
       fallback_chat_model(feature, normalized, account: account, respect_explicit_slot: respect_explicit_slot)
     end

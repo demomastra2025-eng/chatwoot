@@ -44,11 +44,13 @@ class Llm::OpenRouterEndpointCatalog
       previous_endpoint_configs = all_previous_endpoint_configs.slice(*ids)
       endpoint_configs = {}
       endpoint_errors = {}
+      zdr_lookup = fetch_zdr_endpoint_lookup(resolved_api_base, resolved_api_key)
 
       ids.each_with_index do |model_id, index|
         endpoint_configs[model_id] = normalize_endpoint_payload(
           model_id,
-          fetch_payload(endpoint_uri(resolved_api_base, model_id)) { |uri| request_for(uri, resolved_api_key) }
+          fetch_payload(endpoint_uri(resolved_api_base, model_id)) { |uri| request_for(uri, resolved_api_key) },
+          zdr_lookup: zdr_lookup
         )
       rescue FetchError => e
         endpoint_errors[model_id] = sanitize_error_message(e)
@@ -228,6 +230,33 @@ class Llm::OpenRouterEndpointCatalog
       URI("#{api_root(api_base)}/models/#{escape_path_segment(author)}/#{escape_path_segment(slug)}/endpoints")
     end
 
+    def zdr_endpoints_uri(api_base)
+      URI("#{api_root(api_base)}/endpoints/zdr")
+    end
+
+    def fetch_zdr_endpoint_lookup(api_base, api_key)
+      payload = fetch_payload(zdr_endpoints_uri(api_base)) { |uri| request_for(uri, api_key) }
+      items = payload.is_a?(Hash) ? payload['data'] : payload
+      return nil unless items.is_a?(Array)
+
+      items.each_with_object(Set.new) do |item, lookup|
+        next unless item.is_a?(Hash)
+
+        key = zdr_endpoint_key(item['model_id'], item)
+        lookup.add(key) if key.present?
+      end
+    rescue StandardError
+      nil
+    end
+
+    def zdr_endpoint_key(model_id, endpoint)
+      canonical = Llm::Models.canonical_model_name(model_id).to_s.strip.downcase
+      identifier = (endpoint['tag'].to_s.presence || endpoint['name'].to_s.presence).to_s.strip.downcase
+      return if canonical.blank? || identifier.blank?
+
+      [canonical, identifier]
+    end
+
     def api_root(api_base)
       api_base.to_s.chomp('/').delete_suffix('/endpoints').delete_suffix('/models')
     end
@@ -272,13 +301,13 @@ class Llm::OpenRouterEndpointCatalog
       nil
     end
 
-    def normalize_endpoint_payload(model_id, payload)
+    def normalize_endpoint_payload(model_id, payload, zdr_lookup: nil)
       data = payload.is_a?(Hash) ? payload['data'] : nil
       root = data.is_a?(Hash) ? data : payload
       endpoints = root.is_a?(Hash) ? root['endpoints'] : nil
       raise FetchError, 'OpenRouter endpoints API response is missing endpoints array.' unless endpoints.is_a?(Array)
 
-      normalized_endpoints = endpoints.filter_map { |endpoint| normalize_endpoint(endpoint) }
+      normalized_endpoints = endpoints.filter_map { |endpoint| normalize_endpoint(endpoint, model_id: model_id, zdr_lookup: zdr_lookup) }
       {
         'model_id' => model_id,
         'endpoint_count' => normalized_endpoints.count,
@@ -288,7 +317,7 @@ class Llm::OpenRouterEndpointCatalog
       }
     end
 
-    def normalize_endpoint(endpoint)
+    def normalize_endpoint(endpoint, model_id: nil, zdr_lookup: nil)
       return unless endpoint.is_a?(Hash)
 
       supported_parameters = Array(endpoint['supported_parameters']).map(&:to_s).uniq
@@ -310,9 +339,19 @@ class Llm::OpenRouterEndpointCatalog
         'throughput_tokens_per_second' => numeric_value(endpoint['throughput_tokens_per_second'] || endpoint['throughput']),
         'uptime_last_30m' => numeric_value(endpoint['uptime_last_30m'] || endpoint['uptime']),
         'data_collection' => endpoint['data_collection'].to_s.presence,
-        'zdr' => boolean_value(endpoint['zdr'] || endpoint['zero_data_retention']),
+        'zdr' => resolve_endpoint_zdr(model_id, endpoint, zdr_lookup),
         'raw_payload' => endpoint.deep_stringify_keys
       }.compact
+    end
+
+    def resolve_endpoint_zdr(model_id, endpoint, zdr_lookup)
+      raw_explicit = endpoint.key?('zdr') ? endpoint['zdr'] : endpoint['zero_data_retention']
+      explicit = boolean_value(raw_explicit)
+      return explicit unless explicit.nil?
+      return nil if zdr_lookup.nil?
+
+      key = zdr_endpoint_key(model_id, endpoint)
+      key.present? ? zdr_lookup.include?(key) : false
     end
 
     def endpoint_provider_key(endpoint)

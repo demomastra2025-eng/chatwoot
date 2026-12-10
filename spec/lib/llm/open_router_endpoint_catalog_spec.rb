@@ -59,19 +59,30 @@ RSpec.describe Llm::OpenRouterEndpointCatalog do
     described_class.instance_variable_set(:@cached_endpoint_configs_loaded, nil)
     Llm::ModelEndpointEntry.delete_all if defined?(Llm::ModelEndpointEntry)
     InstallationConfig.where(name: described_class::INSTALLATION_CONFIG_KEY).delete_all
+    stub_request(:get, 'https://openrouter.ai/api/v1/endpoints/zdr')
+      .to_return(status: 200, body: { data: [] }.to_json, headers: { 'Content-Type' => 'application/json' })
   end
 
-describe '.endpoint_configs' do
-  it 'reuses persisted endpoint configs across repeated lookups via Rails.cache' do
-    allow(described_class).to receive(:load_db_endpoint_configs).and_return('example/model' => { 'model_id' => 'example/model' })
-
-    2.times { described_class.send(:db_endpoint_configs) }
-
-    expect(described_class).to have_received(:load_db_endpoint_configs).once
+  after do
+    described_class.instance_variable_set(:@last_endpoint_configs, nil)
+    described_class.instance_variable_set(:@last_refreshed_at, nil)
+    described_class.instance_variable_set(:@last_refresh_error, nil)
+    described_class.instance_variable_set(:@cached_endpoint_configs, nil)
+    described_class.instance_variable_set(:@cached_endpoint_configs_refresh_marker, nil)
+    described_class.instance_variable_set(:@cached_endpoint_configs_loaded, nil)
   end
-end
 
-describe '.refresh!' do
+  describe '.endpoint_configs' do
+    it 'reuses persisted endpoint configs across repeated lookups via Rails.cache' do
+      allow(described_class).to receive(:load_db_endpoint_configs).and_return('example/model' => { 'model_id' => 'example/model' })
+
+      2.times { described_class.send(:db_endpoint_configs) }
+
+      expect(described_class).to have_received(:load_db_endpoint_configs).once
+    end
+  end
+
+  describe '.refresh!' do
     it 'fetches and persists endpoint metadata for selected OpenRouter models' do
       stub_request(:get, endpoint_url)
         .with(headers: { 'Authorization' => 'Bearer [REDACTED]' })
@@ -452,6 +463,35 @@ describe '.refresh!' do
         described_class.refresh!(model_ids: ['openai/gpt-4'], api_key: '[REDACTED]')
       end.to raise_error(described_class::FetchError, /missing endpoints array/)
       expect(described_class.endpoint_metadata('openai/gpt-4')).to include('endpoint_count' => 1)
+    end
+
+    it 'populates zdr flags from OpenRouter /endpoints/zdr when per-model endpoints omit zdr' do
+      haiku_url = 'https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints'
+      zdr_url = 'https://openrouter.ai/api/v1/endpoints/zdr'
+      haiku_response = {
+        data: {
+          id: 'anthropic/claude-haiku-5.5',
+          endpoints: [
+            { name: 'Google | anthropic/claude-haiku-5.5', provider_name: 'Google', tag: 'google-vertex/global', status: 0 },
+            { name: 'Anthropic | anthropic/claude-haiku-5.5', provider_name: 'Anthropic', tag: 'anthropic', status: 0 }
+          ]
+        }
+      }
+      zdr_response = {
+        data: [
+          { model_id: 'anthropic/claude-haiku-5.5', provider_name: 'Google', tag: 'google-vertex/global', status: 0 }
+        ]
+      }
+      stub_request(:get, zdr_url)
+        .to_return(status: 200, body: zdr_response.to_json, headers: { 'Content-Type' => 'application/json' })
+      stub_request(:get, haiku_url)
+        .to_return(status: 200, body: haiku_response.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      described_class.refresh!(model_ids: ['anthropic/claude-haiku-5.5'], api_key: '[REDACTED]')
+
+      by_slug = Llm::ModelEndpointEntry.where(model_id: 'anthropic/claude-haiku-5.5').index_by(&:endpoint_slug)
+      expect(by_slug.fetch('google-vertex/global').zdr).to be(true)
+      expect(by_slug.fetch('anthropic').zdr).to be(false)
     end
   end
 end

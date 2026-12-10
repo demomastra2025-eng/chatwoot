@@ -157,6 +157,22 @@ RSpec.describe Llm::TaskModelTier do
       expect(described_class.fast_zdr_chat_model(feature: :council_edit, account: account, respect_explicit_slot: false))
         .to be_nil
     end
+
+    it 'prefers the first ZDR-verified fast chat candidate when gemini-2.5-flash-lite has no ZDR endpoints' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      upsert_installation_config('CAPTAIN_COUNCIL_EDITOR_MODEL', 'openai/gpt-6-luna')
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('anthropic/claude-haiku-5.5').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Google', 'tag' => 'google-vertex/global', 'zdr' => true,
+                            'supported_parameters' => %w[response_format structured_outputs] }] }
+      )
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Google AI Studio', 'zdr' => false }] }
+      )
+
+      expect(described_class.fast_zdr_chat_model(feature: :council_edit, account: account, respect_explicit_slot: false))
+        .to eq('anthropic/claude-haiku-5.5')
+    end
   end
 
   describe '.routine_thinking_options' do
