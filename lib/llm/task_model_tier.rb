@@ -52,6 +52,15 @@ class Llm::TaskModelTier
       nil
     end
 
+    def routine_reasoning_params(model:, account: nil, prefer_none: true)
+      options = routine_thinking_options(model: model, account: account, prefer_none: prefer_none)
+      return options unless options == { effort: 'none' }
+
+      Llm::ModelParameters.for(model, account: account).disabled_reasoning_uses_flag? ? { enabled: false } : options
+    rescue StandardError
+      options
+    end
+
     private
 
     def resolved_explicit_slot_model(feature, normalized, account:)

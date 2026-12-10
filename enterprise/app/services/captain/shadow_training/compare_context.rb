@@ -180,7 +180,7 @@ class Captain::ShadowTraining::CompareContext
         feature: :council_edit, account: conversation.account, conversation: conversation,
         model: model, schema: Captain::ShadowTraining::ExplanationSchema,
         max_tokens: 300, observability_mode: 'metadata_only',
-        reasoning: Llm::TaskModelTier.routine_thinking_options(model: model, account: conversation.account, prefer_none: true),
+        reasoning: Llm::TaskModelTier.routine_reasoning_params(model: model, account: conversation.account, prefer_none: true),
         messages: [
           { role: 'system', content: EXPLANATION_SYSTEM_PROMPT },
           { role: 'user', content: redacted_state.merge(category: raw_category.to_s).to_json }

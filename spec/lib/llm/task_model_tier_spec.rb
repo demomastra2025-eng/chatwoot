@@ -189,6 +189,19 @@ RSpec.describe Llm::TaskModelTier do
     end
   end
 
+  describe '.routine_reasoning_params' do
+    it 'translates effort none to enabled false for flag-disabled OpenRouter models while preserving effort low and nil' do
+      expect(described_class.routine_reasoning_params(model: 'anthropic/claude-haiku-5.5', account: account, prefer_none: true))
+        .to eq({ enabled: false })
+      expect(described_class.routine_reasoning_params(model: 'google/gemini-2.5-flash-lite', account: account, prefer_none: true))
+        .to eq({ enabled: false })
+      expect(described_class.routine_reasoning_params(model: 'google/gemini-3.1-flash-lite', account: account, prefer_none: true))
+        .to eq({ effort: 'low' })
+      expect(described_class.routine_reasoning_params(model: 'openai/gpt-4o-mini', account: account, prefer_none: true))
+        .to be_nil
+    end
+  end
+
   describe 'FeatureProfile ZDR compliance' do
     it 'keeps zero non-ZDR models in language_detection decision_fallback_models' do
       fallbacks = Llm::FeatureProfile::FEATURE_DEFINITIONS.fetch('language_detection').fetch(:decision_fallback_models)

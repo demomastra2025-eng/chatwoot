@@ -492,6 +492,71 @@ RSpec.describe Llm::OpenRouterEndpointCatalog do
       by_slug = Llm::ModelEndpointEntry.where(model_id: 'anthropic/claude-haiku-5.5').index_by(&:endpoint_slug)
       expect(by_slug.fetch('google-vertex/global').zdr).to be(true)
       expect(by_slug.fetch('anthropic').zdr).to be(false)
+      expect(by_slug.fetch('anthropic').to_openrouter_endpoint['zdr']).to be(false)
+    end
+
+    it 'preserves existing zdr flags when /endpoints/zdr fails or returns empty data' do
+      haiku_url = 'https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints'
+      zdr_url = 'https://openrouter.ai/api/v1/endpoints/zdr'
+      haiku_response = {
+        data: {
+          id: 'anthropic/claude-haiku-5.5',
+          endpoints: [
+            { name: 'Google | anthropic/claude-haiku-5.5', provider_name: 'Google', tag: 'google-vertex/global', status: 0 },
+            { name: 'Anthropic | anthropic/claude-haiku-5.5', provider_name: 'Anthropic', tag: 'anthropic', status: 0 }
+          ]
+        }
+      }
+      stub_request(:get, haiku_url)
+        .to_return(status: 200, body: haiku_response.to_json, headers: { 'Content-Type' => 'application/json' })
+      stub_request(:get, zdr_url)
+        .to_return(
+          { status: 200, body: { data: [{ model_id: 'anthropic/claude-haiku-5.5', tag: 'google-vertex/global', status: 0 }] }.to_json,
+            headers: { 'Content-Type' => 'application/json' } },
+          { status: 503, body: 'unavailable' },
+          { status: 200, body: { data: [] }.to_json, headers: { 'Content-Type' => 'application/json' } }
+        )
+
+      described_class.refresh!(model_ids: ['anthropic/claude-haiku-5.5'], api_key: '[REDACTED]')
+      described_class.refresh!(model_ids: ['anthropic/claude-haiku-5.5'], api_key: '[REDACTED]')
+      described_class.refresh!(model_ids: ['anthropic/claude-haiku-5.5'], api_key: '[REDACTED]')
+
+      by_slug = Llm::ModelEndpointEntry.where(model_id: 'anthropic/claude-haiku-5.5').index_by(&:endpoint_slug)
+      expect(by_slug.fetch('google-vertex/global').zdr).to be(true)
+      expect(by_slug.fetch('anthropic').zdr).to be(false)
+    end
+
+    it 'skips inactive /endpoints/zdr entries, matches dated canonical_slugs, and honors zero_data_retention when zdr is nil' do
+      haiku_url = 'https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints'
+      zdr_url = 'https://openrouter.ai/api/v1/endpoints/zdr'
+      haiku_response = {
+        data: {
+          id: 'anthropic/claude-haiku-5.5',
+          canonical_slug: 'anthropic/claude-haiku-5.5-20261007',
+          endpoints: [
+            { name: 'Google | Haiku', provider_name: 'Google', tag: 'google-vertex/global', status: 0 },
+            { name: 'Bedrock | Haiku', provider_name: 'Amazon Bedrock', tag: 'amazon-bedrock', status: 0 },
+            { name: 'Custom | Haiku', provider_name: 'Custom', tag: 'custom', zdr: nil, zero_data_retention: true }
+          ]
+        }
+      }
+      zdr_response = {
+        data: [
+          { model_id: 'anthropic/claude-haiku-5.5-20261007', tag: 'google-vertex/global', status: 0 },
+          { model_id: 'anthropic/claude-haiku-5.5', tag: 'amazon-bedrock', status: -2 }
+        ]
+      }
+      stub_request(:get, zdr_url)
+        .to_return(status: 200, body: zdr_response.to_json, headers: { 'Content-Type' => 'application/json' })
+      stub_request(:get, haiku_url)
+        .to_return(status: 200, body: haiku_response.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      described_class.refresh!(model_ids: ['anthropic/claude-haiku-5.5'], api_key: '[REDACTED]')
+
+      by_slug = Llm::ModelEndpointEntry.where(model_id: 'anthropic/claude-haiku-5.5').index_by(&:endpoint_slug)
+      expect(by_slug.fetch('google-vertex/global').zdr).to be(true)
+      expect(by_slug.fetch('amazon-bedrock').zdr).to be(false)
+      expect(by_slug.fetch('custom').zdr).to be(true)
     end
   end
 end

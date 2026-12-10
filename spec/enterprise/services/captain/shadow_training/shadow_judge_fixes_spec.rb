@@ -209,8 +209,7 @@ RSpec.describe Captain::ShadowTraining do # rubocop:disable RSpec/SpecFilePathFo
       end
       allow(Llm::TaskModelTier).to receive(:fast_zdr_chat_model)
         .with(feature: :council_edit, account: account, respect_explicit_slot: false)
-        .and_return('google/gemini-2.5-flash-lite')
-      allow(Llm::TaskModelTier).to receive(:routine_thinking_options).and_return({ effort: 'none' })
+        .and_return('anthropic/claude-haiku-5.5')
       captured_chat_kwargs = nil
       allow(Llm::Runtime).to receive(:chat) do |**kwargs|
         captured_chat_kwargs = kwargs
@@ -226,7 +225,9 @@ RSpec.describe Captain::ShadowTraining do # rubocop:disable RSpec/SpecFilePathFo
       expect(JSON.generate(captured_state[:facts]).length).to be_between(1, Captain::ShadowTraining::CompareContext::MAX_FACTS_CHARS)
       expect(captured_state[:facts].map { |f| f['ref'] }).to include('service:1', 'price:3', 'faq:5')
       expect(captured_state.to_json).not_to include('900101300123')
-      expect(captured_chat_kwargs).to include(feature: :council_edit, model: 'google/gemini-2.5-flash-lite', max_tokens: 300)
+      expect(captured_chat_kwargs).to include(
+        feature: :council_edit, model: 'anthropic/claude-haiku-5.5', max_tokens: 300, reasoning: { enabled: false }
+      )
       expect(result).to include('verdict' => 'discrepancy', 'category' => 'price')
       expect(result['explanation']).to include('12 000 тг', '9 000 тг')
       expect(result['explanation']).not_to include('900101300123')
@@ -256,7 +257,7 @@ RSpec.describe Captain::ShadowTraining do # rubocop:disable RSpec/SpecFilePathFo
       run = build_compare_run(facts: [])
       allow(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: 'price'))
       allow(Llm::TaskModelTier).to receive(:fast_zdr_chat_model).and_return('google/gemini-2.5-flash-lite')
-      allow(Llm::TaskModelTier).to receive(:routine_thinking_options).and_return({ effort: 'none' })
+      allow(Llm::TaskModelTier).to receive(:routine_reasoning_params).and_return({ enabled: false })
       filler = "#{'деталь ' * 24}[REDACTED_IIN]"
       raw_explanation = "Врач Иванов Иван назвал 9 000 тг для [PII_NAME_DEADBEEF], ИИН [IIN_TOKEN_ABCD123456]. #{filler}"
       allow(Llm::Runtime).to receive(:chat).and_return(
