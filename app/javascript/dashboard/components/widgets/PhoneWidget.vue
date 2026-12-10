@@ -950,7 +950,7 @@ onUnmounted(() => {
       class="flex flex-col overflow-hidden rounded-xl border border-n-strong bg-n-solid-2 text-n-slate-12 shadow-xl"
       :class="
         mobileDocked
-          ? 'w-[calc(100vw-1.5rem)] max-w-[366px] max-h-[min(72dvh,540px)]'
+          ? 'w-[calc(100vw-2rem)] max-w-[358px] max-h-[min(72dvh,540px)]'
           : position
             ? 'max-h-[calc(100vh-1rem)]'
             : 'max-h-[calc(100vh-5rem)]'

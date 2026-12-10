@@ -2,6 +2,13 @@ class Api::V1::NotificationSubscriptionsController < Api::BaseController
   before_action :set_user
 
   def create
+    if browser_push_create_request? && !VapidService.valid_endpoint?(browser_push_create_endpoint)
+      return render json: {
+        error: I18n.t('errors.notification_subscriptions.invalid_endpoint',
+                      default: 'Invalid push subscription endpoint')
+      }, status: :unprocessable_entity
+    end
+
     notification_subscription = NotificationSubscriptionBuilder.new(user: @user, params: notification_subscription_params).perform
 
     render json: notification_subscription
@@ -14,25 +21,37 @@ class Api::V1::NotificationSubscriptionsController < Api::BaseController
   end
 
   def test_push
-    subscriptions = target_browser_subscriptions
-    if subscriptions.empty?
-      return render json: { error: I18n.t('errors.notification_subscriptions.not_found',
-                                          default: 'No active push subscription found on this device') },
-                    status: :unprocessable_entity
-    end
+    endpoint = params[:endpoint].to_s.strip
+    return render_test_push_error(:invalid_endpoint, 'Invalid push subscription endpoint') unless VapidService.valid_endpoint?(endpoint)
 
-    results = Notification::PushTestService.new(
-      user: current_user,
-      subscription_ids: subscriptions.map(&:id)
-    ).perform
+    subscription = find_browser_subscription_by_endpoint(endpoint)
+    return render_test_push_error(:not_found, 'No active push subscription found on this device') if subscription.blank?
 
-    render json: { sent: results.any? { |item| item[:status] == :success }, results: results }
+    results = Notification::PushTestService.new(user: current_user, subscription_ids: [subscription.id]).perform
+    return render json: { sent: true }, status: :ok if results.any? { |item| item[:status] == :success }
+
+    render_test_push_error(:delivery_failed, 'Push delivery failed')
   end
 
   private
 
   def set_user
     @user = current_user
+  end
+
+  def render_test_push_error(key, fallback)
+    render json: {
+      sent: false,
+      error: I18n.t("errors.notification_subscriptions.#{key}", default: fallback)
+    }, status: :unprocessable_entity
+  end
+
+  def browser_push_create_request?
+    notification_subscription_params[:subscription_type].to_s == 'browser_push'
+  end
+
+  def browser_push_create_endpoint
+    notification_subscription_params.dig(:subscription_attributes, :endpoint)
   end
 
   def find_subscription_to_destroy
@@ -44,13 +63,10 @@ class Api::V1::NotificationSubscriptionsController < Api::BaseController
     end
   end
 
-  def target_browser_subscriptions
-    scope = current_user.notification_subscriptions.where(subscription_type: 'browser_push').order(updated_at: :desc)
-    return scope.to_a if params[:endpoint].blank?
-
-    matched = scope.find_by(identifier: params[:endpoint]) ||
-              scope.where("subscription_attributes->>'endpoint' = ?", params[:endpoint]).first
-    matched ? [matched] : []
+  def find_browser_subscription_by_endpoint(endpoint)
+    scope = current_user.notification_subscriptions.where(subscription_type: 'browser_push')
+    scope.find_by(identifier: endpoint) ||
+      scope.where("subscription_attributes->>'endpoint' = ?", endpoint).first
   end
 
   def notification_subscription_params

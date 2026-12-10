@@ -50,6 +50,9 @@ class Notification::PushTestService
   def test_browser_push(subscription)
     return result(subscription, 'browser_push', :skipped, message_for(:vapid_missing)) unless VapidService.public_key
 
+    endpoint = subscription.subscription_attributes['endpoint']
+    return result(subscription, 'browser_push', :failure, 'Invalid push endpoint') unless VapidService.valid_endpoint?(endpoint)
+
     WebPush.payload_send(**browser_push_payload(subscription))
     result(subscription, 'browser_push', :success, message_for(:web_push_accepted))
   rescue StandardError => e
@@ -127,13 +130,13 @@ class Notification::PushTestService
         title: resolved_title,
         body: resolved_body,
         tag: "push_test_#{Time.zone.now.to_i}",
-        url: ENV.fetch('FRONTEND_URL', DEFAULT_FRONTEND_URL)
+        url: VapidService.subject
       ),
       endpoint: subscription.subscription_attributes['endpoint'],
       p256dh: subscription.subscription_attributes['p256dh'],
       auth: subscription.subscription_attributes['auth'],
       vapid: {
-        subject: ENV.fetch('FRONTEND_URL', DEFAULT_FRONTEND_URL),
+        subject: VapidService.subject,
         public_key: VapidService.public_key,
         private_key: VapidService.private_key
       },

@@ -141,14 +141,24 @@ export const registerSubscription = async (
 
     let subscription =
       await serviceWorkerRegistration.pushManager.getSubscription();
+    let createdLocally = false;
     if (!subscription) {
       subscription = await serviceWorkerRegistration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: vapidPublicKey,
       });
+      createdLocally = true;
     }
 
-    await sendRegistrationToServer(subscription);
+    try {
+      await sendRegistrationToServer(subscription);
+    } catch (serverError) {
+      if (createdLocally) {
+        await subscription.unsubscribe().catch(() => {});
+      }
+      throw serverError;
+    }
+
     onSuccess(subscription);
     return subscription;
   } catch (error) {
@@ -169,13 +179,12 @@ export const unregisterSubscription = async () => {
     if (!subscription) return null;
 
     const { endpoint } = subscription;
-    await subscription.unsubscribe();
     if (endpoint && auth.hasAuthCookie()) {
-      try {
-        await NotificationSubscriptions.destroyByEndpoint(endpoint);
-      } catch (apiError) {
-        console.warn('Failed to remove push subscription on server:', apiError);
-      }
+      await NotificationSubscriptions.destroyByEndpoint(endpoint);
+    }
+    const unsubscribed = await subscription.unsubscribe();
+    if (!unsubscribed) {
+      throw new Error('push_unsubscribe_failed');
     }
     return endpoint;
   } catch (error) {

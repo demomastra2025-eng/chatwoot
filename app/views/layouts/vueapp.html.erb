@@ -92,6 +92,16 @@
     <% end %>
     <%= vite_client_tag %>
     <%= vite_javascript_tag @application_pack %>
+    <style>
+      @supports (padding: env(safe-area-inset-top)) {
+        body {
+          padding-top: env(safe-area-inset-top, 0px);
+          padding-left: env(safe-area-inset-left, 0px);
+          padding-right: env(safe-area-inset-right, 0px);
+          box-sizing: border-box;
+        }
+      }
+    </style>
   </head>
   <body class="w-full <%= auth_page_scrollable ? 'auth-page-scrollable' : 'h-full overflow-hidden' %> text-slate-600">
     <div id="app"></div>

@@ -182,4 +182,34 @@ describe('pushHelper', () => {
       'https://fcm.googleapis.com/fcm/send/xyz'
     );
   });
+
+  it('rolls back newly created local push subscription when server registration fails', async () => {
+    const mockSub = makeMockSubscription();
+    const registration = {
+      pushManager: {
+        getSubscription: vi.fn(() => Promise.resolve(null)),
+        subscribe: vi.fn(() => Promise.resolve(mockSub)),
+      },
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(() => Promise.resolve(registration)),
+        register: vi.fn(() => Promise.resolve(registration)),
+        ready: Promise.resolve(registration),
+      },
+    });
+    Object.defineProperty(window, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {},
+    });
+    window.onelinkConfig = { vapidPublicKey: new Uint8Array([4, 5, 6]) };
+    NotificationSubscriptions.create.mockRejectedValueOnce(new Error('500'));
+
+    const onError = vi.fn();
+    await registerSubscription(vi.fn(), onError);
+
+    expect(mockSub.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
 });

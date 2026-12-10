@@ -31,7 +31,7 @@ RSpec.describe Notification::PushTestService do
         user: user,
         identifier: 'browser-endpoint-1',
         subscription_attributes: {
-          'endpoint' => 'https://push.example.test/send/browser-token-tail',
+          'endpoint' => 'https://fcm.googleapis.com/fcm/send/browser-token-tail',
           'p256dh' => 'p256dh-key',
           'auth' => 'auth-token'
         }
@@ -69,7 +69,7 @@ RSpec.describe Notification::PushTestService do
         status: :skipped,
         message: 'Ключи VAPID не настроены'
       )
-      expect(result[:device]).to eq('push.example.test')
+      expect(result[:device]).to eq('fcm.googleapis.com')
       expect(result[:token_tail]).to eq('…n-tail')
       expect(WebPush).not_to have_received(:payload_send)
     end
@@ -83,14 +83,14 @@ RSpec.describe Notification::PushTestService do
 
       expect(WebPush).to have_received(:payload_send).with(
         hash_including(
-          endpoint: 'https://push.example.test/send/browser-token-tail',
+          endpoint: 'https://fcm.googleapis.com/fcm/send/browser-token-tail',
           p256dh: 'p256dh-key',
           auth: 'auth-token',
           vapid: hash_including(public_key: 'public-key', private_key: 'private-key')
         )
       )
       expect(result).to include(type: 'browser_push', status: :success, message: 'Браузерное уведомление принято сервером доставки')
-      expect(result[:device]).to eq('push.example.test')
+      expect(result[:device]).to eq('fcm.googleapis.com')
       expect(result[:token_tail]).to eq('…n-tail')
     end
 
@@ -160,5 +160,24 @@ RSpec.describe Notification::PushTestService do
         expect(result).to include(type: 'fcm', status: :skipped, message: 'Ключи Firebase не заданы, а ретранслятор уведомлений отключён')
       end
     end
+  end
+
+  it 'blocks browser push to non-allowlisted SSRF endpoints' do
+    allow(WebPush).to receive(:payload_send)
+    evil = create(
+      :notification_subscription,
+      user: user,
+      subscription_type: :browser_push,
+      identifier: 'http://127.0.0.1:6379/ssrf',
+      subscription_attributes: {
+        'endpoint' => 'http://127.0.0.1:6379/ssrf',
+        'p256dh' => 'p256dh-key',
+        'auth' => 'auth-key'
+      }
+    )
+
+    results = described_class.new(user: user, subscription_ids: [evil.id]).perform
+    expect(WebPush).not_to have_received(:payload_send)
+    expect(results.first[:status]).to eq(:failure)
   end
 end

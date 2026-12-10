@@ -3,9 +3,9 @@
 FactoryBot.define do
   factory :notification_subscription do
     user
-    identifier { 'test' }
+    identifier { 'https://fcm.googleapis.com/fcm/send/test-endpoint' }
     subscription_type { 'browser_push' }
-    subscription_attributes { { endpoint: 'test', auth: 'test' } }
+    subscription_attributes { { endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint', auth: 'test' } }
 
     trait :browser_push do
       subscription_type { 'browser_push' }

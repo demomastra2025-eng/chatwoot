@@ -30,7 +30,7 @@ vi.mock('dashboard/composables', () => ({
 
 vi.mock('dashboard/api/notificationSubscription', () => ({
   default: {
-    sendTestPush: vi.fn(() => Promise.resolve({ data: { ok: true } })),
+    sendTestPush: vi.fn(() => Promise.resolve({ data: { sent: true } })),
   },
 }));
 
@@ -189,6 +189,28 @@ describe('NotificationPreferences phone push card', () => {
     ).toBe(false);
     expect(alertMock).toHaveBeenCalledWith(
       'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_DENIED_ALERT'
+    );
+  });
+
+  it('shows error toast when test push API returns sent: false', async () => {
+    hasPushPermissionsMock.mockReturnValue(true);
+    getCurrentPushSubscriptionMock.mockResolvedValue({
+      endpoint: 'https://web.push.apple.com/test-sub',
+    });
+    NotificationSubscriptions.sendTestPush.mockResolvedValueOnce({
+      data: { sent: false },
+    });
+
+    const wrapper = mountComponent();
+    await flushPromises();
+
+    await wrapper
+      .get('[data-testid="phone-push-test-button"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(alertMock).toHaveBeenCalledWith(
+      'PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_ERROR'
     );
   });
 });

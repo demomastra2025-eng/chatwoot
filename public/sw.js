@@ -28,6 +28,31 @@ const parsePushPayload = event => {
   };
 };
 
+const resolveSameOriginUrl = rawUrl => {
+  const fallback = `${self.location.origin}/`;
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    if (parsed.origin !== self.location.origin) {
+      return fallback;
+    }
+    return parsed.href;
+  } catch (_err) {
+    return fallback;
+  }
+};
+
+const isSameOriginClient = client => {
+  if (!client || !client.url) return false;
+  try {
+    return new URL(client.url).origin === self.location.origin;
+  } catch (_err) {
+    return false;
+  }
+};
+
 self.addEventListener('push', event => {
   const notification = parsePushPayload(event);
   const title = notification.title || 'OneLink';
@@ -37,7 +62,7 @@ self.addEventListener('push', event => {
     badge: '/android-icon-96x96.png',
     tag: notification.tag,
     data: {
-      url: notification.url || '/',
+      url: resolveSameOriginUrl(notification.url),
     },
   };
 
@@ -46,14 +71,15 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   const notification = event.notification;
-  const targetUrl = (notification.data && notification.data.url) || '/';
+  const resolvedTarget = resolveSameOriginUrl(
+    notification.data && notification.data.url
+  );
   notification.close();
 
   event.waitUntil(
     clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(windowClients => {
-        const resolvedTarget = new URL(targetUrl, self.location.origin).href;
         const exactClient = windowClients.find(
           client => client.url === resolvedTarget
         );
@@ -62,10 +88,7 @@ self.addEventListener('notificationclick', event => {
         }
 
         const sameOriginClient = windowClients.find(
-          client =>
-            client.url &&
-            client.url.startsWith(self.location.origin) &&
-            'focus' in client
+          client => isSameOriginClient(client) && 'focus' in client
         );
         if (sameOriginClient) {
           return sameOriginClient.focus().then(focused => {

@@ -254,7 +254,7 @@ export default {
           )
         );
       } catch (error) {
-        this.hasEnabledPushPermissions = false;
+        await this.refreshPushState();
         useAlert(
           this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_ERROR_ALERT')
         );
@@ -272,7 +272,22 @@ export default {
       this.isSendingTestPush = true;
       try {
         const subscription = await getCurrentPushSubscription();
-        await NotificationSubscriptions.sendTestPush(subscription?.endpoint);
+        if (!subscription?.endpoint) {
+          this.hasEnabledPushPermissions = false;
+          useAlert(
+            this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_ERROR')
+          );
+          return;
+        }
+        const response = await NotificationSubscriptions.sendTestPush(
+          subscription.endpoint
+        );
+        if (response?.data?.sent !== true) {
+          useAlert(
+            this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_ERROR')
+          );
+          return;
+        }
         useAlert(
           this.$t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TEST_SENT')
         );
@@ -611,6 +626,9 @@ export default {
         <ToggleSwitch
           v-model="hasEnabledPushPermissions"
           :disabled="isPushToggleDisabled"
+          :aria-label="
+            $t('PROFILE_SETTINGS.FORM.NOTIFICATIONS.PHONE_PUSH_TITLE')
+          "
           data-testid="phone-push-toggle"
           @change="onRequestPermissions"
         />

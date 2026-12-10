@@ -21,7 +21,7 @@ RSpec.describe 'Notifications Subscriptions API', type: :request do
                notification_subscription: {
                  subscription_type: 'browser_push',
                  'subscription_attributes': {
-                   endpoint: 'test',
+                   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint',
                    p256dh: 'test',
                    auth: 'test'
                  }
@@ -43,7 +43,7 @@ RSpec.describe 'Notifications Subscriptions API', type: :request do
                notification_subscription: {
                  subscription_type: 'browser_push',
                  'subscription_attributes': {
-                   endpoint: 'test',
+                   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint',
                    p256dh: 'test',
                    auth: 'test'
                  }
@@ -64,7 +64,7 @@ RSpec.describe 'Notifications Subscriptions API', type: :request do
                notification_subscription: {
                  subscription_type: 'browser_push',
                  'subscription_attributes': {
-                   endpoint: 'test',
+                   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint',
                    p256dh: 'test',
                    auth: 'test'
                  }
@@ -190,8 +190,58 @@ RSpec.describe 'Notifications Subscriptions API', type: :request do
            as: :json
 
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body['sent']).to be(true)
-      expect(response.parsed_body['results'].first['id']).to eq(sub.id)
+      expect(response.parsed_body).to eq('sent' => true)
+    end
+
+    it 'rejects SSRF/invalid endpoints on create' do
+      post '/api/v1/notification_subscriptions',
+           params: {
+             notification_subscription: {
+               subscription_type: 'browser_push',
+               subscription_attributes: { endpoint: 'http://169.254.169.254/latest/meta-data', p256dh: 'k', auth: 'a' }
+             }
+           },
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it 'rejects SSRF/invalid endpoints on test_push' do
+      post '/api/v1/notification_subscriptions/test',
+           params: { endpoint: 'https://evil.example.com/ssrf' },
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body['sent']).to be(false)
+    end
+
+    it 'returns 422 when endpoint is omitted on test_push' do
+      post '/api/v1/notification_subscriptions/test',
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body['sent']).to be(false)
+    end
+
+    it 'returns 422 without leaking provider error details when push delivery fails' do
+      create(:notification_subscription,
+             subscription_type: 'browser_push',
+             identifier: 'https://web.push.apple.com/device-fail',
+             subscription_attributes: { endpoint: 'https://web.push.apple.com/device-fail', p256dh: 'k', auth: 'a' },
+             user: agent)
+      allow(WebPush).to receive(:payload_send).and_raise(StandardError, 'internal provider detail')
+
+      post '/api/v1/notification_subscriptions/test',
+           params: { endpoint: 'https://web.push.apple.com/device-fail' },
+           headers: agent.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body['sent']).to be(false)
+      expect(response.body).not_to include('internal provider detail')
     end
   end
 end

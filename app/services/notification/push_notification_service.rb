@@ -57,14 +57,13 @@ class Notification::PushNotificationService
   end
 
   def vapid_subject
-    base = ENV.fetch('FRONTEND_URL', nil).presence || ENV.fetch('INSTALLATION_URL', nil).presence
-    return base if base&.match?(%r{\A(?:https?://|mailto:)}i)
-
-    'https://app.one-link.kz'
+    VapidService.subject
   end
 
   def can_send_browser_push?(subscription)
-    VapidService.public_key && subscription.browser_push?
+    VapidService.public_key &&
+      subscription.browser_push? &&
+      VapidService.valid_endpoint?(subscription.subscription_attributes['endpoint'])
   end
 
   def browser_push_payload(subscription)
