@@ -26,6 +26,8 @@ class CreateCaptainContactMemories < ActiveRecord::Migration[7.1]
   end
 
   def down
+    execute "SET LOCAL lock_timeout = '4s'"
+    execute "SET LOCAL statement_timeout = '5s'"
     drop_table :captain_contact_memories, if_exists: true
   end
 

@@ -70,4 +70,20 @@ RSpec.describe Captain::Memory::TimeContext do
       expect(described_class.parse_time('2026-02-28t10:00:00z')).to eq(Time.utc(2026, 2, 28, 10, 0, 0))
     end
   end
+
+  describe '.format_history_stamp (R5 L4)' do
+    it 'strips brackets from channel_badge so PromptClock.unstamped removes the full extended stamp cleanly' do
+      entry = {
+        sent_at: almaty.local(2026, 12, 3, 9, 50),
+        relative_age: '3 дня назад',
+        channel_badge: '[WhatsApp]',
+        background_broadcast: true,
+        expired: true
+      }
+
+      stamp = described_class.format_history_stamp(entry, time_zone: 'Asia/Almaty')
+      expect(stamp).to eq('[Thu 03.12 09:50 | 3 дня назад | WhatsApp | Фоновая рассылка | устарело / истекло]')
+      expect(Captain::PromptClock.unstamped("#{stamp} Здравствуйте, приём в 10:00")).to eq('Здравствуйте, приём в 10:00')
+    end
+  end
 end

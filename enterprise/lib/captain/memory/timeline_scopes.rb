@@ -13,7 +13,7 @@ class Captain::Memory::TimelineScopes
     scope = Message.where(account_id: @account.id, conversation_id: contact_conversation_ids, private: false)
                    .where(message_type: [:incoming, :outgoing, :template])
                    .where(NOT_SOFT_DELETED_SQL)
-                   .includes(inbox: :channel)
+                   .includes(:attachments, inbox: :channel)
     scope = apply_message_channel_filter(scope, channel_filter)
     apply_message_as_of_bound(scope)
   end
@@ -56,11 +56,15 @@ class Captain::Memory::TimelineScopes
     return true if @user.nil?
     return @user.external_agent? && @user.account_id == @account.id if defined?(Captain::Assistant) && @user.is_a?(Captain::Assistant)
 
-    operator_account_user&.role == 'administrator'
+    operator_account_user&.role == 'administrator' && operator_account_user.custom_role_id.blank?
   end
 
   def operator_has_access?
     @user.is_a?(User) && operator_account_user.present?
+  end
+
+  def user_can_view_unlinked_inbox_calls?
+    operator_has_access? && (operator_account_user.custom_role_id.blank? || Array(operator_account_user.permissions).include?('conversation_manage'))
   end
 
   def accessible_inbox_ids
@@ -211,9 +215,5 @@ class Captain::Memory::TimelineScopes
     return @operator_account_user if defined?(@operator_account_user)
 
     @operator_account_user = (@user.is_a?(User) ? AccountUser.find_by(account_id: @account.id, user_id: @user.id) : nil)
-  end
-
-  def user_can_view_unlinked_inbox_calls?
-    operator_has_access? && (operator_account_user.custom_role_id.blank? || Array(operator_account_user.permissions).include?('conversation_manage'))
   end
 end

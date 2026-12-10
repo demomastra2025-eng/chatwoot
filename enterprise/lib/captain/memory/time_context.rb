@@ -184,7 +184,7 @@ class Captain::Memory::TimeContext
       msg = Captain::Memory::MessageClassifier.safe_hash(message)
       [
         msg[:relative_age].presence,
-        msg[:channel_badge].presence,
+        msg[:channel_badge].to_s.delete('[]').presence,
         ('Фоновая рассылка' if msg[:background_broadcast]),
         ('устарело / истекло' if msg[:expired])
       ].compact

@@ -203,4 +203,17 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
       expect(contents).to include('Delivered utility notice', 'Raw JSON object 1e131072', 'Raw JSON object 42', 'Сколько стоит?')
     end
   end
+
+  it 'preloads conversation on history messages before syncing customer profile (R5 M4)' do
+    create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                     content: 'Предпочитаю филиал на Абая')
+    observed_loaded = nil
+    allow(Captain::Memory::CustomerProfileStore).to receive(:sync_from_messages!) do |_contact, messages:, **_kw|
+      observed_loaded = messages.all? { |msg| msg.association(:conversation).loaded? }
+      {}
+    end
+
+    history
+    expect(observed_loaded).to be(true)
+  end
 end

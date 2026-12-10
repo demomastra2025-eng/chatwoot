@@ -203,12 +203,10 @@ class Captain::Memory::UnifiedTimeline
     }
   end
 
-  def sort_items_chronologically(items)
-    items.sort_by { |item| [item[:sent_at], item[:source_type].to_s, item[:id].to_i] }
-  end
+  def sort_items_chronologically(items) = items.sort_by { |item| [item[:sent_at], item[:source_type].to_s, item[:id].to_i] }
 
   def sanitize_text(text)
-    Scheduling::IinValidator.tokenize_or_redact_text(text)
+    Captain::Memory::ProfileFactExtractor.sanitize_prompt_text(Scheduling::IinValidator.tokenize_or_redact_text(text))
   end
 
   def normalize_channel_filter(channel)

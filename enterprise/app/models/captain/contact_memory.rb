@@ -51,6 +51,25 @@ class Captain::ContactMemory < ApplicationRecord
     end
   end
 
+  def self.fit_profile_budget(facts, updated_at:, max_bytes: MAX_PROFILE_BYTES)
+    store = Captain::Memory::CustomerProfileStore
+    profile = build_profile_payload(store.enforce_fact_limit(facts), updated_at, store::SCHEMA_VERSION)
+    return profile if profile.to_json.bytesize <= max_bytes
+
+    stripped = profile['facts'].transform_values { |entry| entry.except('supersedes') }
+    profile = build_profile_payload(stripped, updated_at, store::SCHEMA_VERSION)
+    return profile if profile.to_json.bytesize <= max_bytes
+
+    ordered = store.prioritized_fact_pairs(stripped)
+    ordered.shift while ordered.any? && build_profile_payload(ordered.to_h, updated_at, store::SCHEMA_VERSION).to_json.bytesize > max_bytes
+    build_profile_payload(ordered.to_h, updated_at, store::SCHEMA_VERSION)
+  end
+
+  def self.build_profile_payload(facts, updated_at, version)
+    { 'version' => version, 'updated_at' => updated_at, 'facts' => facts }
+  end
+  private_class_method :build_profile_payload
+
   def self.valid_merge_context?(account:, base_contact:, mergee_contact:)
     account.present? && base_contact.present? && mergee_contact.present? &&
       base_contact.id != mergee_contact.id && base_contact.account_id == account.id && mergee_contact.account_id == account.id
@@ -61,10 +80,10 @@ class Captain::ContactMemory < ApplicationRecord
     store = Captain::Memory::CustomerProfileStore
     base_facts = store.prune_expired(store.extract_facts_hash(base_memory.profile), now: now)
     mergee_facts = store.prune_expired(store.extract_facts_hash(mergee_memory.profile), now: now)
-    trimmed = store.enforce_fact_limit(merge_fact_maps(base_facts, mergee_facts))
     updated_at = store.monotonic_updated_at_many([base_memory.profile, mergee_memory.profile], now)
-    base_memory.update!(profile: { 'version' => store::SCHEMA_VERSION, 'updated_at' => updated_at, 'facts' => trimmed })
-    trimmed
+    profile = store.fit_profile_budget(merge_fact_maps(base_facts, mergee_facts), updated_at: updated_at)
+    base_memory.update!(profile: profile)
+    profile['facts']
   end
   private_class_method :merge_memory_rows!
 

@@ -854,6 +854,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     required = required_history_messages(scope, messages, latest_inbound: latest_inbound)
     append_required_messages!(messages, required)
     messages.sort_by! { |message| [message.created_at, message.id] }
+    ActiveRecord::Associations::Preloader.new(records: messages, associations: :conversation).call
     sync_customer_profile(messages)
     [messages, required.map(&:id).uniq]
   end

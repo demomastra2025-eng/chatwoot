@@ -397,4 +397,70 @@ RSpec.describe Captain::Memory::CustomerProfileStore do
     expect(oversized).not_to be_valid
     expect(oversized.errors[:profile]).to include('exceeds maximum size')
   end
+
+  it 'caps category length and trims oversized multi-byte profiles on upsert and merge without RecordInvalid (R5 M1)' do
+    emoji_v1 = "\u{1F489} Аллергия на препарат #{"\u{1F9EA}" * 35}"
+    emoji_v2 = "\u{1F3E5} Обновлённое значение #{"\u{1F48A}" * 35}"
+    long_cat = 'c' * 80
+    batch1 = (1..25).map { |i| { key: "#{'k' * 55}_#{i}", value: "#{i}_#{emoji_v1}", category: long_cat } }
+    batch2 = (1..25).map { |i| { key: "#{'k' * 55}_#{i}", value: "#{i}_#{emoji_v2}", category: long_cat } }
+
+    described_class.upsert_facts!(contact, batch1, now: now - 2.hours)
+    described_class.upsert_facts!(contact, batch2, now: now - 1.hour)
+
+    profile = contact.captain_contact_memory.reload.profile
+    expect(profile.to_json.bytesize).to be <= Captain::ContactMemory::MAX_PROFILE_BYTES
+    expect(profile['facts'].values.all? { |e| e['category'].length <= Captain::Memory::ProfileFactExtractor::MAX_CATEGORY_CHARS }).to be(true)
+
+    other = create(:contact, account: account, name: 'Emoji Mergee')
+    batch3 = (1..25).map { |i| { key: "#{'m' * 55}_#{i}", value: "#{i}_#{emoji_v2}", category: 'medical' } }
+    described_class.upsert_facts!(other, batch3, now: now)
+
+    expect { ContactMergeAction.new(account: account, base_contact: contact, mergee_contact: other).perform }.not_to raise_error
+    merged_profile = contact.captain_contact_memory.reload.profile
+    expect(merged_profile.to_json.bytesize).to be <= Captain::ContactMemory::MAX_PROFILE_BYTES
+  end
+
+  it 'deletes captain_contact_memory without StaleObjectError even if lock_version changed concurrently (R5 M2)' do
+    expect(Contact.reflect_on_association(:captain_contact_memory).options[:dependent]).to eq(:delete)
+    described_class.upsert_facts!(contact, [{ key: 'child_name', value: 'Амир', category: 'family' }], now: now)
+    loaded_memory = contact.captain_contact_memory
+    Captain::ContactMemory.where(id: loaded_memory.id).update_all('lock_version = lock_version + 5') # rubocop:disable Rails/SkipsModelValidations
+
+    expect { contact.destroy! }.not_to raise_error
+    expect(Captain::ContactMemory.exists?(id: loaded_memory.id)).to be(false)
+  end
+
+  it 'hides unlinked source_message_id:nil facts from restricted custom-role operators without conversation_manage (R5 L2)' do
+    inbox = create(:inbox, account: account)
+    restricted_role = create(:custom_role, account: account, permissions: ['conversation_participating_manage'])
+    restricted_user = create(:user, account: account, role: :agent)
+    AccountUser.find_by!(account: account, user: restricted_user).update!(custom_role: restricted_role)
+    standard_agent = create(:user, account: account, role: :agent)
+    [restricted_user, standard_agent].each do |u|
+      InboxMember.where(user: u).delete_all
+      create(:inbox_member, user: u, inbox: inbox)
+    end
+
+    described_class.upsert_facts!(
+      contact,
+      [{ key: 'preferred_branch', value: 'Филиал на Абая', category: 'preference', source_inbox_id: inbox.id }],
+      now: now
+    )
+
+    expect(described_class.active_facts(contact, now: now, user: restricted_user, account: account)).to eq({})
+    expect(described_class.active_facts(contact, now: now, user: standard_agent, account: account)).to have_key('preferred_branch')
+  end
+
+  it 'fails open to {} on PG::UndefinedTable during rolling deploy/rollback in read_raw (R5 L3)' do
+    pg_err = PG::UndefinedTable.new('ERROR: relation "captain_contact_memories" does not exist')
+    stmt_err = ActiveRecord::StatementInvalid.new('UndefinedTable')
+    allow(stmt_err).to receive(:cause).and_return(pg_err)
+    relation = instance_double(ActiveRecord::Relation)
+    allow(Captain::ContactMemory).to receive(:where).and_return(relation)
+    allow(relation).to receive(:pick).and_raise(stmt_err)
+
+    expect(described_class.read_raw(contact, account: account)).to eq({})
+    expect(described_class.active_facts(contact, now: now, account: account)).to eq({})
+  end
 end

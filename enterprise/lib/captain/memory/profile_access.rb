@@ -51,15 +51,7 @@ class Captain::Memory::ProfileAccess
       value = Captain::Memory::ProfileFactExtractor.clean_value(entry[:value])
       return if value.blank?
 
-      normalized = { 'value' => value, 'category' => entry[:category].to_s.presence || 'durable' }
-                   .merge(entry.slice(:updated_at, :source_timestamp, :source, :expires_at, :supersedes)
-                               .transform_values { |v| v.to_s.presence }.compact)
-                   .stringify_keys
-      msg_id = Captain::Memory::ProfileFactExtractor.positive_integer(entry[:source_message_id])
-      inbox_id = Captain::Memory::ProfileFactExtractor.positive_integer(entry[:source_inbox_id])
-      normalized['source_message_id'] = msg_id if msg_id
-      normalized['source_inbox_id'] = inbox_id if inbox_id
-      normalized
+      build_stored_entry(entry, value)
     end
 
     def expired_entry?(entry, now:)
@@ -95,6 +87,19 @@ class Captain::Memory::ProfileAccess
     end
 
     private
+
+    def build_stored_entry(entry, value)
+      ext = Captain::Memory::ProfileFactExtractor
+      {
+        'value' => value, 'category' => ext.clean_category(entry[:category]),
+        'updated_at' => entry[:updated_at].to_s.presence, 'source_timestamp' => entry[:source_timestamp].to_s.presence,
+        'expires_at' => entry[:expires_at].to_s.presence,
+        'source' => (ext.clean_source(entry[:source]) if entry[:source].present?),
+        'supersedes' => (ext.clean_value(entry[:supersedes]) if entry[:supersedes].present?),
+        'source_message_id' => ext.positive_integer(entry[:source_message_id]),
+        'source_inbox_id' => ext.positive_integer(entry[:source_inbox_id])
+      }.compact
+    end
 
     def basic_links_match?(conversation:, contact:, account:)
       return false if contact.blank? || conversation.blank? || account.blank?
@@ -137,15 +142,17 @@ class Captain::Memory::ProfileAccess
 
       inbox_ids = scopes.accessible_inbox_ids
       conv_ids = scopes.contact_conversation_ids
-      facts.select { |_key, entry| fact_accessible_to_operator?(entry, live_messages, inbox_ids, conv_ids) }
+      allow_unlinked = scopes.user_can_view_unlinked_inbox_calls?
+      facts.select { |_key, entry| fact_accessible_to_operator?(entry, live_messages, inbox_ids, conv_ids, allow_unlinked: allow_unlinked) }
     end
 
-    def fact_accessible_to_operator?(entry, live_messages, inbox_ids, conv_ids)
+    def fact_accessible_to_operator?(entry, live_messages, inbox_ids, conv_ids, allow_unlinked:)
       live_msg = entry['source_message_id'].present? ? live_messages[entry['source_message_id']] : nil
       origin_inbox_id = entry['source_inbox_id'] || live_msg&.inbox_id
       return false if origin_inbox_id.blank? || inbox_ids.exclude?(origin_inbox_id)
+      return allow_unlinked if live_msg.blank?
 
-      live_msg.blank? || conv_ids.include?(live_msg.conversation_id)
+      conv_ids.include?(live_msg.conversation_id)
     end
   end
 end

@@ -4,6 +4,7 @@ class Captain::Memory::ProfileFactExtractor
   MAX_VALUE_CHARS = 160
   MAX_KEY_CHARS = 64
   MAX_SOURCE_CHARS = 40
+  MAX_CATEGORY_CHARS = 32
   CONTROL_AND_BIDI_REGEX = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]+/
 
   DURABLE_PATTERNS = [
@@ -67,6 +68,7 @@ class Captain::Memory::ProfileFactExtractor
 
     def clean_value(value) = sanitize_prompt_text(value).truncate(MAX_VALUE_CHARS).presence
     def clean_source(value) = sanitize_prompt_text(value).first(MAX_SOURCE_CHARS).presence || 'chat'
+    def clean_category(value) = sanitize_prompt_text(value).downcase.first(MAX_CATEGORY_CHARS).presence || 'durable'
 
     def normalize_key(key)
       key.to_s.strip.downcase.gsub(/[^a-z0-9_]+/, '_').gsub(/\A_+|_+\z/, '').first(MAX_KEY_CHARS).gsub(/_+\z/, '')
@@ -76,7 +78,7 @@ class Captain::Memory::ProfileFactExtractor
       hash = Captain::Memory::MessageClassifier.safe_hash(raw)
       key = normalize_key(hash[:key])
       value = clean_value(hash[:value])
-      category = hash[:category].to_s.presence || 'durable'
+      category = clean_category(hash[:category])
       expires_at = resolve_expires_at(hash, now: now)
       return unless valid_input_fact?(key: key, value: value, category: category, expires_at: expires_at, now: now)
 

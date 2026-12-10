@@ -25,6 +25,10 @@ class Captain::Memory::CustomerProfileStore
 
       profile = Captain::ContactMemory.where(account_id: contact.account_id, contact_id: contact.id).pick(:profile)
       extract_facts_hash(profile)
+    rescue ActiveRecord::StatementInvalid => e
+      raise unless e.cause.is_a?(PG::UndefinedTable)
+
+      {}
     end
 
     def active_facts(contact, now: Time.current, as_of: nil, cutoff_message_id: nil, user: nil, account: nil, conversation: nil) # rubocop:disable Metrics/ParameterLists
@@ -152,11 +156,14 @@ class Captain::Memory::CustomerProfileStore
       end
     end
 
-    def enforce_fact_limit(facts)
-      return facts if facts.size <= MAX_FACTS
+    def enforce_fact_limit(facts) = facts.size <= MAX_FACTS ? facts : prioritized_fact_pairs(facts).last(MAX_FACTS).to_h
 
+    def prioritized_fact_pairs(facts)
       facts.sort_by { |_k, v| [v['expires_at'].present? ? 0 : 1, (v['source_timestamp'] || v['updated_at']).to_s, v['source_message_id'].to_i] }
-           .last(MAX_FACTS).to_h
+    end
+
+    def fit_profile_budget(facts, updated_at:, max_bytes: Captain::ContactMemory::MAX_PROFILE_BYTES)
+      Captain::ContactMemory.fit_profile_budget(facts, updated_at: updated_at, max_bytes: max_bytes)
     end
 
     def normalize_input_fact(raw, now:, source:, observed_at: now, source_message_id: nil, source_inbox_id: nil) # rubocop:disable Metrics/ParameterLists
@@ -203,9 +210,9 @@ class Captain::Memory::CustomerProfileStore
       trimmed = enforce_fact_limit(current)
       return trimmed if unchanged_profile?(memory.profile, existing_raw, before, trimmed)
 
-      updated_at = monotonic_updated_at_many([memory.profile], now)
-      memory.update!(profile: { 'version' => SCHEMA_VERSION, 'updated_at' => updated_at, 'facts' => trimmed })
-      trimmed
+      profile = fit_profile_budget(trimmed, updated_at: monotonic_updated_at_many([memory.profile], now))
+      memory.update!(profile: profile)
+      profile['facts']
     end
 
     def unchanged_profile?(profile, existing_raw, before, trimmed)

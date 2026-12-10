@@ -76,7 +76,7 @@ class Captain::Memory::ContextBuilder
       @conversation.messages.where(account_id: @account.id, private: false, message_type: [:incoming, :outgoing, :template])
                    .where(Captain::Memory::UnifiedTimeline::NOT_SOFT_DELETED_SQL)
                    .where('messages.created_at >= ?', (@as_of || @now) - Captain::Memory::TimeContext::DEFAULT_HISTORY_LOOKBACK)
-    ).includes(inbox: :channel).reorder(created_at: :desc, id: :desc).limit(Captain::Assistant::HISTORY_MESSAGE_LIMIT)
+    ).includes(:attachments, inbox: :channel).reorder(created_at: :desc, id: :desc).limit(Captain::Assistant::HISTORY_MESSAGE_LIMIT)
     broadcasts = []
     expired_historical = []
     scope.each do |msg|

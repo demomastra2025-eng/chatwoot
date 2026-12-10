@@ -156,6 +156,17 @@ RSpec.describe Captain::ReplySuggestion::DraftStream do
       expect(texts).to eq(['[Анна], здравствуйте! Приём стоит 8000 тенге'])
     end
 
+    it 'holds an extended memory send stamp longer than 24 chars and strips it cleanly once closed (R5 L4)' do
+      stamp = '[Thu 03.12 09:50 | 3 дня назад | WhatsApp | Фоновая рассылка | устарело / истекло]'
+      stream.feed(%({"response_mode":"reply","response":"#{stamp[0, 52]}))
+      expect(sent).to be_empty
+
+      advance(0.25)
+      stream.feed("#{stamp[52..]} Здравствуйте, Анна, приём в 10:00")
+
+      expect(texts).to eq(['Здравствуйте, Анна, приём в 10:00'])
+    end
+
     it 'never flashes a streamed provider safety refusal and cleanly previews the fallback answer that follows' do
       stream.feed(%({"patient_language":"en","response_mode":"reply","response":"I'm sorry, but ))
       advance(0.25)
