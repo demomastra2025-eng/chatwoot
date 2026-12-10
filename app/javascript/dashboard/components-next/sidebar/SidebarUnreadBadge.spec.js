@@ -55,4 +55,16 @@ describe('SidebarUnreadBadge', () => {
     expect(badge.classes()).toContain('absolute');
     expect(badge.classes()).toContain('-top-1');
   });
+
+  it('renders the solid OneLink purple variant for dark rail contrast', () => {
+    const wrapper = mount(SidebarUnreadBadge, {
+      props: { value: 7, variant: 'solid' },
+    });
+
+    const badge = wrapper.find('[data-test-id="sidebar-unread-badge"]');
+
+    expect(badge.classes()).toContain('bg-n-violet-9');
+    expect(badge.classes()).toContain('text-white');
+    expect(badge.classes()).toContain('ring-n-rail-bg');
+  });
 });

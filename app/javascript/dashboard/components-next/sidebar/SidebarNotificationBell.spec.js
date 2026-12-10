@@ -19,10 +19,23 @@ describe('SidebarNotificationBell', () => {
     notificationMeta.value = { unreadCount: 0 };
   });
 
-  it('uses the shared sidebar unread badge visual for notification counts', () => {
+  it('uses a high-contrast OneLink purple badge on the collapsed dark rail', () => {
     notificationMeta.value = { unreadCount: 12 };
 
-    const wrapper = mountComponent();
+    const wrapper = mountComponent({ isCollapsed: true });
+    const badge = wrapper.find('[data-test-id="sidebar-unread-badge"]');
+
+    expect(badge.text()).toBe('12');
+    expect(badge.attributes('class')).toContain('bg-n-violet-9');
+    expect(badge.attributes('class')).toContain('text-white');
+    expect(badge.attributes('class')).toContain('ring-n-rail-bg');
+    expect(badge.attributes('class')).not.toContain('bg-n-ruby-9');
+  });
+
+  it('uses the shared soft sidebar unread badge in expanded sidebar mode', () => {
+    notificationMeta.value = { unreadCount: 12 };
+
+    const wrapper = mountComponent({ isCollapsed: false });
     const badge = wrapper.find('[data-test-id="sidebar-unread-badge"]');
 
     expect(badge.text()).toBe('12');

@@ -1490,7 +1490,7 @@ onUnmounted(stopElapsedTimer);
                 class="inline-flex items-center justify-center w-10 h-10 rounded-full transition-colors"
                 :class="
                   transferPanelOpen
-                    ? 'bg-n-brand text-white shadow-sm'
+                    ? 'bg-n-brand dark:bg-n-violet-9 text-white shadow-sm'
                     : 'bg-n-alpha-2 text-n-slate-12 hover:bg-n-alpha-1'
                 "
                 :title="CALL_CARD_TEXT.transferCall"
@@ -1506,7 +1506,7 @@ onUnmounted(stopElapsedTimer);
                 class="inline-flex items-center justify-center w-10 h-10 rounded-full transition-colors"
                 :class="
                   quickNoteOpenCallSid === callSidFor(call)
-                    ? 'bg-n-brand text-white shadow-sm'
+                    ? 'bg-n-brand dark:bg-n-violet-9 text-white shadow-sm'
                     : 'bg-n-alpha-2 text-n-slate-12 hover:bg-n-alpha-1'
                 "
                 :title="CALL_CARD_TEXT.quickNote"
@@ -1543,7 +1543,7 @@ onUnmounted(stopElapsedTimer);
               />
               <button
                 type="button"
-                class="shrink-0 rounded bg-n-brand px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                class="shrink-0 rounded bg-n-brand dark:bg-n-violet-9 px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
                 :disabled="!quickNoteDraft.trim() || isSavingQuickNote"
                 data-testid="floating-call-quick-note-submit"
                 @click="submitQuickNote(call)"

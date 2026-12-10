@@ -132,7 +132,7 @@ const darkLogoSource = computed(() =>
       class="mt-5 flex items-center justify-end border-t border-n-weak pt-3.5"
     >
       <span
-        class="inline-flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-3 py-1.5 text-xs font-medium text-n-slate-12 transition-colors group-hover:bg-n-brand group-hover:text-n-brand-contrast"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-3 py-1.5 text-xs font-medium text-n-slate-12 transition-colors group-hover:bg-n-brand dark:group-hover:bg-n-violet-9 group-hover:text-n-brand-contrast"
       >
         <span class="i-lucide-sliders-horizontal size-3.5" />
         {{ $t('INTEGRATION_APPS.CONFIGURE') }}
