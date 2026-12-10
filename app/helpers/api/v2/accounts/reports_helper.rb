@@ -62,6 +62,17 @@ module Api::V2::Accounts::ReportsHelper
 
   def end_to_end_report_params = params.slice(*END_TO_END_PERMITTED_PARAMS).to_unsafe_h
 
+  def fetch_end_to_end_report_json(query)
+    Reports::Cache.fetch_end_to_end(account: Current.account, query: query, **end_to_end_cache_options) do
+      query.with_sales_comparison(previous_from_date: params[:previous_from_date], previous_to_date: params[:previous_to_date])
+    end
+  end
+
+  def end_to_end_cache_options
+    { previous_from_date: params[:previous_from_date], previous_to_date: params[:previous_to_date],
+      options: { force_refresh: ActiveModel::Type::Boolean.new.cast(params[:refresh]) == true } }
+  end
+
   def end_to_end_csv_request?(force_csv)
     force_csv || request.format.csv? || params[:format].to_s == 'csv' || ActiveModel::Type::Boolean.new.cast(params[:csv])
   end

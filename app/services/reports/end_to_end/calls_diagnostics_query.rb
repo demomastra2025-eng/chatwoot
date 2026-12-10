@@ -19,12 +19,8 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
     period_groups, outbound_pool, truncated = load_call_groups
     callbacks = match_callbacks(period_groups, outbound_pool)
     preload_associations(period_groups.first(MAX_CALL_ROWS))
-    {
-      summary: build_summary(period_groups, callbacks, truncated: truncated),
-      hourly_profile: build_hourly_profile(period_groups),
-      call_log: build_call_log(period_groups.first(MAX_CALL_ROWS), callbacks),
-      truncated: truncated
-    }
+    { summary: build_summary(period_groups, callbacks, truncated: truncated), hourly_profile: build_hourly_profile(period_groups),
+      call_log: build_call_log(period_groups.first(MAX_CALL_ROWS), callbacks), truncated: truncated }
   end
 
   private
@@ -32,7 +28,7 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
   def load_call_groups
     scope = base_scope
     period_groups, truncated = resolve_period_groups(scope)
-    [period_groups, load_outbound_lookahead(scope, period_groups), truncated]
+    [period_groups, load_outbound_lookahead(scope, period_groups, truncated: truncated), truncated]
   end
 
   def resolve_period_groups(scope)
@@ -43,30 +39,36 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
     [in_period_all.first(MAX_LOGICAL_CALLS), period_raw.length > MAX_LOGICAL_CALLS || in_period_all.length > MAX_LOGICAL_CALLS]
   end
 
-  def load_outbound_lookahead(scope, period_groups)
+  def load_outbound_lookahead(scope, period_groups, truncated: false)
     return [] if period_groups.none? { |grp| missed_inbound?(grp) }
 
-    outbound_scope = scope.where(direction: 'outbound')
-    win_from = @range.from_at - BOUNDARY_PADDING
-    win_until = @range.until_at + CALLBACK_WINDOW + BOUNDARY_PADDING
-    fetch_logical_groups(outbound_scope, win_from, win_until, limit: MAX_LOGICAL_CALLS).select { |grp| outbound_in_lookahead?(grp) }
+    start_at = truncated ? @range.from_at : @range.until_at
+    fetched = fetch_outbound_window(scope.where(direction: 'outbound'), start_at)
+    return fetched if truncated
+
+    in_period = period_groups.select { |grp| grp.fetch(:representative).direction == 'outbound' }
+    (in_period + fetched).uniq { |grp| grp.fetch(:representative).id }
+  end
+
+  def fetch_outbound_window(outbound_scope, start_at)
+    win = [start_at - BOUNDARY_PADDING, @range.until_at + CALLBACK_WINDOW + BOUNDARY_PADDING]
+    fetch_logical_groups(outbound_scope, *win, limit: MAX_LOGICAL_CALLS).select { |grp| outbound_in_window?(grp, start_at) }
   end
 
   def fetch_logical_groups(scope, win_from, win_until, limit:)
-    candidates = Reports::CallsQuery.in_start_window(scope, win_from, win_until)
-    Telephony::LogicalCallHistoryQuery.new(
-      relation: scope, candidate_relation: candidates,
-      include_group_siblings: true, include_canonical_group_siblings: true, limit: limit
-    ).call_with_groups
+    cands = Reports::CallsQuery.in_start_window(scope, win_from, win_until)
+    Telephony::LogicalCallHistoryQuery.new(relation: scope, candidate_relation: cands, include_group_siblings: true,
+                                           include_canonical_group_siblings: true, compact_select: true,
+                                           candidate_window: [win_from, win_until], limit: limit).call_with_groups
   end
 
   def base_scope = @range.inbox_id ? @account.telephony_call_sessions.where(inbox_id: @range.inbox_id) : @account.telephony_call_sessions
 
   def in_period?(grp) = (ts = started_at_for(grp)).present? && ts >= @range.from_at && ts < @range.until_at
 
-  def outbound_in_lookahead?(grp)
+  def outbound_in_window?(grp, from_at)
     grp.fetch(:representative).direction == 'outbound' &&
-      (ts = started_at_for(grp)).present? && ts >= @range.from_at && ts <= (@range.until_at + CALLBACK_WINDOW)
+      (ts = started_at_for(grp)).present? && ts >= from_at && ts <= (@range.until_at + CALLBACK_WINDOW)
   end
 
   def match_callbacks(period_groups, outbound_pool)
@@ -101,11 +103,9 @@ class Reports::EndToEnd::CallsDiagnosticsQuery
 
   def earliest_callback_for(missed_rep, missed_at, index)
     phone = normalize_phone(missed_rep.from_number)
-    candidates = [
-      (first_in_window(index[:contact][missed_rep.contact_id], missed_at) if missed_rep.contact_id),
-      (first_in_window(index[:conv][missed_rep.conversation_id], missed_at) if missed_rep.conversation_id),
-      (first_in_window(index[:phone][phone], missed_at) if phone.present?)
-    ].compact
+    candidates = [(first_in_window(index[:contact][missed_rep.contact_id], missed_at) if missed_rep.contact_id),
+                  (first_in_window(index[:conv][missed_rep.conversation_id], missed_at) if missed_rep.conversation_id),
+                  (first_in_window(index[:phone][phone], missed_at) if phone.present?)].compact
     candidates.min_by { |cand| [cand[:started_at], cand[:seq]] }
   end
 

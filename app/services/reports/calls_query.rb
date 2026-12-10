@@ -46,6 +46,11 @@ class Reports::CallsQuery
       first_account_attr(ordered_group_sessions(group), :conversation, :assignee_id, account_id)
   end
 
+  def self.resolved_group_user_id_from_maps(group, binding_user_ids:, conversation_assignee_ids:)
+    attribution_sessions(group).filter_map { |sess| binding_user_ids[sess.agent_binding_id] }.first ||
+      ordered_group_sessions(group).filter_map { |sess| conversation_assignee_ids[sess.conversation_id] }.first
+  end
+
   def self.first_account_attr(sessions, assoc, attr, account_id)
     sessions.filter_map do |sess|
       rec = sess.public_send(assoc)
@@ -116,10 +121,13 @@ class Reports::CallsQuery
     return [[], false] if inbox_filter_unmatched?
 
     scope = inbox_id ? account.telephony_call_sessions.where(inbox_id: inbox_id) : account.telephony_call_sessions
-    candidates = candidate_sessions(scope)
+    win_from = date_range.from_at - BOUNDARY_HANDOFF_PADDING
+    win_until = date_range.until_at + BOUNDARY_HANDOFF_PADDING
+    candidates = self.class.in_start_window(scope, win_from, win_until)
     raw_groups = Telephony::LogicalCallHistoryQuery.new(
       relation: scope, candidate_relation: candidates,
-      include_group_siblings: true, include_canonical_group_siblings: true, limit: MAX_LOGICAL_CALLS + 1
+      include_group_siblings: true, include_canonical_group_siblings: true,
+      compact_select: true, candidate_window: [win_from, win_until], limit: MAX_LOGICAL_CALLS + 1
     ).call_with_groups
     in_period = raw_groups.select { |group| in_selected_period?(group) }
     [in_period, raw_groups.length > MAX_LOGICAL_CALLS || in_period.length > MAX_LOGICAL_CALLS]

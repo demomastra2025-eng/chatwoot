@@ -385,3 +385,10 @@ monthly_executive_reports_job:
   class: 'Reports::MonthlyExecutiveReportsJob'
   queue: scheduled_jobs
   active_job: true
+
+# Every 5 minutes: pre-warms End-to-End and CRM Deals Redis report caches for high-volume active accounts.
+prewarm_account_reports_job:
+  cron: '*/5 * * * *'
+  class: 'Reports::PrewarmAccountReportsJob'
+  queue: scheduled_jobs
+  active_job: true

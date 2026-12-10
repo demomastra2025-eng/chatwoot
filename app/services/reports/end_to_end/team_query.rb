@@ -5,9 +5,12 @@ class Reports::EndToEnd::TeamQuery
   MAX_LOGICAL_CALLS = Reports::CallsQuery::MAX_LOGICAL_CALLS
   BOUNDARY_PADDING = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
 
-  def initialize(account:, period_range:)
+  def initialize(account:, period_range:, preloaded_period_groups: nil, preloaded_appts: nil, preloaded_deals: nil)
     @account = account
     @range = period_range
+    @preloaded_period_groups = preloaded_period_groups
+    @preloaded_appts = preloaded_appts
+    @preloaded_deals = preloaded_deals
   end
 
   def perform
@@ -25,32 +28,42 @@ class Reports::EndToEnd::TeamQuery
   private
 
   def fetch_agent_calls
-    groups = load_logical_call_groups
+    groups = @preloaded_period_groups || load_logical_call_groups
+    return [] if groups.empty?
+
     sessions = groups.flat_map { |grp| grp.fetch(:sessions) }
-    ActiveRecord::Associations::Preloader.new(records: sessions, associations: %i[agent_binding conversation]).call if sessions.any?
-    groups.map { |grp| format_agent_call(grp) }
+    binding_ids = pluck_user_map(Telephony::AgentBinding, sessions.filter_map(&:agent_binding_id).uniq, :user_id)
+    conv_ids = pluck_user_map(Conversation, sessions.filter_map(&:conversation_id).uniq, :assignee_id)
+    groups.map { |grp| format_agent_call(grp, binding_ids, conv_ids) }
+  end
+
+  def pluck_user_map(model, ids, col)
+    ids.empty? ? {} : model.where(account_id: @account.id, id: ids).where.not(col => nil).pluck(:id, col).to_h
   end
 
   def load_logical_call_groups
     scope = @range.inbox_id ? @account.telephony_call_sessions.where(inbox_id: @range.inbox_id) : @account.telephony_call_sessions
-    cands = Reports::CallsQuery.in_start_window(scope, @range.from_at - BOUNDARY_PADDING, @range.until_at + BOUNDARY_PADDING)
-    Telephony::LogicalCallHistoryQuery.new(
-      relation: scope, candidate_relation: cands,
-      include_group_siblings: true, include_canonical_group_siblings: true, limit: MAX_LOGICAL_CALLS + 1
-    ).call_with_groups.select { |grp| call_in_period?(grp) }.first(MAX_LOGICAL_CALLS)
+    win_from = @range.from_at - BOUNDARY_PADDING
+    win_until = @range.until_at + BOUNDARY_PADDING
+    cands = Reports::CallsQuery.in_start_window(scope, win_from, win_until)
+    Telephony::LogicalCallHistoryQuery.new(relation: scope, candidate_relation: cands, include_group_siblings: true,
+                                           include_canonical_group_siblings: true, compact_select: true,
+                                           candidate_window: [win_from, win_until], limit: MAX_LOGICAL_CALLS + 1)
+                                      .call_with_groups.select { |grp| call_in_period?(grp) }.first(MAX_LOGICAL_CALLS)
   end
 
   def call_in_period?(grp)
     (ts = grp.fetch(:sessions).filter_map { |sess| sess.started_at || sess.created_at }.min).present? && ts >= @range.from_at && ts < @range.until_at
   end
 
-  def format_agent_call(grp)
+  def format_agent_call(grp, binding_user_ids, conv_assignee_ids)
     rep = grp.fetch(:representative)
-    { user_id: resolve_group_user_id(grp), direction: rep.direction,
+    user_id = Reports::CallsQuery.resolved_group_user_id_from_maps(
+      grp, binding_user_ids: binding_user_ids, conversation_assignee_ids: conv_assignee_ids
+    )
+    { user_id: user_id, direction: rep.direction,
       answered: rep.answered_at.present?, duration_seconds: call_duration_seconds(rep) }
   end
-
-  def resolve_group_user_id(grp) = Reports::CallsQuery.resolved_group_user_id(grp, account_id: @account.id)
 
   def call_duration_seconds(rep)
     return rep.duration_seconds.to_i if rep.duration_seconds.present?
@@ -59,6 +72,8 @@ class Reports::EndToEnd::TeamQuery
   end
 
   def fetch_period_appts
+    return @preloaded_appts if @preloaded_appts
+
     Reports::EndToEnd::RevenueLedger.fetch_appointments(
       account_id: @account.id, inbox_id: @range.inbox_id,
       where_sql: '(sa.created_at >= :from_at AND sa.created_at < :until_at) OR (sa.starts_at >= :from_at AND sa.starts_at < :until_at)',
@@ -67,6 +82,8 @@ class Reports::EndToEnd::TeamQuery
   end
 
   def fetch_period_deals
+    return @preloaded_deals if @preloaded_deals
+
     Reports::EndToEnd::RevenueLedger.fetch_deals(
       account_id: @account.id, inbox_id: @range.inbox_id, pipeline_id: @range.pipeline_id,
       where_sql: '(d.created_at >= :from_at AND d.created_at < :until_at) OR ' \
@@ -186,9 +203,7 @@ class Reports::EndToEnd::TeamQuery
     }
   end
 
-  def empty_result
-    { summary: build_summary([], [], [], []), agents: [], agent_detail: [] }
-  end
+  def empty_result = { summary: build_summary([], [], [], []), agents: [], agent_detail: [] }
 
   def pct(num, den) = Reports::EndToEnd::PeriodRange.percentage(num, den)
 end

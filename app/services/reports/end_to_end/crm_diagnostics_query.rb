@@ -3,9 +3,10 @@
 class Reports::EndToEnd::CrmDiagnosticsQuery
   CLOSED_OUTCOMES = %w[won lost].freeze
 
-  def initialize(account:, period_range:)
+  def initialize(account:, period_range:, preloaded_deals: nil)
     @account = account
     @range = period_range
+    @preloaded_deals = preloaded_deals
   end
 
   def perform
@@ -25,6 +26,8 @@ class Reports::EndToEnd::CrmDiagnosticsQuery
   private
 
   def fetch_period_deals
+    return @preloaded_deals if @preloaded_deals
+
     Reports::EndToEnd::RevenueLedger.fetch_deals(
       account_id: @account.id, inbox_id: @range.inbox_id, pipeline_id: @range.pipeline_id,
       where_sql: '(d.created_at >= :from_at AND d.created_at < :until_at) OR ' \

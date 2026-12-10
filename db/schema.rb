@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_04_100500) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_10_080000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -4145,6 +4145,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_04_100500) do
     t.index ["account_id", "external_call_ref"], name: "index_telephony_call_sessions_on_account_call_ref", unique: true
     t.index ["account_id", "id"], name: "index_telephony_call_sessions_on_account_with_recordings", where: "((NULLIF((recording_ref)::text, ''::text) IS NOT NULL) OR ((metadata -> 'trash'::text) IS NOT NULL) OR ((metadata #> '{recording,retained_original}'::text[]) IS NOT NULL))"
     t.index ["account_id", "provider_call_sid"], name: "index_telephony_call_sessions_on_account_provider_sid", unique: true, where: "(provider_call_sid IS NOT NULL)"
+    t.index ["account_id", "started_at"], name: "index_telephony_call_sessions_on_account_started_at"
     t.index ["account_id", "started_at"], name: "index_telephony_call_sessions_on_active_status_started_at", where: "((status)::text = ANY (ARRAY[('created'::character varying)::text, ('ringing'::character varying)::text, ('connecting'::character varying)::text, ('in_progress'::character varying)::text, ('queued'::character varying)::text, ('initiated'::character varying)::text, ('answered'::character varying)::text, ('in-progress'::character varying)::text, ('inprogress'::character varying)::text, ('session_started'::character varying)::text, ('decision_received'::character varying)::text, ('operator_ringing'::character varying)::text, ('operator_answered'::character varying)::text]))"
     t.index ["account_id", "status", "direction"], name: "index_telephony_call_sessions_on_account_status_direction"
     t.index ["account_id"], name: "index_telephony_call_sessions_on_account_id"

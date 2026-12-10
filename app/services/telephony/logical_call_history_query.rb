@@ -4,23 +4,13 @@ class Telephony::LogicalCallHistoryQuery
   MAX_SQL_WINDOW_CLAUSES = 20
   WINDOW_TIME_CONDITION = '(COALESCE(started_at, created_at) BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)'.freeze
   CANONICAL_SIBLING_TIME_PADDING = 2.days
-  GROUP_PARENT_KEYS = %w[logical_call_group_ref logical_call_root_ref bridge_call_ref bridgeCallRef].freeze
-  GROUP_PARENT_PATHS = ['{', '{metadata,', '{last_payload,', '{last_payload,payload,'].product(GROUP_PARENT_KEYS).map do |prefix, key|
-    "#{prefix}#{key}}"
-  end.freeze
+  GROUP_PARENT_KEYS = Telephony::LogicalCallHistoryProjection::GROUP_PARENT_KEYS
+  GROUP_PARENT_PATHS = Telephony::LogicalCallHistoryProjection::GROUP_PARENT_PATHS
   CANONICAL_GROUP_KEY_PATHS = {
-    history_group_ref: ['{history_handoff,group_ref}'],
-    logical_call_key: [
-      '{metadata,logical_call_key}',
-      '{metadata,logicalCallKey}',
-      '{metadata,call_group_key}',
-      '{metadata,callGroupKey}',
-      '{last_payload,logical_call_key}',
-      '{last_payload,logicalCallKey}',
-      '{last_payload,call_group_key}',
-      '{last_payload,callGroupKey}'
-    ]
+    history_group_ref: Telephony::LogicalCallHistoryProjection::HISTORY_GROUP_REF_PATHS,
+    logical_call_key: Telephony::LogicalCallHistoryProjection::LOGICAL_CALL_KEY_PATHS
   }.freeze
+  WINDOW_SIBLING_LEFT_PADDING = 1.hour
 
   STATUS_PRIORITY = {
     'in_progress' => 0,
@@ -36,17 +26,21 @@ class Telephony::LogicalCallHistoryQuery
     'failed' => 5
   }.freeze
 
+  # rubocop:disable Metrics/ParameterLists
   def initialize(relation:, limit:, status: nil, candidate_relation: nil, include_group_siblings: false,
-                 include_canonical_group_siblings: false)
-    @relation = relation.reorder(nil)
-    @candidate_relation = (candidate_relation || relation).reorder(nil)
+                 include_canonical_group_siblings: false, compact_select: false, candidate_window: nil)
+    @relation = apply_select(relation.reorder(nil), compact_select)
+    @candidate_relation = apply_select((candidate_relation || relation).reorder(nil), compact_select)
     @limit = limit
     @status = Telephony::CallSession.normalize_status(status) || status.to_s.presence
     @candidate_relation = @candidate_relation.where(status: status_values) if status.present?
     @include_group_siblings = include_group_siblings
     @include_canonical_group_siblings = include_canonical_group_siblings
+    @candidate_window = candidate_window if @status.blank? && candidate_window.is_a?(Array) && candidate_window.size == 2
+    @window_completely_loaded = false
     @candidate_ids = Set.new
   end
+  # rubocop:enable Metrics/ParameterLists
 
   def call
     selected_groups.map { |group| group.fetch(:representative) }
@@ -71,10 +65,16 @@ class Telephony::LogicalCallHistoryQuery
       .first(limit)
   end
 
-  attr_reader :candidate_relation, :candidate_ids, :include_canonical_group_siblings, :include_group_siblings,
-              :relation, :limit, :status
+  attr_reader :candidate_relation, :candidate_ids, :candidate_window, :include_canonical_group_siblings,
+              :include_group_siblings, :relation, :limit, :status
+
+  def apply_select(scope, compact_select)
+    compact_select ? Telephony::LogicalCallHistoryProjection.apply_compact_select(scope) : scope
+  end
 
   def scan_groups
+    return scan_window_groups if candidate_window.present?
+
     sessions_by_id = {}
     cursor = nil
     groups = []
@@ -95,6 +95,42 @@ class Telephony::LogicalCallHistoryQuery
     end
 
     groups
+  end
+
+  def scan_window_groups
+    sessions_by_id = load_all_window_candidates
+    return [] if sessions_by_id.empty?
+
+    candidates = sessions_by_id.values
+    load_missing_group_parents(sessions_by_id, candidates)
+    load_group_siblings(sessions_by_id, candidates)
+    build_groups(sessions_by_id.values)
+  end
+
+  def load_all_window_candidates
+    sessions_by_id = {}
+    cursor = nil
+    max_rows = [limit * 4, MAX_BATCH_SIZE].max
+
+    loop do
+      batch = load_batch(cursor)
+      if batch.empty?
+        @window_completely_loaded = true
+        break
+      end
+
+      batch.each { |session| sessions_by_id[session.id] = session }
+      candidate_ids.merge(batch.map(&:id))
+      if batch.size < batch_size
+        @window_completely_loaded = true
+        break
+      end
+      break if sessions_by_id.size >= max_rows
+
+      cursor = [batch.last.created_at, batch.last.id]
+    end
+
+    sessions_by_id
   end
 
   def batch_size
@@ -142,11 +178,22 @@ class Telephony::LogicalCallHistoryQuery
 
   def query_window_siblings(inbound, windows, sessions_by_id)
     return [] if windows.empty?
+    return query_boundary_window_siblings(inbound, windows, sessions_by_id) if @window_completely_loaded
 
     base_scope = sibling_window_base_scope(inbound, sessions_by_id)
     return query_exact_window_siblings(base_scope, windows) if windows.size <= MAX_SQL_WINDOW_CLAUSES
 
     query_spanning_window_siblings(base_scope, windows)
+  end
+
+  def query_boundary_window_siblings(inbound, windows, sessions_by_id)
+    win_from, win_until = candidate_window
+    padding = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
+    bands = [[win_from - WINDOW_SIBLING_LEFT_PADDING, win_from, :exclusive], [win_until, win_until + padding, :inclusive]]
+    base_scope = relation.where(direction: 'inbound', provider: inbound.map(&:provider).uniq, inbox_id: inbound.map(&:inbox_id).uniq)
+    Telephony::LogicalCallHistoryProjection.apply_start_bands(base_scope, bands).to_a.select do |session|
+      !sessions_by_id.key?(session.id) && session_in_any_window?(session, windows)
+    end
   end
 
   def sibling_window_base_scope(inbound, sessions_by_id)
@@ -197,18 +244,12 @@ class Telephony::LogicalCallHistoryQuery
     return [] if signatures.empty?
 
     time_range = canonical_sibling_time_range(batch)
-
     scopes = signatures.group_by { |provider, inbox_id, key_type, _logical_key| [provider, inbox_id, key_type] }
-    scoped_relations = scopes.map do |(provider, inbox_id, key_type), scoped_signatures|
+    scopes.flat_map do |(provider, inbox_id, key_type), scoped_signatures|
       keys = scoped_signatures.map(&:last).uniq
-
-      scope = canonical_sibling_scope(provider, inbox_id, time_range)
-      scope.where.not(id: sessions_by_id.keys).where(metadata_key_conditions(CANONICAL_GROUP_KEY_PATHS.fetch(key_type), keys))
-    end
-
-    scoped_relations.reduce(&:or)
-                    .to_a
-                    .select { |session| signatures.include?(canonical_group_signature(session)) }
+      scope = canonical_sibling_scope(provider, inbox_id, time_range, sessions_by_id)
+      query_metadata_chunks(scope, CANONICAL_GROUP_KEY_PATHS.fetch(key_type), keys)
+    end.uniq(&:id).select { |session| !sessions_by_id.key?(session.id) && signatures.include?(canonical_group_signature(session)) }
   end
 
   def canonical_sibling_time_range(batch)
@@ -216,16 +257,23 @@ class Telephony::LogicalCallHistoryQuery
     (times.min - CANONICAL_SIBLING_TIME_PADDING)..(times.max + CANONICAL_SIBLING_TIME_PADDING)
   end
 
-  def canonical_sibling_scope(provider, inbox_id, range)
+  def canonical_sibling_scope(provider, inbox_id, range, sessions_by_id)
     scope = relation.where(direction: 'inbound', provider: provider, inbox_id: inbox_id)
-    scope.where(started_at: range).or(scope.where(started_at: nil, created_at: range))
+    if @window_completely_loaded
+      bands = Telephony::LogicalCallHistoryProjection.outside_window_bands(range, candidate_window[0], candidate_window[1])
+      return Telephony::LogicalCallHistoryProjection.apply_start_bands(scope, bands)
+    end
+
+    scope.where.not(id: sessions_by_id.keys).where(started_at: range).or(
+      scope.where.not(id: sessions_by_id.keys).where(started_at: nil, created_at: range)
+    )
   end
 
-  def metadata_key_conditions(paths, values)
-    paths.map do |path|
-      json_key = Arel::Nodes::InfixOperation.new('#>>', relation.klass.arel_table[:metadata], Arel::Nodes.build_quoted(path))
-      Arel::Nodes::NamedFunction.new('BTRIM', [json_key]).in(values)
-    end.reduce(&:or)
+  def query_metadata_chunks(scope, paths, values)
+    chunk_size = Telephony::LogicalCallHistoryProjection::METADATA_VALUE_CHUNK_SIZE
+    values.each_slice(chunk_size).flat_map do |chunk|
+      scope.where(Telephony::LogicalCallHistoryProjection.metadata_coalesce_condition(paths, chunk)).to_a
+    end
   end
 
   def load_explicit_group_children(batch, sessions_by_id)
@@ -234,10 +282,11 @@ class Telephony::LogicalCallHistoryQuery
       refs = parents.filter_map(&:external_call_ref).uniq
       next [] if refs.empty?
 
-      scope = canonical_sibling_scope(provider, inbox_id, time_range)
-      scope.where.not(id: sessions_by_id.keys)
-           .where(metadata_key_conditions(GROUP_PARENT_PATHS, refs))
-           .select { |child| refs.include?(child.logical_call_group_ref) }
+      ref_set = refs.to_set
+      scope = canonical_sibling_scope(provider, inbox_id, time_range, sessions_by_id)
+      query_metadata_chunks(scope, GROUP_PARENT_PATHS, refs).select do |child|
+        !sessions_by_id.key?(child.id) && ref_set.include?(child.logical_call_group_ref)
+      end
     end
   end
 
@@ -279,7 +328,9 @@ class Telephony::LogicalCallHistoryQuery
       parent_refs = missing_parent_refs(pending_sessions, known_refs)
       break if parent_refs.empty?
 
-      parents = relation.where(external_call_ref: parent_refs).to_a
+      parents = parent_refs.each_slice(Telephony::LogicalCallHistoryProjection::METADATA_VALUE_CHUNK_SIZE).flat_map do |chunk|
+        relation.where(external_call_ref: chunk).to_a
+      end
       break if parents.empty?
 
       store_parent_sessions!(sessions_by_id, known_refs, parents)

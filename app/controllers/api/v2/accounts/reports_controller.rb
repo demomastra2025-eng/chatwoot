@@ -101,7 +101,7 @@ class Api::V2::Accounts::ReportsController < Api::V1::Accounts::BaseController
     query = Reports::EndToEndQuery.new(account: Current.account, params: end_to_end_report_params)
     return send_end_to_end_csv(query) if end_to_end_csv_request?(force_csv)
 
-    render json: query.with_sales_comparison(previous_from_date: params[:previous_from_date], previous_to_date: params[:previous_to_date])
+    render json: fetch_end_to_end_report_json(query)
   rescue ActiveRecord::QueryCanceled => e
     log_handled_error(e)
     message = I18n.t('errors.reports.timeout', default: 'Report query timed out. Try a shorter date range.')

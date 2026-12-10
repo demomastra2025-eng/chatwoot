@@ -1,6 +1,7 @@
 class Crm::Reports::FunnelsService
   include Crm::Reports::FunnelsBreakdowns
   include Crm::Reports::FunnelsTimeSeries
+  include Crm::Reports::FunnelsSummaryQueries
 
   DEFAULT_CURRENCY = 'KZT'.freeze
   DEFAULT_GROUP_BY = 'week'.freeze
@@ -139,36 +140,16 @@ class Crm::Reports::FunnelsService
   def open_deals_scope = active_deals_scope.where(crm_stages: { outcome: 'open' })
   def closed_period_scope = deals_scope.kept.where(closed_at: since_time...until_time_exclusive)
   def monetary_scope(scope) = scope.where(currency: currency)
-  def sum_amount(scope) = monetary_scope(scope).sum(Arel.sql('COALESCE(crm_deals.amount_minor, 0)')).to_i
-
-  def weighted_sum(scope)
-    monetary_scope(scope).sum(Arel.sql('COALESCE(crm_deals.amount_minor, 0) * COALESCE(crm_deals.win_probability, 0) / 100.0')).to_i
-  end
 
   def percentage(numerator, denominator)
     denominator.to_i.zero? ? 0.0 : ((numerator.to_f / denominator) * 100).round(1)
   end
 
   def summary_payload
-    { created_deals_count: period_deals_scope.count, created_cohort_won_count: period_deals_scope.where(crm_stages: { outcome: 'won' }).count,
-      open_deals_count: open_deals_scope.count, pipeline_amount_minor: sum_amount(open_deals_scope),
-      weighted_pipeline_amount_minor: weighted_sum(open_deals_scope), overdue_deals_count: overdue_deals_count,
-      deals_without_next_action_count: discipline_query.total_without_next_action, currency: currency }.merge(closed_outcomes_summary)
+    period_row = fetch_period_and_closed_summary_row
+    open_row = fetch_open_summary_row
+    build_open_summary_hash(open_row).merge(build_period_summary_hash(period_row))
   end
-
-  def closed_outcomes_summary
-    won_scope = closed_period_scope.where(crm_stages: { outcome: 'won' })
-    lost_scope = closed_period_scope.where(crm_stages: { outcome: 'lost' })
-    won_count = won_scope.count
-    lost_count = lost_scope.count
-    {
-      won_deals_count: won_count, won_amount_minor: sum_amount(won_scope),
-      lost_deals_count: lost_count, lost_amount_minor: sum_amount(lost_scope),
-      win_rate: percentage(won_count, won_count + lost_count)
-    }
-  end
-
-  def overdue_deals_count = open_deals_scope.where('crm_deals.expected_close_on < ?', Time.zone.today).count
 
   def stage_distribution
     totals = stage_totals
@@ -180,9 +161,14 @@ class Crm::Reports::FunnelsService
   end
 
   def stage_totals
-    { counts: active_deals_scope.group(:stage_id).count,
-      amounts: monetary_scope(active_deals_scope).group(:stage_id).sum(:amount_minor),
-      weighted: weighted_amounts_by(:stage_id, active_deals_scope) }
+    weighted_expr = "COALESCE(SUM(CASE WHEN crm_deals.currency = #{quoted_currency} " \
+                    'THEN COALESCE(crm_deals.amount_minor, 0) * COALESCE(crm_deals.win_probability, 0) / 100.0 ELSE 0 END), 0)'
+    rows = active_deals_scope.group(:stage_id).pluck(:stage_id, Arel.sql('COUNT(*)'), currency_amount_sum_sql, Arel.sql(weighted_expr))
+    rows.each_with_object({ counts: {}, amounts: {}, weighted: {} }) do |(stage_id, count, amount, weighted), acc|
+      acc[:counts][stage_id] = count.to_i
+      acc[:amounts][stage_id] = amount.to_i
+      acc[:weighted][stage_id] = weighted.to_d.to_i
+    end
   end
 
   def build_stage_row(pipeline, stage, totals)
@@ -190,13 +176,6 @@ class Crm::Reports::FunnelsService
       stage_color: stage.color, stage_position: stage.position, outcome: stage.outcome,
       deal_count: totals[:counts][stage.id].to_i, amount_minor: totals[:amounts][stage.id].to_i,
       weighted_amount_minor: totals[:weighted][stage.id].to_i }
-  end
-
-  def weighted_amounts_by(group_column, scope)
-    expr = Arel.sql(
-      'COALESCE(SUM(COALESCE(crm_deals.amount_minor, 0) * COALESCE(crm_deals.win_probability, 0) / 100.0), 0)'
-    )
-    monetary_scope(scope).group(group_column).pluck(group_column, expr).to_h
   end
 
   def currency_amount_sum_sql = Arel.sql(currency_amount_sum_sql_string)

@@ -17,8 +17,9 @@ module Crm::Reports::FunnelsTimeSeries
   end
 
   def grouped_won_counts
-    expr = zoned_period_sql('crm_deals.closed_at')
-    closed_period_scope.where(crm_stages: { outcome: 'won' }).group(expr).order(expr).pluck(expr, Arel.sql('COUNT(*)')).to_h
+    won_lost_by_period.each_with_object({}) do |row, acc|
+      acc[Date.iso8601(row[:period])] = row[:deal_count] if row[:outcome] == 'won'
+    end
   end
 
   def bucket_dates
@@ -74,11 +75,13 @@ module Crm::Reports::FunnelsTimeSeries
   end
 
   def won_lost_by_period
-    scope = closed_period_scope.where(crm_stages: { outcome: %w[won lost] })
-    expr = zoned_period_sql('crm_deals.closed_at')
-    scope.group(expr, 'crm_stages.outcome').order(expr)
-         .pluck(expr, Arel.sql('crm_stages.outcome'), Arel.sql('COUNT(*)'), currency_amount_sum_sql)
-         .map { |period, outcome, count, amount| { period: period.iso8601, outcome: outcome, deal_count: count.to_i, amount_minor: amount.to_i } }
+    @won_lost_by_period ||= begin
+      scope = closed_period_scope.where(crm_stages: { outcome: %w[won lost] })
+      expr = zoned_period_sql('crm_deals.closed_at')
+      scope.group(expr, 'crm_stages.outcome').order(expr)
+           .pluck(expr, Arel.sql('crm_stages.outcome'), Arel.sql('COUNT(*)'), currency_amount_sum_sql)
+           .map { |period, outcome, count, amount| { period: period.iso8601, outcome: outcome, deal_count: count.to_i, amount_minor: amount.to_i } }
+    end
   end
 
   def period_sql(column_sql) = Arel.sql("DATE_TRUNC('#{group_by}', #{column_sql})::date")
@@ -90,16 +93,27 @@ module Crm::Reports::FunnelsTimeSeries
 
   def aging_buckets
     now = Time.current
+    selects = self.class::AGING_BUCKETS.flat_map { |bucket| aging_bucket_selects(bucket, now) }
+    row = ActiveRecord::Base.connection.select_one(open_deals_scope.select(*selects).to_sql) || {}
     self.class::AGING_BUCKETS.map do |bucket|
-      scope = open_deals_scope.where(created_at_range_for(bucket, now))
       { key: bucket[:key], min_days: bucket[:min_days], max_days: bucket[:max_days],
-        deal_count: scope.count, amount_minor: sum_amount(scope) }
+        deal_count: row["cnt_#{bucket[:key]}"].to_i, amount_minor: row["amt_#{bucket[:key]}"].to_i }
     end
   end
 
-  def created_at_range_for(bucket, now)
-    return ['crm_deals.created_at < ?', now - bucket[:min_days].days] if bucket[:max_days].blank?
+  def aging_bucket_selects(bucket, now)
+    cond = aging_bucket_sql_condition(bucket, now)
+    amt = 'COALESCE(crm_deals.amount_minor, 0)'
+    [Arel.sql("COUNT(*) FILTER (WHERE #{cond}) AS cnt_#{bucket[:key]}"),
+     Arel.sql("COALESCE(SUM(#{amt}) FILTER (WHERE #{cond} AND crm_deals.currency = #{quoted_currency}), 0) AS amt_#{bucket[:key]}")]
+  end
 
-    { created_at: (now - (bucket[:max_days] + 1).days)...(now - bucket[:min_days].days) }
+  def aging_bucket_sql_condition(bucket, now)
+    conn = ActiveRecord::Base.connection
+    upper = conn.quote(now - bucket[:min_days].days)
+    return "crm_deals.created_at < #{upper}" if bucket[:max_days].blank?
+
+    lower = conn.quote(now - (bucket[:max_days] + 1).days)
+    "crm_deals.created_at >= #{lower} AND crm_deals.created_at < #{upper}"
   end
 end

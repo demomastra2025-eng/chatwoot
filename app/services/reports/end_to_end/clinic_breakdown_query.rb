@@ -3,9 +3,10 @@
 class Reports::EndToEnd::ClinicBreakdownQuery
   OPEN_APPT_STATUSES = %w[scheduled confirmed].freeze
 
-  def initialize(account:, period_range:)
+  def initialize(account:, period_range:, preloaded_appointments: nil)
     @account = account
     @range = period_range
+    @preloaded_appointments = preloaded_appointments
   end
 
   def perform
@@ -37,6 +38,8 @@ class Reports::EndToEnd::ClinicBreakdownQuery
   end
 
   def fetch_period_appointments
+    return @preloaded_appointments if @preloaded_appointments
+
     Reports::EndToEnd::RevenueLedger.fetch_appointments(
       account_id: @account.id, inbox_id: @range.inbox_id,
       where_sql: 'sa.starts_at >= :from_at AND sa.starts_at < :until_at',
