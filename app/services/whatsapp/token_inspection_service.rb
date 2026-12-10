@@ -200,9 +200,11 @@ class Whatsapp::TokenInspectionService
   end
 
   def scoped_permission_granted?(matching_scopes)
-    return false unless matching_scopes.all? { |scope| valid_granular_target_ids?(scope['target_ids']) }
+    return false unless matching_scopes.all? { |scope| valid_granular_scope_targets?(scope) }
 
-    matching_scopes.flat_map { |scope| scope['target_ids'].map(&:to_s) }.include?(@waba_id)
+    matching_scopes.any? do |scope|
+      unrestricted_granular_scope?(scope) || scope['target_ids'].map(&:to_s).include?(@waba_id)
+    end
   end
 
   def granular_scope_rows(data)
@@ -217,6 +219,16 @@ class Whatsapp::TokenInspectionService
     Array(data['scopes']).map(&:to_s).include?(permission)
   end
 
+  def unrestricted_granular_scope?(scope)
+    scope['target_ids'].nil?
+  end
+
+  def valid_granular_scope_targets?(scope)
+    return true if unrestricted_granular_scope?(scope)
+
+    valid_granular_target_ids?(scope['target_ids'])
+  end
+
   def valid_granular_target_ids?(target_ids)
     return false unless target_ids.is_a?(Array) && target_ids.present?
     return false unless target_ids.all? { |target_id| target_id.is_a?(String) || target_id.is_a?(Numeric) }
@@ -228,7 +240,7 @@ class Whatsapp::TokenInspectionService
     Array(data['granular_scopes']).map do |scope|
       {
         'scope' => scope['scope'],
-        'target_ids' => Array(scope['target_ids'])
+        'target_ids' => scope['target_ids'].nil? ? nil : Array(scope['target_ids'])
       }.compact
     end
   end
